@@ -3,7 +3,7 @@
 	"rootCommit": "59e9454c4a35d4a61cf22169911e8bece53b3942",
 	"tracesSha256": "e4786d556a67c3611abf0a7d4bd8297b780faed3d7a451fd7feead21d9f82f0a",
 	"packageRevision": "graphrefly-ts:0.10.0",
-	"sourceRevision": "1dcc3cc05f164a513dedd403badaccc7582fd2e1",
+	"sourceRevision": "4f686c0fb60fddd71bbcd5b3e2b05984396eedeb",
 	"clock": "the runner's own clock (a port of reference/operators/clock.mjs), whose timers the time operators are given and which only advance steps move; vitest fake timers hold any host timer",
 	"baseline": "Phase 0 of graphrefly-ts:D817-KERNEL-REPORT-TS, on the kernel before its re-port: failures are classified, not diagnosed",
 	"ships": [
@@ -40,22 +40,20 @@
 		"auditTime",
 		"delay",
 		"bufferTime",
-		"timeout"
+		"timeout",
+		"catchError",
+		"retry",
+		"repeat"
 	],
 	"notShipped": {
-		"retry": "TS has no retry operator (only retry-policy helpers in graph/resilience.ts)",
-		"catchError": "TS has no catchError (it ships rescue, which DS-20 dropped)",
-		"latestAsync": "TS has no latestAsync",
-		"repeat": "TS has no repeat of the contract's shape"
+		"latestAsync": "TS has no latestAsync"
 	},
-	"notTheContracts": {
-		"repeat": "TS's repeat(factory, count) builds its inner from a factory, where the contract's repeats an inner `of` over its dependencies with rounds and a retry policy"
-	},
+	"notTheContracts": {},
 	"summary": {
 		"traces": 708,
-		"pass": 564,
+		"pass": 656,
 		"fail": 0,
-		"notRun": 144,
+		"notRun": 52,
 		"failByClass": {}
 	},
 	"results": [
@@ -145,9 +143,7 @@
 		},
 		{
 			"id": "OT-22",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-23",
@@ -2307,543 +2303,363 @@
 		},
 		{
 			"id": "OT-563",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-564",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-565",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-566",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-567",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-568",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-569",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-570",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-571",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-572",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-573",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-574",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-575",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-576",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-577",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-578",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-579",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-580",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-581",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-582",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-583",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-584",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-585",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-586",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-587",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-588",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-589",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-590",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-591",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-592",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-593",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-594",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-595",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-596",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-597",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-598",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-599",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-600",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-601",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-602",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-603",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-604",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-605",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-606",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-607",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-608",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-609",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-610",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-611",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-612",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-613",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-614",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-615",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-616",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-617",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-618",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-619",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-620",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-621",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-622",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-623",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-624",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-625",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-626",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-627",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-628",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-629",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-630",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-631",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-632",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-633",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-634",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-635",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-636",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-637",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-638",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-639",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-640",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-641",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-642",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-643",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-644",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-645",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-646",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-647",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-648",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-649",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-650",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "repeat: TS has no repeat of the contract's shape"
+			"result": "pass"
 		},
 		{
 			"id": "OT-651",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-652",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-653",
@@ -3005,7 +2821,7 @@
 			"id": "OT-679",
 			"result": "not-run",
 			"reason": "operator-not-shipped",
-			"detail": "retry: TS has no retry operator (only retry-policy helpers in graph/resilience.ts); latestAsync: TS has no latestAsync"
+			"detail": "latestAsync: TS has no latestAsync"
 		},
 		{
 			"id": "OT-680",
@@ -3175,9 +2991,7 @@
 		},
 		{
 			"id": "OT-709",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "catchError: TS has no catchError (it ships rescue, which DS-20 dropped)"
+			"result": "pass"
 		}
 	]
 }
