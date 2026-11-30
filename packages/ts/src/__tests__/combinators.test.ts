@@ -4,7 +4,6 @@ import { renderSnapshot } from "../graph/render.js";
 import {
 	buffer,
 	bufferCount,
-	combine,
 	concat,
 	fromIter,
 	graph,
@@ -23,27 +22,6 @@ const lastType = (msgs: Message[]) => msgs[msgs.length - 1]?.[0];
 // CSP-2.7 Slice 2 (D40 / D45): multi-source combinators + notifier-driven operators as
 // declared-dep nodes (NOT the frozen reference's banned internal-subscribe islands).
 describe("Slice 2 — multi-source combinators (CSP-2.7 / D45)", () => {
-	it("combine emits a tuple of latest values when any dep updates", () => {
-		const g = graph();
-		const a = g.state(1);
-		const b = g.state("x");
-		const c = g.initNode(combine<[number, string]>(), [a, b]);
-		const msgs: Message[] = [];
-		c.subscribe((incoming) => {
-			for (const m of incoming) {
-				msgs.push(m);
-			}
-		});
-		expect(data(msgs)).toEqual([[1, "x"]]);
-		a.set(2);
-		b.set("y");
-		expect(data(msgs)).toEqual([
-			[1, "x"],
-			[2, "x"],
-			[2, "y"],
-		]);
-	});
-
 	it("withLatestFrom pairs primary with the latest secondary (initial pair not dropped)", () => {
 		const g = graph();
 		const p = g.state(1);
@@ -66,7 +44,7 @@ describe("Slice 2 — multi-source combinators (CSP-2.7 / D45)", () => {
 		]);
 	});
 
-	it("withLatestFrom holds primary values that arrive before the secondary (graphrefly-ts:D184)", () => {
+	it("withLatestFrom drops a primary value that comes while the secondary has none (O-withLatestFrom@1)", () => {
 		const g = graph();
 		const p = g.state(1);
 		const s = g.node<string>([], null); // no value yet
@@ -77,13 +55,10 @@ describe("Slice 2 — multi-source combinators (CSP-2.7 / D45)", () => {
 		});
 		p.set(2);
 		expect(data(msgs)).toEqual([]);
-		s.set("a");
-		expect(data(msgs)).toEqual([
-			[1, "a"],
-			[2, "a"],
-		]);
+		s.set("a"); // a secondary's occurrence alone sends nothing
+		expect(data(msgs)).toEqual([]);
 		p.set(3);
-		expect(data(msgs).at(-1)).toEqual([3, "a"]);
+		expect(data(msgs)).toEqual([[3, "a"]]);
 	});
 
 	it("withLatestFrom ignores secondary COMPLETE but propagates secondary ERROR", () => {
@@ -161,18 +136,9 @@ describe("Slice 2 — multi-source combinators (CSP-2.7 / D45)", () => {
 		expect(lastType(msgs)).toBe("COMPLETE");
 	});
 
-	it("zip with no deps completes immediately", () => {
+	it("zip with no deps is refused when it is built", () => {
 		const g = graph();
-		const z = g.initNode(zip<[]>(), []);
-		const msgs: Message[] = [];
-		z.subscribe((incoming) => {
-			for (const m of incoming) {
-				msgs.push(m);
-			}
-		});
-		expect(data(msgs)).toEqual([]);
-		expect(lastType(msgs)).toBe("COMPLETE");
-		expect(z.status.output).toBe("completed");
+		expect(() => g.initNode(zip<[]>(), [])).toThrow(/at least 1 inputs/);
 	});
 
 	it("concat plays all of dep 0 then all of dep 1, then COMPLETE", () => {
@@ -205,9 +171,7 @@ describe("Slice 2 — multi-source combinators (CSP-2.7 / D45)", () => {
 		expect(lastType(msgs)).toBe("COMPLETE");
 	});
 
-	it("race (n>=3): a live dep can still win after others terminate empty (QA: no double-count)", () => {
-		// Regression for the cross-wave terminal double-count: with 3 deps, two completing empty in
-		// separate waves must NOT prematurely COMPLETE the race while the 3rd is still live.
+	it("race selects an input that has only ended, and follows it (O-race@1)", () => {
 		const g = graph();
 		const a = g.node<number>([], null); // manual sources, silent until .down
 		const b = g.node<number>([], null);
@@ -219,17 +183,13 @@ describe("Slice 2 — multi-source combinators (CSP-2.7 / D45)", () => {
 				msgs.push(m);
 			}
 		});
-		a.complete(); // 1 terminal
-		b.complete(); // 2 terminal — OLD code: 1+2=3>=n → premature COMPLETE
-		expect(r.status.output).not.toBe("completed"); // c still live → race open
-		c.set(99); // c wins
-		c.set(100);
-		expect(data(msgs)).toEqual([99, 100]);
-		c.complete(); // winner terminal → COMPLETE
+		a.complete(); // a terminal selects its input
 		expect(r.status.output).toBe("completed");
+		c.set(99);
+		expect(data(msgs)).toEqual([]);
 	});
 
-	it("race COMPLETEs when EVERY dep terminates without any DATA", () => {
+	it("race selects the first input to deliver DATA and follows it alone (O-race@1)", () => {
 		const g = graph();
 		const a = g.node<number>([], null);
 		const b = g.node<number>([], null);
@@ -241,11 +201,11 @@ describe("Slice 2 — multi-source combinators (CSP-2.7 / D45)", () => {
 				msgs.push(m);
 			}
 		});
-		a.complete();
-		b.complete();
-		expect(r.status.output).not.toBe("completed");
-		c.complete(); // all terminal, no winner → COMPLETE
-		expect(data(msgs)).toEqual([]);
+		c.set(99); // c wins
+		a.set(1); // a lost: released, not sent
+		c.set(100);
+		expect(data(msgs)).toEqual([99, 100]);
+		c.complete(); // winner terminal → COMPLETE
 		expect(r.status.output).toBe("completed");
 	});
 });
@@ -262,16 +222,17 @@ describe("Slice 2 — notifier-driven (D46 first-cut)", () => {
 				msgs.push(m);
 			}
 		});
-		expect(data(msgs)).toEqual([[1]]); // notifier's initial flushes [1]
+		// O-buffer@1: what the flush input holds at activation is not a flush.
+		expect(data(msgs)).toEqual([]);
 		src.set(2);
 		src.set(3);
 		notify.set(true);
-		expect(data(msgs)).toEqual([[1], [2, 3]]);
+		expect(data(msgs)).toEqual([[1, 2, 3]]);
 	});
 
 	it("bufferCount batches into fixed-size arrays, flushes remainder on COMPLETE", () => {
 		const g = graph();
-		const src = g.initNode(fromIter([1, 2, 3, 4, 5]), []);
+		const src = g.node<number>([], null);
 		const b = g.initNode(bufferCount<number>(2), [src]);
 		const msgs: Message[] = [];
 		b.subscribe((incoming) => {
@@ -279,6 +240,8 @@ describe("Slice 2 — notifier-driven (D46 first-cut)", () => {
 				msgs.push(m);
 			}
 		});
+		for (const v of [1, 2, 3, 4, 5]) src.set(v);
+		src.complete();
 		expect(data(msgs)).toEqual([[1, 2], [3, 4], [5]]);
 		expect(lastType(msgs)).toBe("COMPLETE");
 	});
@@ -294,13 +257,16 @@ describe("Slice 2 — notifier-driven (D46 first-cut)", () => {
 				msgs.push(m);
 			}
 		});
-		expect(data(msgs)).toEqual([1]); // notifier initial samples the latest source (1)
-		src.set(2);
+		// O-sample@1: what the clock holds at activation is not a tick.
+		expect(data(msgs)).toEqual([]);
 		notify.set(true);
+		expect(data(msgs)).toEqual([1]);
+		src.set(2);
+		notify.set(false);
 		expect(data(msgs)).toEqual([1, 2]);
 	});
 
-	it("sample clears the held source value on source COMPLETE and completes on notifier COMPLETE", () => {
+	it("sample ends at the source's COMPLETE without a pending value no tick took (O-sample@1)", () => {
 		const g = graph();
 		const src = g.state(1);
 		const notify = g.node<boolean>([]);
@@ -314,10 +280,7 @@ describe("Slice 2 — notifier-driven (D46 first-cut)", () => {
 
 		src.set(2);
 		src.complete();
-		notify.set(true);
-		expect(data(msgs)).toEqual([]); // source COMPLETE clears the held value; no flush.
-
-		notify.complete();
+		expect(data(msgs)).toEqual([]);
 		expect(msgs.at(-1)?.[0]).toBe("COMPLETE");
 		expect(sampled.status.output).toBe("completed");
 	});
@@ -398,18 +361,16 @@ describe("Slice 2 — notifier-driven (D46 first-cut)", () => {
 		const g = graph();
 		const a = g.state(1, { name: "a" });
 		const b = g.state(2, { name: "b" });
-		g.initNode(combine<[number, number]>(), [a, b], { name: "c" });
+		g.initNode(race<number>(), [a, b], { name: "c" });
 		g.initNode(zip<[number, number]>(), [a, b], { name: "z" });
 		const byId = Object.fromEntries(renderSnapshot(g).nodes.map((n) => [n.id, n]));
-		expect(byId.c.factory).toBe("combine");
+		expect(byId.c.factory).toBe("race");
 		expect(byId.z.factory).toBe("zip");
 	});
 });
 
 describe("a two-input combinator built with another number of inputs is refused at construction", () => {
 	it.each([
-		["withLatestFrom", () => withLatestFrom<number, number>()],
-		["concat", () => concat<number>()],
 		["buffer", () => buffer<number>()],
 		["sample", () => sample<number>()],
 		["takeUntil", () => takeUntil<number>()],

@@ -68,6 +68,13 @@ export interface Operator<TIn = unknown, TOut = unknown> {
 	readonly opts?: Partial<NodeOptions<TOut>>;
 	/** The number of inputs the operator reads, when it is fixed; initNode refuses any other. */
 	readonly inputs?: number;
+	/** The fewest inputs it reads, when their number is not fixed; initNode refuses fewer. */
+	readonly minInputs?: number;
+	/**
+	 * For an operator that depends on fewer nodes than it is given (concat, O-concat@1): the node's
+	 * declared dependencies and its recipe, from the inputs. The body's host holds every input.
+	 */
+	readonly declare?: (inputs: readonly Node<unknown>[]) => OperatorInstance;
 	/**
 	 * R-node / R-checkpoint: the recipe the operator's node instance carries, a registered factory
 	 * reference and its JSON configuration. Without one the node is local-only in a checkpoint.
@@ -80,6 +87,39 @@ export interface Operator<TIn = unknown, TOut = unknown> {
 	readonly __in?: TIn;
 	/** @internal phantom — never set; carries the output value type. */
 	readonly __out?: TOut;
+}
+
+/** What an operator node is built with from its inputs: its declared dependencies and recipe. */
+export interface OperatorInstance {
+	readonly deps: readonly Node<unknown>[];
+	readonly recipe?: Operator["recipe"];
+}
+
+/** @internal The declared dependencies and recipe of `op` over `inputs`. */
+export function operatorInstance<TIn, TOut>(
+	op: Operator<TIn, TOut>,
+	inputs: readonly Node<unknown>[],
+): OperatorInstance {
+	if (op.declare !== undefined) return op.declare(inputs);
+	return op.recipe === undefined ? { deps: inputs } : { deps: inputs, recipe: op.recipe };
+}
+
+/**
+ * @internal Refuse, when the operator is built, a wrong number of inputs or a repeated one
+ * (O-common@2).
+ */
+export function checkOperatorInputs<TIn, TOut>(
+	op: Operator<TIn, TOut>,
+	inputs: readonly Node<unknown>[],
+): void {
+	// A wrong input count is a programmer error: refuse it here rather than run and end in ERROR.
+	if (op.inputs !== undefined && inputs.length !== op.inputs)
+		throw new Error(`${op.factory} needs ${op.inputs} inputs, got ${inputs.length}`);
+	if (op.minInputs !== undefined && inputs.length < op.minInputs)
+		throw new Error(`${op.factory} needs at least ${op.minInputs} inputs, got ${inputs.length}`);
+	// O-common@2: an operator's inputs are distinct nodes; one given twice is refused here.
+	if (new Set(inputs).size !== inputs.length)
+		throw new Error(`${op.factory}: its inputs are distinct nodes; one was given twice`);
 }
 
 type MutableRestoreRegistry = Map<string, GraphRestoreEntry> | Record<string, GraphRestoreEntry>;
@@ -239,12 +279,8 @@ function makeInitNode<TIn, TOut>(
 	opts: NodeOptions<TOut>,
 	acquired?: NodeAcquisition,
 ): Node<TOut> {
-	// A wrong input count is a programmer error: refuse it here rather than run and end in ERROR.
-	if (op.inputs !== undefined && deps.length !== op.inputs)
-		throw new Error(`${op.factory} needs ${op.inputs} inputs, got ${deps.length}`);
-	// O-common@2: an operator's inputs are distinct nodes; one given twice is refused here.
-	if (new Set(deps).size !== deps.length)
-		throw new Error(`${op.factory}: its inputs are distinct nodes; one was given twice`);
+	checkOperatorInputs(op, deps);
+	const instance = operatorInstance(op, deps);
 	const nodeHost = hostWithDeps(host, deps);
 	const body = operatorNodeFn(op, nodeHost);
 	const setup = operatorSetup(op, nodeHost);
@@ -253,13 +289,13 @@ function makeInitNode<TIn, TOut>(
 	const merged = {
 		factory: op.factory,
 		...op.opts,
-		...(op.recipe === undefined ? {} : { recipe: op.recipe }),
+		...(instance.recipe === undefined ? {} : { recipe: instance.recipe }),
 		...(setup === undefined ? {} : { setup }),
 		...opts,
 	};
 	if (acquired !== undefined) constructionAcquisitions.set(merged, acquired);
 	try {
-		return host.node<TOut>([...deps], body, merged);
+		return host.node<TOut>([...instance.deps], body, merged);
 	} finally {
 		constructionAcquisitions.delete(merged);
 	}
@@ -776,10 +812,12 @@ export function last<S>(p?: Callback<(v: S) => boolean>): Operator<S, S> {
 }
 
 /**
- * merge: interleave several sources — emit each DATA from whichever dep fired. A kernel node (no first-run gate)
- * (combine-family): fires on any single dep, not gated on all deps settling.
+ * merge: send every input's arrays as they came; within one wave, inputs go in declared order
+ * (O-merge@1). Its snapshot is the last array it sent that carried DATA, not the latest value among
+ * its inputs. It completes when every input has completed, and any input's ERROR ends it; any
+ * input's INVALIDATE retracts the output, also when another input supplied it.
  *
- * @returns An operator that forwards DATA from any dependency.
+ * @returns An operator that forwards the arrays of every dependency.
  * @example
  * ```ts
  * import { graph } from "@graphrefly/ts/graph";
@@ -792,25 +830,17 @@ export function last<S>(p?: Callback<(v: S) => boolean>): Operator<S, S> {
 export function merge<T>(): Operator<T, T> {
 	return {
 		factory: "merge",
+		minInputs: 1,
 		recipe: { ref: "merge" },
-		opts: {},
 		body: (ctx) => {
-			// The first run of a lifetime sends its dependencies' snapshots as one array, which a first
-			// subscriber receives as the snapshot (R-subscription); later input keeps its arrays.
-			if (ctx.state.get<boolean>() === undefined) {
-				ctx.state.set(true);
-				const out: Message[] = [];
-				for (let i = 0; i < ctx.deps.length; i++)
-					for (const v of ctx.deps[i].waves.flat()) out.push(["DATA", v]);
-				ctx.down(out);
-				return;
-			}
-			for (let i = 0; i < ctx.deps.length; i++)
-				eachInputArray(ctx, i, (v, out) => {
-					out.push(["DATA", v]);
-				});
+			for (const dep of ctx.deps) sendArrays(ctx, dep.waves);
 		},
 	};
+}
+
+/** @internal Send each nonempty input array as one output array of DATA (R-wave). */
+export function sendArrays(ctx: Ctx, waves: readonly (readonly unknown[])[]): void {
+	for (const w of waves) if (w.length > 0) ctx.down(w.map((v): Message => ["DATA", v]));
 }
 
 /** Options for {@link settle}. */

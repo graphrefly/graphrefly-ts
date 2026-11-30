@@ -241,10 +241,6 @@ export const apiSidebar = [
 		"collapsed": true,
 		"items": [
 			{
-				"label": "combine()",
-				"link": "/api/combine"
-			},
-			{
 				"label": "withLatestFrom()",
 				"link": "/api/withlatestfrom"
 			},
@@ -261,20 +257,20 @@ export const apiSidebar = [
 				"link": "/api/race"
 			},
 			{
-				"label": "buffer()",
-				"link": "/api/buffer"
-			},
-			{
-				"label": "bufferCount()",
-				"link": "/api/buffercount"
-			},
-			{
 				"label": "sample()",
 				"link": "/api/sample"
 			},
 			{
 				"label": "takeUntil()",
 				"link": "/api/takeuntil"
+			},
+			{
+				"label": "buffer()",
+				"link": "/api/buffer"
+			},
+			{
+				"label": "bufferCount()",
+				"link": "/api/buffercount"
 			},
 			{
 				"label": "switchMap()",

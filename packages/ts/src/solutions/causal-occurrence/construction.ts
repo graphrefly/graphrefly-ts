@@ -2,7 +2,6 @@ import type { ConstructionScope, StartupFact } from "../../graph/construction-sc
 import type { Graph } from "../../graph/graph.js";
 import { assertLocalName } from "../../node/naming.js";
 import type { Node } from "../../node/node.js";
-import { merge } from "../../operators/index.js";
 import type { Message } from "../../protocol/messages.js";
 import {
 	type CausalBinding,
@@ -151,8 +150,10 @@ export function buildCausalNodes<T>(
 	binding = causalBinding(binding);
 	graph.assertContext(ownerGraph, startup, binding.epoch);
 	const opts = preparedOptions.options;
-	const arrivals = graph.initNode(
-		merge<Arrival<T>>(),
+	// The first run of a lifetime sends what the lanes hold as one array, which a later subscriber
+	// receives whole as the snapshot; later arrays go as they came, lanes in declared order. A merge
+	// would keep only the last array as its snapshot (O-merge@1).
+	const arrivals = graph.node<Arrival<T>>(
 		[
 			lane(graph, opts.occurrences, `${opts.name}/input/occurrences`, "occurrences"),
 			lane(graph, opts.admissions, `${opts.name}/input/admissions`, "admissions"),
@@ -168,7 +169,16 @@ export function buildCausalNodes<T>(
 			lane(graph, opts.evidence, `${opts.name}/input/evidence`, "evidence"),
 			lane(graph, opts.watermarks, `${opts.name}/input/watermarks`, "watermarks"),
 		],
-		{ name: `${opts.name}/arrivals` },
+		(ctx) => {
+			if (ctx.state.get() === undefined) {
+				ctx.state.set(true);
+				ctx.down(ctx.deps.flatMap((d) => d.waves.flat().map((v) => ["DATA", v] as const)));
+				return;
+			}
+			for (const d of ctx.deps)
+				for (const w of d.waves) if (w.length > 0) ctx.down(w.map((v) => ["DATA", v] as const));
+		},
+		{ name: `${opts.name}/arrivals`, factory: "causalOccurrenceArrivals" },
 	);
 
 	const authority = graph.node<AuthorityEmission<T>>(

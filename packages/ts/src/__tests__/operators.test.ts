@@ -327,8 +327,8 @@ describe("core operators (free-standing factories via g.initNode, D43/D6)", () =
 				if (msg[0] === "DATA") vals.push(msg[1]);
 			}
 		});
-		expect(vals).toContain(1);
-		expect(vals).toContain(2);
+		// O-merge@1: the snapshot is the last array it sent that carried DATA (OT-90).
+		expect(vals).toEqual([2]);
 		a.set(10);
 		expect(vals).toContain(10);
 		b.set(20);

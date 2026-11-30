@@ -88,7 +88,7 @@ import {
 	type TopologyEvent,
 	type TopologyStream,
 } from "./inspect.js";
-import { initNodeWithCore, type Operator } from "./operators.js";
+import { initNodeWithCore, type Operator, operatorInstance } from "./operators.js";
 import { realNodeFn, receivedInNote, restoredFirstRun } from "./restore-first-run.js";
 
 export type {
@@ -581,14 +581,18 @@ export class Graph {
 		deps: readonly Node<TIn>[],
 		opts: SugarOpts<TOut> = {},
 	): Node<TOut> {
-		const entryOpts =
-			op.recipe !== undefined && !("recipe" in opts) ? { ...opts, recipe: op.recipe } : opts;
 		for (const dep of deps as readonly Node<unknown>[])
-			assertGraphLocalNode(this, dep, `dep of '${entryOpts.name ?? op.factory}'`);
+			assertGraphLocalNode(this, dep, `dep of '${opts.name ?? op.factory}'`);
 		// Node<T> is invariant (T appears in NodeOptions.initial); widen the typed deps to the
 		// erased Node surface the free initNode / _add accept.
 		const erased = deps as readonly Node<unknown>[];
-		return this._createRegistered(op.factory, erased, entryOpts, (nodeOpts, acquired) =>
+		// The node's declared dependencies and recipe (a concat declares only its first source).
+		const instance = operatorInstance(op, erased);
+		const entryOpts =
+			instance.recipe !== undefined && !("recipe" in opts)
+				? { ...opts, recipe: instance.recipe }
+				: opts;
+		return this._createRegistered(op.factory, instance.deps, entryOpts, (nodeOpts, acquired) =>
 			initNodeWithCore(this._core, op, erased, nodeOpts, acquired),
 		);
 	}

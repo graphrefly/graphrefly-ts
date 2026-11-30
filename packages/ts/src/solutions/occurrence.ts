@@ -3,7 +3,6 @@ import { canonicalTupleKey } from "../identity.js";
 import { stableJsonString } from "../json/codec.js";
 import { assertLocalName } from "../node/naming.js";
 import type { Node } from "../node/node.js";
-import { merge } from "../operators/index.js";
 
 export interface SolutionOccurrenceSourceRef {
 	readonly kind: string;
@@ -63,8 +62,9 @@ export function solutionOccurrenceJoin<L, R, O>(
 	type Arrival =
 		| Readonly<{ lane: 0; values: readonly SolutionOccurrence<L>[] }>
 		| Readonly<{ lane: 1; values: readonly SolutionOccurrence<R>[] }>;
-	const arrivals = graph.initNode(
-		merge<Arrival>(),
+	// Both lanes' arrivals of a run go out as one array: what each lane holds at activation reaches
+	// a later subscriber as one snapshot, which a merge would not keep (O-merge@1).
+	const arrivals = graph.node<Arrival>(
 		[
 			graph.node<Arrival>(
 				[left],
@@ -85,7 +85,11 @@ export function solutionOccurrenceJoin<L, R, O>(
 				{ name: `${opts.name}/right`, factory: "solutionOccurrenceJoinRight" },
 			),
 		],
-		{ name: `${opts.name}/arrivals` },
+		(ctx) => {
+			const out = ctx.deps.flatMap((d) => d.waves.flat().map((v) => ["DATA", v] as const));
+			if (out.length > 0) ctx.down(out);
+		},
+		{ name: `${opts.name}/arrivals`, factory: "solutionOccurrenceJoinArrivals" },
 	);
 	type Pair = Readonly<{
 		left?: SolutionOccurrence<L>;

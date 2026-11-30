@@ -12,7 +12,6 @@ import { renderSnapshot } from "../graph/render.js";
  */
 
 import { describe, expect, it } from "vitest";
-import { combine } from "../graph/combinators.js";
 import { reactiveIndex } from "../graph/data-structures/reactive-index.js";
 import { reactiveList } from "../graph/data-structures/reactive-list.js";
 import { mergeReactiveLogs, reactiveLog, scanLog } from "../graph/data-structures/reactive-log.js";
@@ -570,10 +569,7 @@ describe("reactiveLog (D60 #5) — incremental view/scan + SENTINEL reject + dec
 		const log = reactiveLog<number>(g);
 		const tail = log.tail(2);
 		const slice = log.slice(0, 3);
-		const joined = g.initNode(combine<readonly [readonly number[], readonly number[]]>(), [
-			tail,
-			slice,
-		]);
+		const joined = g.derived([tail, slice], (t: readonly number[], s: readonly number[]) => [t, s]);
 		const { msgs } = collect(joined);
 
 		log.appendMany([10, 20, 30, 40, 50]);

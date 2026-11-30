@@ -12,7 +12,13 @@ import type { RenderSnapshot } from "./describe.js";
 import type { Graph } from "./graph.js";
 import { type GraphLifecycleRegistrar, graphRegistrations } from "./graph-lifecycle.js";
 import type { SugarOpts } from "./graph-types.js";
-import { type Operator, operatorNodeFn, operatorSetup } from "./operators.js";
+import {
+	checkOperatorInputs,
+	type Operator,
+	operatorInstance,
+	operatorNodeFn,
+	operatorSetup,
+} from "./operators.js";
 
 export interface StartupFact {
 	readonly kind: "graph-startup";
@@ -174,10 +180,12 @@ export class ConstructionScope {
 	): Node<TOut> {
 		const host = this.registrar.operatorHost(deps);
 		const setup = operatorSetup(op, host);
-		return this.node(deps, operatorNodeFn(op, host), {
+		checkOperatorInputs(op, deps);
+		const instance = operatorInstance(op, deps);
+		return this.node(instance.deps, operatorNodeFn(op, host), {
 			factory: op.factory,
 			...op.opts,
-			...(op.recipe === undefined ? {} : { recipe: op.recipe }),
+			...(instance.recipe === undefined ? {} : { recipe: instance.recipe }),
 			...(setup === undefined ? {} : { setup }),
 			...opts,
 		});

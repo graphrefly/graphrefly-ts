@@ -9,13 +9,15 @@
  * local-only. No storage I/O.
  */
 
+import { graphIdOf } from "../node/kernel.js";
 import type { OperatorHost } from "../node/node.js";
 import type { GraphCheckpointJson } from "./checkpoint.js";
 import {
 	buffer,
 	bufferCount,
-	combine,
-	concat,
+	concatOf,
+	race,
+	sample,
 	takeUntil,
 	withLatestFrom,
 	zip,
@@ -215,15 +217,43 @@ export const takeRestoreDescriptor = numberConfig("take", "n", (n) => take(n));
 export const skipRestoreDescriptor = numberConfig("skip", "n", (n) => skip(n));
 export const mergeRestoreDescriptor = noConfig("merge", () => merge());
 export const pairwiseRestoreDescriptor = noConfig("pairwise", () => pairwise());
-export const combineRestoreDescriptor = noConfig("combine", () => combine());
 export const withLatestFromRestoreDescriptor = noConfig("withLatestFrom", () => withLatestFrom());
-export const takeUntilRestoreDescriptor = noConfig("takeUntil", () => takeUntil());
 export const zipRestoreDescriptor = noConfig("zip", () => zip());
-export const concatRestoreDescriptor = noConfig("concat", () => concat());
+export const raceRestoreDescriptor = noConfig("race", () => race());
+export const sampleRestoreDescriptor = noConfig("sample", () => sample());
+export const takeUntilRestoreDescriptor = noConfig("takeUntil", () => takeUntil());
 export const bufferRestoreDescriptor = noConfig("buffer", () => buffer());
-export const bufferCountRestoreDescriptor = numberConfig("bufferCount", "count", (count) =>
-	bufferCount(count),
-);
+export const bufferCountRestoreDescriptor = numberConfig("bufferCount", "n", (n) => bufferCount(n));
+
+/**
+ * concat's recipe names its sources by graph id, `{ sources: [id, ...] }` (O-concat@1): its first
+ * source is its declared dependency, and the others are found in the restored graph when concat
+ * moves to them, since a restore may build them after concat.
+ */
+export const concatRestoreDescriptor: GraphRecipeFactory<{ sources: string[] }> = {
+	ref: "concat",
+	validateConfig(config) {
+		const sources = objectConfig(config, "concat").sources;
+		if (
+			!Array.isArray(sources) ||
+			sources.length === 0 ||
+			sources.some((id) => typeof id !== "string" || id === "")
+		)
+			throw new Error("restoreGraph: 'concat' config.sources must be a list of node ids");
+		if (new Set(sources).size !== sources.length)
+			throw new Error("restoreGraph: 'concat' config.sources are distinct nodes");
+		return { sources: sources as string[] };
+	},
+	build(config, ctx) {
+		const first = ctx.host.deps[0];
+		if (ctx.host.deps.length !== 1 || first === undefined || graphIdOf(first) !== config.sources[0])
+			throw new Error("restoreGraph: 'concat' depends on the first of its config.sources");
+		return built(
+			concatOf(config.sources, (id) => ctx.graph.find(id)),
+			ctx.host,
+		);
+	},
+};
 export const intervalRestoreDescriptor = numberConfig("interval", "ms", (ms) => interval(ms));
 export const emptyRestoreDescriptor = noConfig("empty", () => empty());
 export const neverRestoreDescriptor = noConfig("never", () => never());
@@ -277,11 +307,12 @@ export const operatorRestoreRegistry: Readonly<Record<string, GraphRestoreEntry>
 	last: lastRestoreDescriptor,
 	merge: mergeRestoreDescriptor,
 	pairwise: pairwiseRestoreDescriptor,
-	combine: combineRestoreDescriptor,
 	withLatestFrom: withLatestFromRestoreDescriptor,
-	takeUntil: takeUntilRestoreDescriptor,
 	zip: zipRestoreDescriptor,
 	concat: concatRestoreDescriptor,
+	race: raceRestoreDescriptor,
+	sample: sampleRestoreDescriptor,
+	takeUntil: takeUntilRestoreDescriptor,
 	buffer: bufferRestoreDescriptor,
 	bufferCount: bufferCountRestoreDescriptor,
 	interval: intervalRestoreDescriptor,

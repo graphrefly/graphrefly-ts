@@ -9,6 +9,7 @@
  * step, under which every node of a trace is rebuilt from its op and args.
  */
 import { vi } from "vitest";
+import { concatOf } from "../../graph/combinators.js";
 import { hostOfGraph } from "../../graph/graph.js";
 import { type Operator, operatorNodeFn, operatorSetup } from "../../graph/operators.js";
 import type { GraphRecipeContext } from "../../graph/restore.js";
@@ -510,9 +511,17 @@ function registryFor(trace: Trace, env: Env): Record<string, GraphRestoreEntry> 
 				const n: TraceNode = { id, op, args };
 				if (["arrays", "empty", "once"].includes(op)) return { fn: helperFn(n) };
 				if (op === "derived") return { fn: callback(args.f as string, args, env) };
-				const operator = operatorFor(n, env);
+				const rc = rctx as GraphRecipeContext;
+				// A concat depends on one source at a time (O-concat@1): it is given every source of
+				// its trace node, found in the restored graph when it moves to them.
+				const operator =
+					op === "concat"
+						? concatOf(trace.nodes.find((t) => t.id === id)?.deps ?? [], (dep) =>
+								rc.graph.find(dep),
+							)
+						: operatorFor(n, env);
 				if (operator === null) throw new Error(`trace: ${op} has no recipe in TS`);
-				const host = (rctx as GraphRecipeContext).host;
+				const host = rc.host;
 				const setup = operatorSetup(operator, host);
 				return setup === undefined
 					? { fn: operatorNodeFn(operator, host) }

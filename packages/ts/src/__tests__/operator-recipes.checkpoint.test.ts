@@ -11,7 +11,6 @@ import type { Message } from "../index.js";
 import {
 	buffer,
 	bufferCount,
-	combine,
 	concat,
 	defaultRestoreRegistry,
 	empty,
@@ -135,22 +134,7 @@ describe("operators carry recipes and restore (R-checkpoint@1)", () => {
 });
 
 describe("combinators carry recipes and restore (R-checkpoint@1)", () => {
-	it("combine restores with the latest tuple", () => {
-		for (const make of [combine]) {
-			const { checkpoint, original } = continuesLike(
-				(g) =>
-					g.initNode(make<[number, number]>(), [g.state(1, { name: "a" }), unset(g, "b")], {
-						name: "op",
-					}),
-				(g) => st<number>(g, "b").set(2),
-				(g) => st<number>(g, "a").set(3),
-			);
-			expect(checkpoint.nodes.find((n) => n.id === "op")?.recipe).toEqual({ ref: "combine" });
-			expect(original).toEqual([["DATA", [3, 2]]]);
-		}
-	});
-
-	it("withLatestFrom keeps the primary values it holds for the secondary", () => {
+	it("withLatestFrom sends the primary values that come once its secondary has one (O-withLatestFrom@1)", () => {
 		const { checkpoint, original } = continuesLike(
 			(g) =>
 				g.initNode(withLatestFrom<number, string>(), [g.state(1, { name: "p" }), unset(g, "s")], {
@@ -162,12 +146,9 @@ describe("combinators carry recipes and restore (R-checkpoint@1)", () => {
 				st<number>(g, "p").set(3);
 			},
 		);
-		expect(checkpoint.nodes.find((n) => n.id === "op")?.lifetime?.state).toEqual([1, 2]);
-		expect(original).toEqual([
-			["DATA", [1, "x"]],
-			["DATA", [2, "x"]],
-			["DATA", [3, "x"]],
-		]);
+		// A primary occurrence is dropped while the secondary has no value: nothing is held.
+		expect(checkpoint.nodes.find((n) => n.id === "op")?.lifetime?.state).toBeUndefined();
+		expect(original).toEqual([["DATA", [3, "x"]]]);
 	});
 
 	it("takeUntil forwards until its notifier fires", () => {
@@ -202,7 +183,7 @@ describe("combinators carry recipes and restore (R-checkpoint@1)", () => {
 		);
 		expect(checkpoint.nodes.find((n) => n.id === "op")?.lifetime?.state).toEqual({
 			queues: [[1, 2, 3], []],
-			terminal: [false, false],
+			done: [false, false],
 		});
 		expect(original).toEqual([
 			["DATA", [1, 10]],
@@ -210,10 +191,13 @@ describe("combinators carry recipes and restore (R-checkpoint@1)", () => {
 		]);
 	});
 
-	it("concat keeps the second source's values buffered in phase 0", () => {
+	it("concat keeps the source it is at; a later source's values before its turn are not replayed (O-concat@1)", () => {
 		const { checkpoint, original } = continuesLike(
-			(g) =>
-				g.initNode(concat<number>(), [g.state(1, { name: "a" }), unset(g, "b")], { name: "op" }),
+			(g) => {
+				const a = g.state(1, { name: "a" });
+				const b = unset<number>(g, "b");
+				g.initNode(concat<number>(), [a, b], { name: "op" });
+			},
 			(g) => {
 				st<number>(g, "b").set(5);
 				st<number>(g, "b").set(6);
@@ -224,12 +208,11 @@ describe("combinators carry recipes and restore (R-checkpoint@1)", () => {
 				st<number>(g, "b").complete();
 			},
 		);
-		expect(checkpoint.nodes.find((n) => n.id === "op")?.lifetime?.state).toEqual({
-			phase: 0,
-			pending: [5, 6],
-			secondDone: false,
-		});
-		expect(original).toEqual([["DATA", 5], ["DATA", 6], ["DATA", 7], ["COMPLETE"]]);
+		const node = checkpoint.nodes.find((n) => n.id === "op");
+		expect(node?.recipe).toEqual({ ref: "concat", config: { sources: ["a", "b"] } });
+		expect(node?.deps).toEqual(["a"]);
+		expect(node?.lifetime?.state).toEqual({ index: 0 });
+		expect(original).toEqual([["DATA", 6], ["DATA", 7], ["COMPLETE"]]);
 	});
 
 	it("buffer keeps a partial buffer", () => {
@@ -244,7 +227,9 @@ describe("combinators carry recipes and restore (R-checkpoint@1)", () => {
 				st<boolean>(g, "flush").set(true);
 			},
 		);
-		expect(checkpoint.nodes.find((n) => n.id === "op")?.lifetime?.state).toEqual([1, 2]);
+		expect(checkpoint.nodes.find((n) => n.id === "op")?.lifetime?.state).toEqual({
+			items: [1, 2],
+		});
 		expect(original).toEqual([["DATA", [1, 2, 3]]]);
 	});
 
@@ -258,7 +243,7 @@ describe("combinators carry recipes and restore (R-checkpoint@1)", () => {
 		);
 		expect(checkpoint.nodes.find((n) => n.id === "op")?.recipe).toEqual({
 			ref: "bufferCount",
-			config: { count: 3 },
+			config: { n: 3 },
 		});
 		expect(original).toEqual([
 			["DATA", [1, 2, 3]],

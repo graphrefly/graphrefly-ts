@@ -1,420 +1,380 @@
 /**
- * Multi-source combinators and notifier-driven operators (D40 / D45).
+ * The combine family (withLatestFrom, zip, concat, race; merge is in operators.ts) and the notifier
+ * family (sample, takeUntil, buffer, bufferCount) (graphrefly-ts:D191 (4)).
  *
- * Per-language sugar with topology formed by declared dependencies. Static-dependency kernel
- * nodes run on any dependency (graphrefly-ts:D184), with queue/phase/winner state in ctx.state.
- * Every edge is visible in describe (R-edges-derived); completion and error read
- * ctx.deps[i].terminal through the manual COMPLETE policy.
+ * Written from the active root contracts O-withLatestFrom@1, O-zip@2, O-concat@1, O-race@1,
+ * O-sample@1, O-takeUntil@1, O-buffer@1 and O-bufferCount@1 and the common reading O-common@2,
+ * following reference/operators/{combine,notifier}.mjs. Each is one node whose recipe is in its
+ * definition, so a graph that holds one can be captured (R-checkpoint); none takes a callback.
+ * What a contract leaves to O-common is what the kernel does under the node's policies. Progress
+ * is private state, saved by a checkpoint and dropped when the lifetime closes (R-lifetime).
  *
- * combine emits a fresh tuple on every contributing wave. Use distinctUntilChanged for opt-in
- * deduplication. A dependency with no DATA has value undefined (R-sentinel); null is valid DATA.
+ * The inputs of each are distinct nodes, refused when the operator is built (O-common@2). DS-20
+ * dropped combine: derived is the one latest-value combinator (operators/README.md).
  */
 
-import type { Ctx, DepTerminal } from "../ctx/types.js";
+import type { Ctx, CtxDep, DepTerminal } from "../ctx/types.js";
+import { graphIdOf, registeredGraphIdOf } from "../node/kernel.js";
+import type { Node, OperatorHost } from "../node/node.js";
 import type { Message } from "../protocol/messages.js";
-import { toCheckpointJson } from "./checkpoint.js";
-import { eachInputArray } from "./each-input-array.js";
-import type { Operator } from "./operators.js";
+import { type Operator, type OperatorInstance, sendArrays } from "./operators.js";
+
+const completed = (d: CtxDep): boolean => d.terminal?.kind === "complete";
+const delivered = (d: CtxDep): boolean => d.waves.some((w) => w.length > 0);
+const errorOf = (terminal: DepTerminal | undefined): Message | undefined =>
+	terminal?.kind === "error" ? ["ERROR", terminal.error] : undefined;
+
+// ── combine ──────────────────────────────────────────────────────────────────────────────────────
 
 /**
- * combine: emit a tuple of every dep's latest value whenever ANY dep
- * delivers, once ALL deps have delivered at least one value. the all-delivered gate
- * is `ctx.deps[i].value !== undefined` per dep. Completes when ALL deps complete (default
- * the auto COMPLETE policy); any dep ERROR propagates (the auto ERROR policy). Emits a fresh
- * tuple per wave (D49 — no dedup; compose `distinctUntilChanged` to suppress unchanged tuples).
- * @returns A `Operator<unknown, T>` value.
+ * withLatestFrom(primary, ...secondaries): for each DATA of the primary (the first input), send the
+ * list of that value followed by the latest value of each secondary in declared order, one output
+ * array for each primary array (O-withLatestFrom@1). A primary occurrence is dropped while any
+ * secondary has no value, and a secondary's occurrence alone sends nothing. A value the primary
+ * holds at activation is an occurrence; a secondary that delivers in the wave of a primary
+ * occurrence gives its final value of that wave.
+ *
+ * The primary's COMPLETE ends it, after that wave's DATA; a secondary that completed keeps its
+ * latest value. An INVALIDATE of either kind of input retracts the output; a secondary's also
+ * clears that secondary's latest value, so primary occurrences are dropped until it delivers again.
+ *
+ * @returns An operator over `[primary, ...secondaries]`, at least one secondary.
  * @category operators
  * @example
  * ```ts
- * import { combine } from "@graphrefly/ts/operators";
- * ```
- */
-export function combine<T extends readonly unknown[]>(): Operator<unknown, T> {
-	return {
-		factory: "combine",
-		recipe: { ref: "combine" },
-		opts: {},
-		body: (ctx) => {
-			const vals = Array.from({ length: ctx.deps.length }, (_, i) => ctx.deps[i].value);
-			if (vals.some((v) => v === undefined)) return; // not all deps delivered → undirty RESOLVED
-			ctx.down([["DATA", vals as unknown as T]]);
-		},
-	};
-}
-
-/**
- * withLatestFrom: on each PRIMARY (dep 0) value, emit `[primary, latestSecondary]`; a secondary-only
- * (dep 1) wave updates the cached secondary but emits nothing. Primary values that arrive before the
- * secondary has any value are held in private state and paired once it arrives, in one array (the
- * frozen reference's Phase 10.5 W1 fix: the primary's push-on-subscribe must not be dropped). The
- * kernel has no first-run gate (graphrefly-ts:D184), so this hold is the operator's own. Completes
- * when the PRIMARY completes (not the secondary) — the manual COMPLETE policy with a primary-terminal
- * check; a secondary terminal is ignored (its last value persists).
- * @returns A `Operator<unknown, readonly [A, B]>` value.
- * @category operators
- * @example
- * ```ts
+ * import { graph } from "@graphrefly/ts/graph";
  * import { withLatestFrom } from "@graphrefly/ts/operators";
+ *
+ * const g = graph();
+ * const clicks = g.state(0);
+ * const mode = g.state("edit");
+ * const tagged = g.initNode(withLatestFrom<number, string>(), [clicks, mode]);
  * ```
  */
 export function withLatestFrom<A, B>(): Operator<unknown, readonly [A, B]> {
 	return {
 		factory: "withLatestFrom",
-		inputs: 2,
+		minInputs: 2,
 		recipe: { ref: "withLatestFrom" },
+		// The primary's COMPLETE ends it; a secondary's does not.
 		opts: { complete: "manual" },
 		body: (ctx) => {
-			const sec = ctx.deps[1].value as B | undefined;
-			if (sec === undefined) {
-				// No secondary yet: hold this run's primary values until it arrives.
-				const held = ctx.state.get<A[]>() ?? [];
-				for (const v of ctx.deps[0].waves.flat()) held.push(v as A);
-				ctx.state.set(held);
-			} else {
-				const held = ctx.state.get<A[]>();
-				if (held !== undefined && held.length > 0) {
-					ctx.state.set([]);
-					ctx.down(held.map((v) => ["DATA", [v, sec] as readonly [A, B]]));
-				}
-				// Primary values, one array per primary array, then the primary's COMPLETE when it came
-				// in the same array.
-				eachInputArray(ctx, 0, (v, out) => {
-					out.push(["DATA", [v, sec] as readonly [A, B]]);
-				});
+			const [primary, ...secondaries] = ctx.deps as [CtxDep, ...CtxDep[]];
+			if (secondaries.every((d) => d.has)) {
+				const latest = secondaries.map((d) => d.value);
+				for (const w of primary.waves)
+					if (w.length > 0) ctx.down(w.map((v): Message => ["DATA", [v, ...latest]]));
 			}
-			if (ctx.deps[0].terminal?.kind === "complete") ctx.down([["COMPLETE"]]);
+			if (completed(primary)) ctx.down([["COMPLETE"]]);
 		},
 	};
 }
 
-/** Internal: per-dep FIFO queues for {@link zip}. */
+/** zip's private state: each input's queue, and whether it completed (O-zip@2). */
 interface ZipState {
 	queues: unknown[][];
-	terminal: boolean[];
+	done: boolean[];
 }
 
 /**
- * zip: combine one value from EACH dep, in lockstep, into a tuple — buffering per-dep queues until
- * every dep has at least one queued value, then shifting one from each, in `ctx.state`
- * queues. Completes as soon as ANY dep is terminal AND its queue is empty (no further
- * tuple can form) — the manual COMPLETE policy. Any dep ERROR
- * propagates (the auto ERROR policy).
- * @returns A `Operator<unknown, T>` value.
+ * zip: queue each input's DATA by position and send, in one array, every tuple a run can form,
+ * each the list of one item from every input in declared order (O-zip@2). It has no capacity and
+ * drops nothing. It ends when an input that has completed has no queued item left, also while
+ * another still has items, and its COMPLETE goes in the array of that run's tuples.
+ *
+ * zip ends itself at the tuple that leaves a completed input with nothing queued, so an ERROR of
+ * that wave, or of the snapshot zip activates on, is then not sent. An input that ended with ERROR
+ * does not end zip that way: its ERROR ends zip without that run's tuples. An INVALIDATE retracts
+ * the output and keeps the queues. An input replaced by a new instance (R-subscription) is no
+ * longer counted as completed; what was queued from the old instance stays.
+ *
+ * @returns An operator over one or more inputs.
  * @category operators
  * @example
  * ```ts
+ * import { graph } from "@graphrefly/ts/graph";
  * import { zip } from "@graphrefly/ts/operators";
+ *
+ * const g = graph();
+ * const pairs = g.initNode(zip<[number, string]>(), [g.state(1), g.state("a")]);
  * ```
  */
 export function zip<T extends readonly unknown[]>(): Operator<unknown, T> {
 	return {
 		factory: "zip",
+		minInputs: 1,
 		recipe: { ref: "zip" },
-		opts: { complete: "manual" },
+		// Manual COMPLETE: it ends when a completed input has nothing queued. Manual ERROR: it reads
+		// the DATA of a wave that carries an ERROR to see whether a tuple ends it first.
+		opts: { complete: "manual", error: "manual" },
 		body: (ctx) => {
-			const n = ctx.deps.length;
-			if (n === 0) {
-				ctx.down([["COMPLETE"]]);
+			const saved = ctx.state.get<ZipState>() ?? {
+				queues: ctx.deps.map(() => []),
+				done: ctx.deps.map(() => false),
+			};
+			const queues = saved.queues.map((q, i) => [...q, ...(ctx.deps[i] as CtxDep).waves.flat()]);
+			const done = saved.done.map((was, i) => {
+				const d = ctx.deps[i] as CtxDep;
+				return (was && !d.replaced) || completed(d);
+			});
+			const out: Message[] = [];
+			while (queues.every((q) => q.length > 0)) out.push(["DATA", queues.map((q) => q.shift())]);
+			// No tuple can form after a completed input runs dry.
+			const ends = done.some((ended, i) => ended && (queues[i] as unknown[]).length === 0);
+			ctx.state.set({ queues, done });
+			const error = errorOf(ctx.deps.find((d) => d.terminal?.kind === "error")?.terminal);
+			if (error !== undefined && !(ends && out.length > 0)) {
+				ctx.down([error]);
 				return;
 			}
-			const st = ctx.state.get<ZipState>() ?? {
-				queues: Array.from({ length: n }, () => [] as unknown[]),
-				terminal: new Array(n).fill(false),
-			};
-			for (let i = 0; i < n; i++) {
-				for (const v of ctx.deps[i].waves.flat()) st.queues[i].push(v);
-				if (ctx.deps[i].terminal?.kind === "complete") st.terminal[i] = true;
-			}
-			// The tuples a run forms go out as one array, with COMPLETE last if a dep is drained.
-			const out: Message[] = [];
-			while (st.queues.every((q) => q.length > 0)) {
-				out.push(["DATA", st.queues.map((q) => q.shift()) as unknown as T]);
-			}
-			ctx.state.set(st);
-			// A terminal dep whose queue is now drained can never contribute another tuple → COMPLETE.
-			if (st.terminal.some((ended, i) => ended && st.queues[i].length === 0))
-				out.push(["COMPLETE"]);
-			ctx.down(out);
+			if (ends) out.push(["COMPLETE"]);
+			if (out.length > 0) ctx.down(out);
 		},
 	};
 }
 
-/** Internal: phase + buffered second-source values for {@link concat}. */
-interface ConcatState<S> {
-	phase: 0 | 1;
-	pending: S[];
-	secondDone: boolean;
+/** The sources a concat follows: their graph ids and the node at each position. */
+interface ConcatSources {
+	ids(): readonly string[];
+	node(index: number): Node<unknown>;
+}
+
+/** concat's body over its sources (O-concat@1). Which source it is at is private state. */
+function concatOperator<S>(sources: (host: OperatorHost) => ConcatSources): Operator<S, S> {
+	return {
+		factory: "concat",
+		minInputs: 1,
+		// Only the current source's COMPLETE moves concat on; the last one's ends it.
+		opts: { complete: "manual" },
+		body: (ctx, host) => {
+			const list = sources(host);
+			const current = ctx.deps[0] as CtxDep;
+			let index = ctx.state.get<{ index: number }>()?.index ?? 0;
+			// A saved position that is not the source it depends on, as in a checkpoint edited by
+			// hand, would wait for good or end early.
+			if (list.ids()[index] !== current.id)
+				throw new TypeError("concat: its saved position is not the source it depends on");
+			sendArrays(ctx, current.waves);
+			if (completed(current)) {
+				index += 1;
+				if (index < list.ids().length) ctx.rewire([list.node(index)]);
+				else ctx.down([["COMPLETE"]]);
+			}
+			ctx.state.set({ index });
+		},
+	};
 }
 
 /**
- * concat: play ALL of dep 0, then ALL of dep 1. Dep-1 DATA arriving during phase 0 is buffered and
- * flushed at the handoff (dep 0 COMPLETE). `ctx.state` phase. Completes when dep 1
- * completes (or when dep 0 completes and dep 1 already had). the manual COMPLETE policy; any dep ERROR propagates (the auto ERROR policy).
- * @returns A `Operator<S, S>` value.
+ * concat: follow one source at a time, in the order given, and complete when the last one does
+ * (O-concat@1). concat depends on one source at a time: the node's declared dependency is the
+ * first source, and when the current one completes, concat makes the next its one dependency
+ * (`ctx.rewire`, R-request-order), so what that source holds arrives as a wave of its own. What a
+ * later source sent before its turn is not replayed, and one that has already completed is passed
+ * in turn. Only the current source's terminal reaches concat: its ERROR ends concat, and its
+ * INVALIDATE retracts the output.
+ *
+ * The recipe names the sources by their graph ids; a concat over a source its graph has not
+ * registered carries none and is local-only.
+ *
+ * @returns An operator over one or more sources, given as `g.initNode(concat(), [a, b, c])`.
  * @category operators
  * @example
  * ```ts
+ * import { graph } from "@graphrefly/ts/graph";
  * import { concat } from "@graphrefly/ts/operators";
+ *
+ * const g = graph();
+ * const first = g.state(1, { name: "first" });
+ * const second = g.state(2, { name: "second" });
+ * const both = g.initNode(concat<number>(), [first, second]);
  * ```
  */
 export function concat<S>(): Operator<S, S> {
+	const op = concatOperator<S>((host) => ({
+		ids: () => host.deps.map(graphIdOf),
+		node: (index) => host.deps[index] as Node<unknown>,
+	}));
 	return {
-		factory: "concat",
-		inputs: 2,
-		recipe: { ref: "concat" },
-		opts: { complete: "manual" },
-		body: (ctx) => {
-			const firstValues = ctx.deps[0].waves.flat();
-			const secondValues = ctx.deps[1].waves.flat();
-			const firstTerminal = ctx.deps[0].terminal;
-			const secondTerminal = ctx.deps[1].terminal;
-			const st: ConcatState<S> = ctx.state.get<ConcatState<S>>() ?? {
-				phase: 0,
-				pending: [],
-				secondDone: false,
-			};
-			// What a run plays goes out as one array, with COMPLETE last when the second dep is done.
-			const out: Message[] = [];
-			const play = (values: readonly unknown[]) => {
-				for (const v of values) out.push(["DATA", v]);
-			};
-			if (st.phase === 0) {
-				play(firstValues);
-				for (const v of secondValues) st.pending.push(v as S);
-				if (secondTerminal?.kind === "complete") st.secondDone = true;
-				if (firstTerminal?.kind === "complete") {
-					st.phase = 1;
-					play(st.pending);
-					st.pending = [];
-					if (st.secondDone) out.push(["COMPLETE"]);
-				}
-			} else {
-				play(secondValues);
-				if (secondTerminal?.kind === "complete") out.push(["COMPLETE"]);
-			}
-			ctx.state.set(st);
-			ctx.down(out);
+		...op,
+		declare: (inputs): OperatorInstance => {
+			const ids = inputs.map(registeredGraphIdOf);
+			const first = inputs.slice(0, 1);
+			return ids.every((id) => id !== undefined)
+				? { deps: first, recipe: { ref: "concat", config: { sources: ids as string[] } } }
+				: { deps: first };
 		},
 	};
 }
 
-/** Internal: which dep won the {@link race} (null until the first DATA). */
-interface RaceState {
-	winner: number | null;
-	terminals: (DepTerminal | null)[];
+/**
+ * @internal A concat restored from a recipe over the sources named by `ids`, found by `find` when
+ * concat moves to them: they may be rebuilt after concat itself at a restore.
+ */
+export function concatOf<S>(
+	ids: readonly string[],
+	find: (id: string) => Node<unknown> | undefined,
+): Operator<S, S> {
+	const sources = [...ids]; // its own copy: the recipe's list is the definition's to keep
+	return concatOperator<S>(() => ({
+		ids: () => sources,
+		node: (index) => {
+			const id = sources[index] as string;
+			const node = find(id);
+			if (node === undefined) throw new RangeError(`concat: its source ${id} does not exist`);
+			return node;
+		},
+	}));
 }
 
 /**
- * race: the FIRST dep to deliver DATA wins; thereafter only the winner's messages flow (losers are
- * dropped, including their terminals). `ctx.state` winner. the manual ERROR policy
- * (a LOSER's error must not error the race — only the winner's) + the manual COMPLETE policy. If every dep terminates before any DATA, COMPLETE.
- * @returns A `Operator<S, S>` value.
+ * race: select the first input to deliver DATA or a terminal, then release the others and follow
+ * the one selected: its arrays, and its terminal (O-race@1). When several are eligible in one wave
+ * the first in declared order is selected, and what the others deliver in that wave, an ERROR
+ * included, is not sent. An input that lost does not end race, and one that has only ended, with
+ * no value, can be selected. After the selection only the selected input's INVALIDATE retracts the
+ * output, also while the others are still being released (the release is a request that runs
+ * after the wave, R-request-order).
+ *
+ * @returns An operator over one or more inputs.
  * @category operators
  * @example
  * ```ts
+ * import { graph } from "@graphrefly/ts/graph";
  * import { race } from "@graphrefly/ts/operators";
+ *
+ * const g = graph();
+ * const fastest = g.initNode(race<string>(), [g.state<string>(), g.state<string>()]);
  * ```
  */
 export function race<S>(): Operator<S, S> {
 	return {
 		factory: "race",
-		opts: {
-			complete: "manual",
-			error: "manual",
-		},
-		body: (ctx) => {
-			const n = ctx.deps.length;
-			const st: RaceState = ctx.state.get<RaceState>() ?? {
-				winner: null,
-				terminals: new Array(n).fill(null),
-			};
-			for (let i = 0; i < n; i++) {
-				const terminal = ctx.deps[i].terminal;
-				if (terminal !== undefined) st.terminals[i] = terminal;
+		minInputs: 1,
+		recipe: { ref: "race" },
+		// Before the selection a terminal selects its input, and in the selecting wave a loser's is
+		// not read; until the release runs, a loser's INVALIDATE must not retract the output.
+		opts: { complete: "manual", error: "manual", invalidate: "manual" },
+		body: (ctx, host) => {
+			let winner = ctx.state.get<{ winner: string }>()?.winner;
+			if (winner === undefined) {
+				const first = ctx.deps.findIndex((d) => delivered(d) || d.terminal !== undefined);
+				if (first < 0) return;
+				winner = (ctx.deps[first] as CtxDep).id;
+				ctx.state.set({ winner });
+				// Before the selection the node depends on its declared inputs, in their order.
+				if (ctx.deps.length > 1) ctx.rewire([host.deps[first] as Node<unknown>]);
 			}
-			if (st.winner === null) {
-				// Find the first dep that delivered DATA this wave → it wins.
-				for (let i = 0; i < n; i++) {
-					if (ctx.deps[i].waves.flat().length > 0) {
-						st.winner = i;
-						break;
-					}
-				}
-				// No winner yet — if EVERY dep is terminal (none ever delivered DATA), COMPLETE.
-				if (st.winner === null && st.terminals.every((t) => t !== null)) {
-					ctx.state.set(st);
-					ctx.down([["COMPLETE"]]);
-					return;
-				}
+			const selected = ctx.deps.find((d) => d.id === winner) as CtxDep;
+			if (selected.invalidated) ctx.down([["INVALIDATE"]]);
+			const error = errorOf(selected.terminal);
+			if (error !== undefined) {
+				ctx.down([error]); // without that wave's DATA, as the auto policy
+				return;
 			}
-			ctx.state.set(st);
-			if (st.winner === null) return;
-			// The winner's values, then its terminal when it came in the same array (also in the
-			// wave that picked it).
-			const terminal = ctx.deps[st.winner].terminal;
-			eachInputArray(ctx, st.winner, (v, out) => {
-				out.push(["DATA", v]);
-			});
-			if (terminal?.kind === "complete") ctx.down([["COMPLETE"]]);
-			else if (terminal?.kind === "error") ctx.down([["ERROR", terminal.error]]);
+			sendArrays(ctx, selected.waves);
+			if (completed(selected)) ctx.down([["COMPLETE"]]);
 		},
 	};
 }
 
-// ── notifier-driven (D46 first-cut: gated on a reactive notifier dep, no wall-clock) ──
+// ── notifier ─────────────────────────────────────────────────────────────────────────────────────
+// sample, takeUntil and buffer have two inputs of different roles: a source, whose DATA is
+// collected or sent on, and a notifier, whose DATA is an action. Manual INVALIDATE: a source
+// INVALIDATE retracts the output and a notifier's alone changes nothing. Manual COMPLETE: the
+// source's COMPLETE ends the node and the notifier's alone does not. Manual ERROR: either input's
+// ERROR ends it, but a notifier INVALIDATE in that wave still retracts nothing, and a takeUntil
+// notifier DATA ends the branch with COMPLETE whatever ERROR the wave carries.
+//
+// What a notifier delivers in the run of activation is not an action, whatever it held or sent
+// then; its DATA in any later wave is. The activation run is the first run of a lifetime: the one
+// that finds no private state, or, in a restored node, the one handed the seed's note (ctx.seed,
+// R-invocation), where the saved state stands. A notifier that had ended with ERROR at activation
+// ends the operator, a terminal being no action.
+
+const twoRoles = { complete: "manual", error: "manual", invalidate: "manual" } as const;
+const activationRun = (ctx: Ctx): boolean =>
+	ctx.state.get() === undefined || ctx.seed !== undefined;
+const firstError = (...deps: CtxDep[]): Message | undefined =>
+	errorOf(deps.find((d) => d.terminal?.kind === "error")?.terminal);
 
 /**
- * buffer: accumulate dep 0 (source) DATA; flush the buffer as an array each time dep 1 (notifier)
- * delivers DATA. `ctx.state` buffer. On source COMPLETE, flush any remainder then
- * COMPLETE (the manual COMPLETE policy; a notifier terminal is
- * ignored). Source/notifier ERROR propagates (the auto ERROR policy).
- * @returns A `Operator<unknown, S[]>` value.
+ * sample(source, clock): send the source's pending value at a clock DATA (O-sample@1). A value is
+ * sent once: further ticks, in the same wave or later, send nothing until the source delivers
+ * again. The wave's source DATA is taken before the clock's, so a source that sends [1, 2] in the
+ * wave of a tick gives 2. What the clock delivers in the run of activation is not a tick.
+ *
+ * The source's COMPLETE ends sample; a tick of that wave sends the pending value before the
+ * COMPLETE, and a pending value no tick took is not sent. The clock's COMPLETE alone does not end
+ * it. A source INVALIDATE retracts the output and discards the pending value; a clock INVALIDATE
+ * retracts nothing and takes no tick.
+ *
+ * @returns An operator over `[source, clock]`.
  * @category operators
  * @example
  * ```ts
- * import { buffer } from "@graphrefly/ts/operators";
- * ```
- */
-export function buffer<S>(): Operator<unknown, S[]> {
-	return {
-		factory: "buffer",
-		inputs: 2,
-		recipe: { ref: "buffer" },
-		opts: { complete: "manual" },
-		body: (ctx) => {
-			const notified = ctx.deps[1].waves.flat().length > 0;
-			const buf = ctx.state.get<S[]>() ?? [];
-			for (const v of ctx.deps[0].waves.flat()) buf.push(v as S);
-			if (ctx.deps[0].terminal?.kind === "complete") {
-				ctx.down([["DATA", [...buf]]]);
-				ctx.state.set([]);
-				ctx.down([["COMPLETE"]]);
-				return;
-			}
-			if (notified) {
-				ctx.down([["DATA", [...buf]]]); // flush (may be empty) on each notifier signal
-				ctx.state.set([]);
-				return;
-			}
-			ctx.state.set(buf);
-		},
-	};
-}
-
-/**
- * bufferCount: batch consecutive source DATA into arrays of length `count`; the remainder flushes on
- * source COMPLETE. Single dep + `ctx.state` buffer + the manual COMPLETE policy.
- * @param count - count value used by the helper.
- * @returns A `Operator<S, S[]>` value.
- * @category operators
- * @example
- * ```ts
- * import { bufferCount } from "@graphrefly/ts/operators";
- * ```
- */
-export function bufferCount<S>(count: number): Operator<S, S[]> {
-	if (!Number.isInteger(count) || count < 1) {
-		throw new RangeError(`bufferCount: count must be a positive integer (got ${count})`);
-	}
-	return {
-		factory: "bufferCount",
-		recipe: { ref: "bufferCount", config: { count: toCheckpointJson(count, "bufferCount.count") } },
-		opts: { complete: "manual" },
-		body: (ctx) => {
-			const buf = ctx.state.get<S[]>() ?? [];
-			// The buffers a run fills go out as one array, with the remainder and COMPLETE at the end.
-			const out: Message[] = [];
-			for (const v of ctx.deps[0].waves.flat()) {
-				buf.push(v as S);
-				if (buf.length >= count) out.push(["DATA", buf.splice(0, buf.length)]);
-			}
-			if (ctx.deps[0].terminal?.kind === "complete") {
-				if (buf.length > 0) out.push(["DATA", [...buf]]);
-				ctx.state.set([]);
-				out.push(["COMPLETE"]);
-				ctx.down(out);
-				return;
-			}
-			ctx.state.set(buf);
-			ctx.down(out);
-		},
-	};
-}
-
-/** Internal: latest sampled source value + whether the source has completed, for {@link sample}. */
-interface SampleState<S> {
-	last?: { v: S };
-	sourceDone: boolean;
-}
-
-/**
- * sample: emit the source's (dep 0) most recent value each time the notifier (dep 1) delivers DATA.
- * `ctx.state`. The notifier completing completes the operator; the source completing
- * stops sampling (clears the held value); an ERROR from either terminates.
- * the manual COMPLETE and ERROR policies (manual
- * terminal handling). No flush of the held value on source COMPLETE (RxJS sample semantics).
- * @returns A `Operator<unknown, S>` value.
- * @category operators
- * @example
- * ```ts
+ * import { graph } from "@graphrefly/ts/graph";
  * import { sample } from "@graphrefly/ts/operators";
+ *
+ * const g = graph();
+ * const latest = g.initNode(sample<number>(), [g.state(0), g.state<number>()]);
  * ```
  */
 export function sample<S>(): Operator<unknown, S> {
 	return {
 		factory: "sample",
 		inputs: 2,
-		opts: {
-			complete: "manual",
-			error: "manual",
-		},
+		recipe: { ref: "sample" },
+		opts: twoRoles,
 		body: (ctx) => {
-			const notified = ctx.deps[1].waves.flat().length > 0;
-			const sourceTerminal = ctx.deps[0].terminal;
-			const notifierTerminal = ctx.deps[1].terminal;
-			// No `last` key until a value arrives: private state is strict JSON (R-checkpoint@1).
-			const st: SampleState<S> = ctx.state.get<SampleState<S>>() ?? {
-				sourceDone: false,
-			};
-			// ERROR from either dep → terminate.
-			if (sourceTerminal?.kind === "error") {
-				ctx.down([["ERROR", sourceTerminal?.kind === "error" ? sourceTerminal.error : undefined]]);
+			const [source, clock] = ctx.deps as [CtxDep, CtxDep];
+			const activation = activationRun(ctx);
+			// { pending: [value] } for a source value no tick has taken, { pending: [] } otherwise.
+			let pending = ctx.state.get<{ pending: unknown[] }>()?.pending ?? [];
+			if (source.invalidated) {
+				pending = [];
+				ctx.down([["INVALIDATE"]]);
+			} else if (activation && !source.has) {
+				// A restored sample whose source no longer holds a value had it invalidated meanwhile.
+				pending = [];
+			}
+			const error = firstError(source, clock);
+			if (error !== undefined) {
+				ctx.down([error]);
 				return;
 			}
-			if (notifierTerminal?.kind === "error") {
-				ctx.down([
-					["ERROR", notifierTerminal?.kind === "error" ? notifierTerminal.error : undefined],
-				]);
-				return;
-			}
-			for (const v of ctx.deps[0].waves.flat()) st.last = { v: v as S };
-			if (sourceTerminal?.kind === "complete") {
-				st.sourceDone = true;
-				delete st.last;
-			}
-			if (notifierTerminal?.kind === "complete") {
-				ctx.state.set(st);
-				ctx.down([["COMPLETE"]]);
-				return;
-			}
-			if (notified && st.last !== undefined && !st.sourceDone) {
-				ctx.down([["DATA", st.last.v]]);
-			}
-			ctx.state.set(st);
+			const values = source.waves.flat();
+			if (values.length > 0) pending = [values[values.length - 1]];
+			const tick = !activation && delivered(clock);
+			const sent = tick ? pending : [];
+			if (tick) pending = [];
+			ctx.state.set({ pending });
+			if (sent.length > 0) ctx.down([["DATA", sent[0]]]);
+			if (completed(source)) ctx.down([["COMPLETE"]]); // a pending value no tick took is not sent
 		},
 	};
 }
 
 /**
- * takeUntil: forward dep 0 (source) DATA until dep 1 (notifier) delivers its first DATA, then
- * COMPLETE. the manual COMPLETE policy: a source
- * COMPLETE forwards COMPLETE; a notifier DATA triggers COMPLETE. Source/notifier ERROR propagates
- * (the auto ERROR policy).
- * @returns A `Operator<unknown, S>` value.
+ * takeUntil(source, notifier): send the source's arrays, each as it came, until the notifier
+ * delivers DATA, and then complete (O-takeUntil@1). What the notifier delivers in the run of
+ * activation does not stop it. A notifier DATA in a wave completes the branch, and neither the
+ * source's DATA of that wave nor any ERROR in it is sent.
+ *
+ * The source's COMPLETE ends the branch at once, as an array of its own after that wave's source
+ * arrays; the notifier's COMPLETE alone does nothing. A source INVALIDATE retracts the output; a
+ * notifier INVALIDATE retracts nothing and stops nothing. It is not resource cancellation, which
+ * an AbortSignal handles.
+ *
+ * @returns An operator over `[source, notifier]`.
  * @category operators
  * @example
  * ```ts
+ * import { graph } from "@graphrefly/ts/graph";
  * import { takeUntil } from "@graphrefly/ts/operators";
+ *
+ * const g = graph();
+ * const untilStop = g.initNode(takeUntil<number>(), [g.state(0), g.state<boolean>()]);
  * ```
  */
 export function takeUntil<S>(): Operator<unknown, S> {
@@ -422,14 +382,123 @@ export function takeUntil<S>(): Operator<unknown, S> {
 		factory: "takeUntil",
 		inputs: 2,
 		recipe: { ref: "takeUntil" },
-		opts: { complete: "manual" },
-		body: (ctx: Ctx) => {
-			if (ctx.deps[1].waves.flat().length > 0) {
-				ctx.down([["COMPLETE"]]); // notifier fired → stop
+		opts: twoRoles,
+		body: (ctx) => {
+			const [source, notifier] = ctx.deps as [CtxDep, CtxDep];
+			const activation = activationRun(ctx);
+			ctx.state.set({ started: true });
+			if (source.invalidated) ctx.down([["INVALIDATE"]]);
+			if (!activation && delivered(notifier)) {
+				ctx.down([["COMPLETE"]]);
 				return;
 			}
-			for (const v of ctx.deps[0].waves.flat()) ctx.down([["DATA", v]]);
-			if (ctx.deps[0].terminal?.kind === "complete") ctx.down([["COMPLETE"]]);
+			const error = firstError(source, notifier);
+			if (error !== undefined) {
+				ctx.down([error]);
+				return;
+			}
+			sendArrays(ctx, source.waves);
+			if (completed(source)) ctx.down([["COMPLETE"]]);
+		},
+	};
+}
+
+/**
+ * buffer(source, flush): collect the source's DATA payloads, dropping only how they were grouped
+ * into arrays, and at a flush DATA send what was collected as one DATA (O-buffer@1). An empty batch
+ * is not sent: DATA([1,2]) then DATA(3) gives [[1,2],3]. The wave's source DATA is taken before
+ * the flush. What the flush input delivers in the run of activation is not a flush.
+ *
+ * The source's normal COMPLETE sends a nonempty tail in the terminal's array, and with nothing
+ * collected the COMPLETE alone; a flush in that wave sends its batch as an array of its own before
+ * the COMPLETE. An ERROR of either input drops the tail. A source INVALIDATE retracts the output and
+ * keeps what was collected; a flush INVALIDATE retracts nothing.
+ *
+ * @returns An operator over `[source, flush]`.
+ * @category operators
+ * @example
+ * ```ts
+ * import { graph } from "@graphrefly/ts/graph";
+ * import { buffer } from "@graphrefly/ts/operators";
+ *
+ * const g = graph();
+ * const batches = g.initNode(buffer<number>(), [g.state<number>(), g.state<boolean>()]);
+ * ```
+ */
+export function buffer<S>(): Operator<unknown, S[]> {
+	return {
+		factory: "buffer",
+		inputs: 2,
+		recipe: { ref: "buffer" },
+		opts: twoRoles,
+		body: (ctx) => {
+			const [source, flush] = ctx.deps as [CtxDep, CtxDep];
+			const activation = activationRun(ctx);
+			let items = [
+				...(ctx.state.get<{ items: S[] }>()?.items ?? []),
+				...(source.waves.flat() as S[]),
+			];
+			if (source.invalidated) ctx.down([["INVALIDATE"]]);
+			const error = firstError(source, flush);
+			if (error !== undefined) {
+				ctx.down([error]);
+				return;
+			}
+			const flushed = !activation && delivered(flush);
+			const out: Message[] = [];
+			if (items.length > 0 && (flushed || completed(source))) {
+				out.push(["DATA", items]);
+				items = [];
+			}
+			if (completed(source)) out.push(["COMPLETE"]);
+			ctx.state.set({ items });
+			// A batch sent for a flush is DATA buffer would have sent anyway: the COMPLETE follows it
+			// as an array of its own (O-common@2).
+			if (out.length === 2 && flushed) for (const message of out) ctx.down([message]);
+			else if (out.length > 0) ctx.down(out);
+		},
+	};
+}
+
+/**
+ * bufferCount: collect the source's DATA payloads, as {@link buffer} does, and send each `n` of
+ * them as one DATA (O-bufferCount@1); batches do not overlap. Batches formed in one run go each as
+ * its own array, so the snapshot is always one batch. The source's normal COMPLETE sends a
+ * nonempty tail in the terminal's array, and otherwise is an array of its own after that run's
+ * batches; a source ERROR drops the tail. A source INVALIDATE retracts the output and keeps what
+ * was collected.
+ *
+ * @param n - The batch size, a positive integer.
+ * @returns An operator over one source.
+ * @category operators
+ * @example
+ * ```ts
+ * import { graph } from "@graphrefly/ts/graph";
+ * import { bufferCount } from "@graphrefly/ts/operators";
+ *
+ * const pairs = graph().initNode(bufferCount<number>(2), [source]);
+ * ```
+ */
+export function bufferCount<S>(n: number): Operator<S, S[]> {
+	if (!Number.isInteger(n) || n < 1)
+		throw new RangeError(`bufferCount: n must be a positive integer (got ${n})`);
+	return {
+		factory: "bufferCount",
+		inputs: 1,
+		recipe: { ref: "bufferCount", config: { n } },
+		opts: { complete: "manual" },
+		body: (ctx) => {
+			const source = ctx.deps[0] as CtxDep;
+			const items = [
+				...(ctx.state.get<{ items: S[] }>()?.items ?? []),
+				...(source.waves.flat() as S[]),
+			];
+			let at = 0;
+			for (; items.length - at >= n; at += n) ctx.down([["DATA", items.slice(at, at + n)]]);
+			const tail = items.slice(at);
+			ctx.state.set({ items: completed(source) ? [] : tail });
+			if (completed(source))
+				ctx.down(tail.length > 0 ? [["DATA", tail], ["COMPLETE"]] : [["COMPLETE"]]);
 		},
 	};
 }

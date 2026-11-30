@@ -97,7 +97,6 @@ export {
 export {
 	buffer,
 	bufferCount,
-	combine,
 	concat,
 	race,
 	sample,

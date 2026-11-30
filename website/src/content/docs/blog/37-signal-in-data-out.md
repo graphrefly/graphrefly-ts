@@ -57,7 +57,7 @@ node([source, secondary], (data, a, ctx) => {
   const val = data[0];
   const latest = ctx.latestData[1]; // Latest from secondary
   if (latest === undefined) return; // Has secondary ever emitted?
-  a.emit(combine(val, latest));
+  a.emit([val, latest]);
 });
 ```
 
@@ -69,7 +69,7 @@ node([source, secondary], (data, a) => {
   const batch0 = data[0];
   if (!batch0?.length) { a.down([[RESOLVED]]); return; }
   for (const val of batch0) {
-    a.emit(combine(val, data[1]));
+    a.emit([val, data[1]]);
   }
 });
 ```

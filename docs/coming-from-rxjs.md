@@ -10,7 +10,7 @@ GraphReFly uses its own operator names and ships no RxJS aliases.
 
 | RxJS | GraphReFly |
 |------|-----------|
-| `combineLatest([a, b])` | `g.initNode(combine(), [a, b])` |
+| `combineLatest([a, b])` | `g.derived([a, b], (x, y) => [x, y])` |
 | `debounceTime(ms)` | `debounce(ms)` |
 | `throttleTime(ms)` | `throttle(ms)` |
 | `catchError(fn)` | `rescue(fn)` |
@@ -42,12 +42,16 @@ There is no standalone node. `describe()` lists every node a graph built.
 ```ts
 // RxJS
 combineLatest([a, b, c]);
+zip(a, b, c);
 
 // GraphReFly
-g.initNode(combine<[number, string, boolean]>(), [a, b, c]);
+g.derived([a, b, c], (x, y, z) => [x, y, z]);
+g.initNode(zip<[number, string, boolean]>(), [a, b, c]);
 ```
 
-This applies to `merge`, `combine`, `zip`, `race` and `withLatestFrom`.
+`derived` is the one latest-value combinator: there is no `combine` operator. The
+operators `merge`, `zip`, `concat`, `race` and `withLatestFrom` are instantiated the
+same way, with their inputs as the dependency array.
 
 ### Chaining with `pipe`
 

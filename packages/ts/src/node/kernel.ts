@@ -1343,6 +1343,16 @@ export function kOf(node: Node<unknown>): KNode {
 	return n;
 }
 
+/** @internal A node's graph id: what `ctx.deps[i].id` gives for it (R-invocation). */
+export function graphIdOf(node: Node<unknown>): string {
+	return idOf(kOf(node));
+}
+
+/** @internal A node's registered graph id, or undefined when its graph has not registered it. */
+export function registeredGraphIdOf(node: Node<unknown>): string | undefined {
+	return registeredIdOf(kOf(node));
+}
+
 /** @internal The kernel record of a Node handle, or undefined for an object that is not one. */
 export function kOfMaybe(node: unknown): KNode | undefined {
 	return typeof node === "object" && node !== null ? records.get(node as Node<unknown>) : undefined;
