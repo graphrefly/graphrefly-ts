@@ -22,6 +22,7 @@ import {
 	withLatestFrom,
 	zip,
 } from "./combinators.js";
+import { pause, valve } from "./gate.js";
 import {
 	concatMap,
 	exhaustMap,
@@ -232,6 +233,8 @@ export const raceRestoreDescriptor = noConfig("race", () => race());
 export const sampleRestoreDescriptor = noConfig("sample", () => sample());
 export const takeUntilRestoreDescriptor = noConfig("takeUntil", () => takeUntil());
 export const bufferRestoreDescriptor = noConfig("buffer", () => buffer());
+export const valveRestoreDescriptor = noConfig("valve", () => valve());
+export const pauseRestoreDescriptor = noConfig("pause", () => pause());
 export const bufferCountRestoreDescriptor = numberConfig("bufferCount", "n", (n) => bufferCount(n));
 
 /**
@@ -368,6 +371,8 @@ export const operatorRestoreRegistry: Readonly<Record<string, GraphRestoreEntry>
 	takeUntil: takeUntilRestoreDescriptor,
 	buffer: bufferRestoreDescriptor,
 	bufferCount: bufferCountRestoreDescriptor,
+	valve: valveRestoreDescriptor,
+	pause: pauseRestoreDescriptor,
 	switchMap: switchMapRestoreDescriptor,
 	mergeMap: mergeMapRestoreDescriptor,
 	concatMap: concatMapRestoreDescriptor,

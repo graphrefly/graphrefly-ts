@@ -40,6 +40,7 @@ import {
 	mergeMap,
 	type Node,
 	pairwise,
+	pause,
 	race,
 	reduce,
 	restoreGraph,
@@ -201,7 +202,6 @@ const CALLBACK_NAMES: Readonly<Record<string, readonly string[]>> = {
  * listed is named in the report as not the contract's.
  */
 export const NOT_SHIPPED: Readonly<Record<string, string>> = {
-	pause: "TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)",
 	retry: "TS has no retry operator (only retry-policy helpers in graph/resilience.ts)",
 	catchError: "TS has no catchError (it ships rescue, which DS-20 dropped)",
 	latestAsync: "TS has no latestAsync",
@@ -429,6 +429,8 @@ function operatorFor(node: TraceNode, env: Env): Operator<unknown, unknown> {
 			return buffer() as Operator<unknown, unknown>;
 		case "valve":
 			return valve();
+		case "pause":
+			return pause();
 		case "withLatestFrom":
 			return withLatestFrom() as Operator<unknown, unknown>;
 		case "merge":

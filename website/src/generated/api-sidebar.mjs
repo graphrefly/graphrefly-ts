@@ -273,6 +273,14 @@ export const apiSidebar = [
 				"link": "/api/buffercount"
 			},
 			{
+				"label": "valve()",
+				"link": "/api/valve"
+			},
+			{
+				"label": "pause()",
+				"link": "/api/pause"
+			},
+			{
 				"label": "switchMap()",
 				"link": "/api/switchmap"
 			},
@@ -353,16 +361,8 @@ export const apiSidebar = [
 				"link": "/api/merge"
 			},
 			{
-				"label": "settle()",
-				"link": "/api/settle"
-			},
-			{
 				"label": "rescue()",
 				"link": "/api/rescue"
-			},
-			{
-				"label": "valve()",
-				"link": "/api/valve"
 			},
 			{
 				"label": "debounce()",

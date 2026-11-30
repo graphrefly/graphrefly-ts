@@ -8,6 +8,7 @@ export {
 	withLatestFrom,
 	zip,
 } from "../graph/combinators.js";
+export { pause, valve } from "../graph/gate.js";
 export {
 	concatMap,
 	exhaustMap,
@@ -34,15 +35,11 @@ export {
 	reduce,
 	rescue,
 	restoreRegistry,
-	type SettleOpts,
 	scan,
-	settle,
 	skip,
 	take,
 	takeWhile,
 	tap,
-	type ValveOpts,
-	valve,
 } from "../graph/operators.js";
 export {
 	auditTime,

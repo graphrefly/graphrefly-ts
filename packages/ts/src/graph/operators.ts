@@ -848,88 +848,12 @@ export function sendArrays(ctx: Ctx, waves: readonly (readonly unknown[])[]): vo
 	for (const w of waves) if (w.length > 0) ctx.down(w.map((v): Message => ["DATA", v]));
 }
 
-/** Options for {@link settle}. */
-export interface SettleOpts<S> {
-	/** Consecutive no-change waves before declaring convergence + COMPLETE. */
-	quietWaves: number;
-	/** Optional hard cap on total waves before forced COMPLETE. */
-	maxWaves?: number;
-	/** Optional comparator; a DATA equal to the previous one does NOT reset the quiet counter. */
-	equals?: (a: S, b: S) => boolean;
-}
-
-/** Internal settle accumulator state (per-node, R-invocation). */
-interface SettleState<S> {
-	last?: S;
-	hasValue: boolean;
-	quiet: number;
-	waves: number;
-	done: boolean;
-}
-
-/**
- * settle: forward each DATA unchanged, watch for convergence, COMPLETE once the source has been
- * quiet for `quietWaves` consecutive waves (or `maxWaves` elapsed). "Wave" = one fn invocation
- * (a DATA batch OR a bare undirty RESOLVED end-of-wave). No polling (R-no-polling) — the counter
- * advances only on real upstream waves. `settle`'s `equals` is an operator-level body comparator.
- * @param opts - Options that configure the helper.
- * @returns A `Operator<S, S>` value.
- * @category operators
- * @example
- * ```ts
- * import { settle } from "@graphrefly/ts/operators";
- * ```
- */
-export function settle<S>(opts: SettleOpts<S>): Operator<S, S> {
-	const { quietWaves, maxWaves, equals } = opts;
-	if (!Number.isInteger(quietWaves) || quietWaves < 1) {
-		throw new RangeError(`settle: quietWaves must be a positive integer (got ${quietWaves})`);
-	}
-	if (maxWaves != null && (!Number.isInteger(maxWaves) || maxWaves < 1)) {
-		throw new RangeError(`settle: maxWaves must be a positive integer when set (got ${maxWaves})`);
-	}
-	return {
-		factory: "settle",
-		body: (ctx) => {
-			// No `last` key until a value arrives: private state is strict JSON (R-checkpoint@1).
-			const st: SettleState<S> = ctx.state.get<SettleState<S>>() ?? {
-				hasValue: false,
-				quiet: 0,
-				waves: 0,
-				done: false,
-			};
-			if (st.done) return;
-			st.waves++;
-			let sawChange = false;
-			eachInputArray<S>(ctx, 0, (next, out) => {
-				const isChange = !st.hasValue || equals == null || !equals(st.last as S, next);
-				if (isChange) sawChange = true;
-				st.last = next;
-				st.hasValue = true;
-				out.push(["DATA", next]);
-			});
-			st.quiet = sawChange ? 0 : st.quiet + 1;
-			const settled = st.hasValue && st.quiet >= quietWaves;
-			const exhausted = maxWaves != null && st.waves >= maxWaves;
-			if (settled || exhausted) {
-				st.done = true;
-				ctx.state.set(st);
-				ctx.down([["COMPLETE"]]);
-				return;
-			}
-			ctx.state.set(st);
-			// A no-DATA wave that didn't converge → bare undirty RESOLVED is synthesized by the
-			// substrate (D49); nothing to emit here.
-		},
-	};
-}
-
 // ── Slice 3 — error-handling control (CSP-2.7, D40) ──
 // rescue ABSORBs the source ERROR (the manual ERROR policy) and read the error payload
 // from `ctx.deps[0].terminal` (R-terminals). They set the manual COMPLETE policy so a
 // normal source COMPLETE is forwarded explicitly — which ALSO sidesteps B40 (the
 // completeWhenDepsComplete:true × absorbed-errored-dep auto-complete gap): there is no auto-complete
-// to block. valve is a [source, control] gate (state-verb-legitimate control input).
+// to block. valve is in gate.ts.
 
 /**
  * rescue: replace an upstream ERROR with a recovered value. On source DATA →
@@ -967,76 +891,6 @@ export function rescue<S>(recover: (err: unknown) => S): Operator<S, S> {
 					ctx.down([["ERROR", errorPayload(e, "rescue threw without a valid error payload")]]);
 				}
 			}
-		},
-	};
-}
-
-/** Options for {@link valve}. */
-export interface ValveOpts {
-	/**
-	 * Optional AbortController (or a `() => AbortController | undefined` factory): on the control's
-	 * truthy→falsy edge, `valve` calls `controller.abort()` — cancel an in-flight async boundary
-	 * (LLM/fetch) the caller threaded `controller.signal` into. An external-resource cleanup (like
-	 * a lifetime cleanup, R-lifetime), NOT an imperative reactive trigger (R-no-imperative).
-	 */
-	abortInFlight?: AbortController | (() => AbortController | undefined);
-}
-
-/**
- * valve: forward the source's DATA only while `control` (dep 1) is truthy; when closed, stay quiet
- * (undirty RESOLVED). `[source, control]` declared deps (the control wave can fire
- * before the source ever delivers). the manual COMPLETE policy — closing the gate (control
- * terminating) does NOT complete the valve; only the SOURCE's terminal (read via
- * the manual policy) is forwarded. The `state`-verb control input is a legitimate external
- * boundary (D4 / D54), not a forbidden imperative trigger.
- * @param opts - Options that configure the helper.
- * @returns A `Operator<S, S>` value.
- * @category operators
- * @example
- * ```ts
- * import { valve } from "@graphrefly/ts/operators";
- * ```
- */
-export function valve<S>(opts?: ValveOpts): Operator<unknown, S> {
-	const abortInFlight = opts?.abortInFlight;
-	return {
-		factory: "valve",
-		inputs: 2,
-		opts: { complete: "manual" },
-		body: (ctx) => {
-			const sourceArrived = ctx.deps[0].waves.flat().length > 0;
-			const controlArrived = ctx.deps[1].waves.flat().length > 0;
-			const srcTerminal = ctx.deps[0].terminal;
-			const controlValue = ctx.deps[1].value as boolean | undefined;
-
-			if (abortInFlight != null) {
-				// Fire abort on the truthy→falsy edge only (never on activation / no prior state).
-				const prev = ctx.state.get<{ ctl: boolean | undefined }>();
-				if (prev?.ctl === true && !controlValue) {
-					const c = typeof abortInFlight === "function" ? abortInFlight() : abortInFlight;
-					c?.abort();
-				}
-				ctx.state.set({
-					ctl: controlValue === true ? true : controlValue == null ? undefined : false,
-				});
-			}
-
-			if (controlValue) {
-				if (sourceArrived) {
-					eachInputArray(ctx, 0, (v, out) => {
-						out.push(["DATA", v]);
-					});
-				} else {
-					// Gate just opened this wave (control fired, source didn't): re-emit the last source value.
-					const srcLatest = ctx.deps[0].value;
-					if (controlArrived && srcLatest !== undefined) ctx.down([["DATA", srcLatest as S]]);
-				}
-			}
-			// Then the source's terminal, after values that came with it; a control terminal is
-			// absorbed by the manual COMPLETE policy. A closed gate sends nothing (the kernel's RESOLVED).
-			if (srcTerminal?.kind === "complete") ctx.down([["COMPLETE"]]);
-			else if (srcTerminal?.kind === "error")
-				ctx.down([["ERROR", srcTerminal?.kind === "error" ? srcTerminal.error : undefined]]);
 		},
 	};
 }

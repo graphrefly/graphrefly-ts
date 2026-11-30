@@ -209,6 +209,7 @@ export {
 	type WebSocketSendResult,
 	type WebSocketSessionHandle,
 } from "./graph/environment.js";
+export { pause, valve } from "./graph/gate.js";
 export {
 	type DerivedFn,
 	type EffectFn,
@@ -260,15 +261,11 @@ export {
 	reduce,
 	rescue,
 	restoreRegistry,
-	type SettleOpts,
 	scan,
-	settle,
 	skip,
 	take,
 	takeWhile,
 	tap,
-	type ValveOpts,
-	valve,
 } from "./graph/operators.js";
 export {
 	PAUSABLE_RECIPE,

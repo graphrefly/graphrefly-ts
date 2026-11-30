@@ -14,7 +14,6 @@ import {
 	reduce,
 	rescue,
 	scan,
-	settle,
 	skip,
 	take,
 	takeWhile,
@@ -599,22 +598,6 @@ describe("Slice 1 — single-dep transform/take/control (CSP-2.7)", () => {
 		expect(spy.mock.calls).toEqual([[1], [2]]);
 	});
 
-	it("settle forwards DATA and COMPLETEs after quietWaves of no change", () => {
-		const g = graph();
-		const s = g.state(1);
-		const st = g.initNode(settle<number>({ quietWaves: 2, equals: (a, b) => a === b }), [s]);
-		const msgs: Message[] = [];
-		st.subscribe((incoming) => {
-			for (const m of incoming) {
-				msgs.push(m);
-			}
-		});
-		s.set(1); // no change → quiet 1
-		s.set(1); // no change → quiet 2 → COMPLETE
-		expect(data(msgs)).toEqual([1, 1, 1]);
-		expect(st.status.output).toBe("completed");
-	});
-
 	it("describe shows the real catalog factory names (D6)", () => {
 		const g = graph();
 		const s = g.state(0, { name: "s" });
@@ -673,7 +656,7 @@ describe("Slice 3 — error-handling control (CSP-2.7)", () => {
 		expect(lastType(msgs)).toBe("COMPLETE");
 	});
 
-	it("valve gates DATA on a boolean control, re-emits on gate open", () => {
+	it("valve gates DATA on a boolean control; reopening replays nothing (O-valve@1)", () => {
 		const g = graph();
 		const src = g.state(1);
 		const open = g.state(true);
@@ -688,20 +671,10 @@ describe("Slice 3 — error-handling control (CSP-2.7)", () => {
 		open.set(false); // close
 		src.set(2); // gated out
 		expect(data(msgs)).toEqual([1]);
-		open.set(true); // re-open → re-emit last source value (2)
-		expect(data(msgs)).toEqual([1, 2]);
-	});
-
-	it("valve fires abortInFlight on the truthy→falsy edge only", () => {
-		const g = graph();
-		const src = g.state(1);
-		const open = g.state(true);
-		const ctrl = new AbortController();
-		const v = g.initNode(valve<number>({ abortInFlight: ctrl }), [src, open]);
-		v.subscribe(() => {});
-		expect(ctrl.signal.aborted).toBe(false);
-		open.set(false); // truthy→falsy edge → abort
-		expect(ctrl.signal.aborted).toBe(true);
+		open.set(true); // re-open → nothing is replayed
+		expect(data(msgs)).toEqual([1]);
+		src.set(3);
+		expect(data(msgs)).toEqual([1, 3]);
 	});
 });
 
