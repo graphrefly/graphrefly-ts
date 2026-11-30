@@ -463,10 +463,10 @@ describe("C-40: replace gives an ended node a new instance", () => {
  * the node's graph (R-request-order@7), and are dropped when they run if the lifetime they were
  * made in has closed, the node has ended or it is released (R-lifetime@2).
  */
-// F9 (open at the root): the rules do not say whether a quiet node's first run at activation is
-// part of its first snapshot or a later wave of its own. These follow reference/kernel, which
-// applies the activation run as any node's (graphrefly:D817): it is the START snapshot.
-describe("R-wave@4 / R-lifetime@2 (F9, as reference/kernel): a quiet node's activation run is its first snapshot", () => {
+// F9, settled at the root (graphrefly 9aa7a37, C-44): a quiet node's activation run is no wave.
+// What it sends then is its snapshot, a terminal included, given with START (R-wave@4 lists no
+// subscription among what starts a wave; R-lifetime@2, R-subscription@5).
+describe("R-wave@4 / R-lifetime@2 / C-44: a quiet node's activation run is its first snapshot", () => {
 	const times10 = (ctx: Ctx) => ctx.down([["DATA", (ctx.deps[0].value as number) * 10]]);
 	const hasData = (msgs: Wave, v: unknown) => msgs.some((m) => m[0] === "DATA" && m[1] === v);
 
@@ -593,7 +593,7 @@ describe("R-wave@4 / R-terminals: a quiet node's auto terminal and its run outpu
 	});
 });
 
-describe("R-lifetime@2 (F9, as reference/kernel): a quiet node ended by its activation carries the ERROR in its snapshot", () => {
+describe("R-lifetime@2 / C-44: a quiet node ended by its activation carries the ERROR in its snapshot", () => {
 	const boom = new Error("boom");
 	const setup = () => {
 		const g = graph();
