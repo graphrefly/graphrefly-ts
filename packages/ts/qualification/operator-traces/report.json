@@ -3,8 +3,8 @@
 	"rootCommit": "59e9454c4a35d4a61cf22169911e8bece53b3942",
 	"tracesSha256": "e4786d556a67c3611abf0a7d4bd8297b780faed3d7a451fd7feead21d9f82f0a",
 	"packageRevision": "graphrefly-ts:0.10.0",
-	"sourceRevision": "ada20238f0f4a511514e49b6ded202a4429050b0",
-	"clock": "vitest fake timers (vi.useFakeTimers), advanced only by advance steps",
+	"sourceRevision": "3298a5b89b2478ac165527f1d8b05cf4b0fbe328",
+	"clock": "the runner's own clock (a port of reference/operators/clock.mjs), whose timers the time operators are given and which only advance steps move; vitest fake timers hold any host timer",
 	"baseline": "Phase 0 of graphrefly-ts:D817-KERNEL-REPORT-TS, on the kernel before its re-port: failures are classified, not diagnosed",
 	"ships": [
 		"map",
@@ -53,13 +53,11 @@
 	},
 	"summary": {
 		"traces": 708,
-		"pass": 426,
-		"fail": 99,
+		"pass": 511,
+		"fail": 14,
 		"notRun": 183,
 		"failByClass": {
-			"error": 47,
-			"behavior": 36,
-			"framing": 16
+			"behavior": 14
 		}
 	},
 	"results": [
@@ -155,10 +153,7 @@
 		},
 		{
 			"id": "OT-23",
-			"result": "fail",
-			"class": "error",
-			"step": 4,
-			"detail": "restore: not restorable: ~map#0: local-only, built or replaced without a recipe"
+			"result": "pass"
 		},
 		{
 			"id": "OT-24",
@@ -1990,10 +1985,7 @@
 		},
 		{
 			"id": "OT-452",
-			"result": "fail",
-			"class": "behavior",
-			"step": 3,
-			"detail": "step 3 [\"complete\",\"s\"]: k <- x: expected [[[\"PENDING\"],[\"DATA\",1],[\"COMPLETE\"]]] got [[[\"PENDING\"],[\"RESOLVED\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-453",
@@ -2001,10 +1993,7 @@
 		},
 		{
 			"id": "OT-454",
-			"result": "fail",
-			"class": "behavior",
-			"step": 3,
-			"detail": "step 3 [\"batch\",[[\"set\",\"s\",2],[\"complete\",\"s\"]]]: k <- x: expected [[[\"PENDING\"],[\"DATA\",2],[\"COMPLETE\"]]] got [[[\"PENDING\"],[\"RESOLVED\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-455",
@@ -2024,10 +2013,7 @@
 		},
 		{
 			"id": "OT-459",
-			"result": "fail",
-			"class": "error",
-			"step": 3,
-			"detail": "restore: not restorable: ~map#0: local-only, built or replaced without a recipe"
+			"result": "pass"
 		},
 		{
 			"id": "OT-460",
@@ -2035,94 +2021,55 @@
 		},
 		{
 			"id": "OT-461",
-			"result": "fail",
-			"class": "error",
-			"step": 3,
-			"detail": "restore: not restorable: ~map#0: local-only, built or replaced without a recipe"
+			"result": "pass"
 		},
 		{
 			"id": "OT-462",
-			"result": "fail",
-			"class": "error",
-			"step": 5,
-			"detail": "restore: not restorable: ~map#0: local-only, built or replaced without a recipe"
+			"result": "pass"
 		},
 		{
 			"id": "OT-463",
-			"result": "fail",
-			"class": "error",
-			"step": 5,
-			"detail": "restore: not restorable: ~map#0: local-only, built or replaced without a recipe"
+			"result": "pass"
 		},
 		{
 			"id": "OT-464",
-			"result": "fail",
-			"class": "framing",
-			"step": 1,
-			"detail": "step 1 [\"set\",\"s\",1]: k <- x: expected [[[\"PENDING\"],[\"DATA\",1]]] got [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",1]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-465",
-			"result": "fail",
-			"class": "framing",
-			"step": 1,
-			"detail": "step 1 [\"set\",\"raw\",[[1,2],[3]]]: k <- x: expected [[[\"PENDING\"],[\"DATA\",1]]] got [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",1]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-466",
-			"result": "fail",
-			"class": "framing",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: k <- x: expected [[[\"START\"],[\"DATA\",0]]] got [[[\"START\"]],[[\"PENDING\"],[\"DATA\",0]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-467",
-			"result": "fail",
-			"class": "behavior",
-			"step": 3,
-			"detail": "step 3 [\"batch\",[[\"set\",\"s\",1],[\"complete\",\"s\"]]]: k <- x: expected [[[\"PENDING\"],[\"DATA\",1]],[[\"PENDING\"],[\"COMPLETE\"]]] got [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",1]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-468",
-			"result": "fail",
-			"class": "framing",
-			"step": 1,
-			"detail": "step 1 [\"set\",\"s\",1]: k <- x: expected [[[\"PENDING\"],[\"DATA\",1]]] got [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",1]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-469",
-			"result": "fail",
-			"class": "framing",
-			"step": 1,
-			"detail": "step 1 [\"set\",\"s\",1]: k <- x: expected [[[\"PENDING\"],[\"DATA\",1]]] got [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",1]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-470",
-			"result": "fail",
-			"class": "framing",
-			"step": 1,
-			"detail": "step 1 [\"set\",\"s\",1]: k <- x: expected [[[\"PENDING\"],[\"DATA\",1]]] got [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",1]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-471",
-			"result": "fail",
-			"class": "framing",
-			"step": 1,
-			"detail": "step 1 [\"set\",\"s\",1]: k <- x: expected [[[\"PENDING\"],[\"DATA\",1]]] got [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",1]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-472",
-			"result": "fail",
-			"class": "framing",
-			"step": 1,
-			"detail": "step 1 [\"set\",\"s\",1]: k <- x: expected [[[\"PENDING\"],[\"DATA\",1]]] got [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",1]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-473",
-			"result": "fail",
-			"class": "framing",
-			"step": 1,
-			"detail": "step 1 [\"set\",\"s\",1]: k <- x: expected [[[\"PENDING\"],[\"DATA\",1]]] got [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",1]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-474",
@@ -2142,10 +2089,7 @@
 		},
 		{
 			"id": "OT-478",
-			"result": "fail",
-			"class": "framing",
-			"step": 5,
-			"detail": "step 5 [\"complete\",\"s\"]: k <- x: expected [[[\"PENDING\"],[\"DATA\",1],[\"COMPLETE\"]]] got [[[\"PENDING\"],[\"DATA\",1]],[[\"PENDING\"],[\"COMPLETE\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-479",
@@ -2153,10 +2097,7 @@
 		},
 		{
 			"id": "OT-480",
-			"result": "fail",
-			"class": "behavior",
-			"step": 6,
-			"detail": "step 6 [\"advance\",60]: k <- x: expected [] got [[[\"PENDING\"],[\"DATA\",2]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-481",
@@ -2164,45 +2105,27 @@
 		},
 		{
 			"id": "OT-482",
-			"result": "fail",
-			"class": "behavior",
-			"step": 11,
-			"detail": "step 11 [\"advance\",1]: j <- y: expected [] got [[[\"PENDING\"],[\"DATA\",2]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-483",
-			"result": "fail",
-			"class": "error",
-			"step": 4,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-484",
-			"result": "fail",
-			"class": "error",
-			"step": 5,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-485",
-			"result": "fail",
-			"class": "error",
-			"step": 5,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-486",
-			"result": "fail",
-			"class": "error",
-			"step": 5,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-487",
-			"result": "fail",
-			"class": "error",
-			"step": 4,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-488",
@@ -2210,10 +2133,7 @@
 		},
 		{
 			"id": "OT-489",
-			"result": "fail",
-			"class": "framing",
-			"step": 3,
-			"detail": "step 3 [\"advance\",1]: k <- x: expected [[[\"PENDING\"],[\"DATA\",1],[\"DATA\",2]],[[\"PENDING\"],[\"DATA\",3]]] got [[[\"PENDING\"],[\"DATA\",1]],[[\"PENDING\"],[\"DATA\",2]],[[\"PENDING\"],[\"DATA\",3]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-490",
@@ -2225,17 +2145,11 @@
 		},
 		{
 			"id": "OT-492",
-			"result": "fail",
-			"class": "behavior",
-			"step": 5,
-			"detail": "step 5 [\"advance\",1]: k <- x: expected [[[\"PENDING\"],[\"DATA\",1]]] got [[[\"PENDING\"],[\"DATA\",1]],[[\"PENDING\"],[\"COMPLETE\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-493",
-			"result": "fail",
-			"class": "behavior",
-			"step": 3,
-			"detail": "step 3 [\"complete\",\"t\"]: j <- y: expected [[[\"PENDING\"],[\"RESOLVED\"]]] got [[[\"PENDING\"],[\"COMPLETE\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-494",
@@ -2247,38 +2161,23 @@
 		},
 		{
 			"id": "OT-496",
-			"result": "fail",
-			"class": "behavior",
-			"step": 3,
-			"detail": "step 3 [\"invalidate\",\"s\"]: k <- x: expected [[[\"PENDING\"],[\"RESOLVED\"]]] got [[[\"PENDING\"],[\"INVALIDATE\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-497",
-			"result": "fail",
-			"class": "behavior",
-			"step": 7,
-			"detail": "step 7 [\"advance\",10]: k <- x: expected [[[\"PENDING\"],[\"INVALIDATE\"]]] got []"
+			"result": "pass"
 		},
 		{
 			"id": "OT-498",
-			"result": "fail",
-			"class": "behavior",
-			"step": 3,
-			"detail": "step 3 [\"batch\",[[\"set\",\"s\",1],[\"invalidate\",\"s\"],[\"set\",\"s\",2]]]: k <- x: expected [[[\"PENDING\"],[\"RESOLVED\"]]] got [[[\"PENDING\"],[\"INVALIDATE\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-499",
-			"result": "fail",
-			"class": "error",
-			"step": 5,
-			"detail": "restore: not restorable: ~map#0: local-only, built or replaced without a recipe"
+			"result": "pass"
 		},
 		{
 			"id": "OT-500",
-			"result": "fail",
-			"class": "behavior",
-			"step": 3,
-			"detail": "step 3 [\"invalidate\",\"s\"]: k <- x: expected [[[\"PENDING\"],[\"RESOLVED\"]]] got [[[\"PENDING\"],[\"INVALIDATE\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-501",
@@ -2286,269 +2185,155 @@
 		},
 		{
 			"id": "OT-502",
-			"result": "fail",
-			"class": "error",
-			"step": 3,
-			"detail": "restore: not restorable: ~map#0: local-only, built or replaced without a recipe"
+			"result": "pass"
 		},
 		{
 			"id": "OT-503",
-			"result": "fail",
-			"class": "error",
-			"step": 6,
-			"detail": "restore: not restorable: ~map#0: local-only, built or replaced without a recipe"
+			"result": "pass"
 		},
 		{
 			"id": "OT-504",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-505",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-506",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-507",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-508",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-509",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-510",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-511",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-512",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-513",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-514",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-515",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-516",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-517",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-518",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-519",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-520",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-521",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-522",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-523",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-524",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-525",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-526",
-			"result": "fail",
-			"class": "behavior",
-			"step": 3,
-			"detail": "step 3 [\"subscribe\",\"k\",\"x\"]: k <- x: expected [[[\"START\"],[\"DATA\",1],[\"COMPLETE\"]]] got [[[\"START\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-527",
-			"result": "fail",
-			"class": "behavior",
-			"step": 3,
-			"detail": "step 3 [\"subscribe\",\"k\",\"x\"]: k <- x: expected [[[\"START\"],[\"DATA\",1],[\"COMPLETE\"]]] got [[[\"START\"]],[[\"PENDING\"],[\"DATA\",1]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-528",
-			"result": "fail",
-			"class": "behavior",
-			"step": 3,
-			"detail": "step 3 [\"subscribe\",\"k\",\"x\"]: k <- x: expected [[[\"START\"],[\"DATA\",1],[\"COMPLETE\"]]] got [[[\"START\"],[\"COMPLETE\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-529",
-			"result": "fail",
-			"class": "error",
-			"step": 3,
-			"detail": "step 3 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-530",
-			"result": "fail",
-			"class": "error",
-			"step": 3,
-			"detail": "step 3 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-531",
-			"result": "fail",
-			"class": "behavior",
-			"step": 5,
-			"detail": "step 5 [\"subscribe\",\"i\",\"z\"]: i <- z: expected [[[\"START\"]]] got [[[\"START\"],[\"COMPLETE\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-532",
-			"result": "fail",
-			"class": "framing",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: k <- x: expected [[[\"START\"],[\"DATA\",1]]] got [[[\"START\"]],[[\"PENDING\"],[\"DATA\",1]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-533",
-			"result": "fail",
-			"class": "framing",
-			"step": 2,
-			"detail": "step 2 [\"advance\",1]: k <- x: expected [[[\"PENDING\"],[\"DATA\",1],[\"DATA\",2],[\"DATA\",3]]] got [[[\"PENDING\"],[\"DATA\",1]],[[\"PENDING\"],[\"DATA\",2]],[[\"PENDING\"],[\"DATA\",3]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-534",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-535",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-536",
-			"result": "fail",
-			"class": "framing",
-			"step": 2,
-			"detail": "step 2 [\"set\",\"s\",1]: k <- x: expected [[[\"PENDING\"],[\"DATA\",1]]] got [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",1]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-537",
-			"result": "fail",
-			"class": "error",
-			"step": 3,
-			"detail": "restore: not restorable: ~map#0: local-only, built or replaced without a recipe"
+			"result": "pass"
 		},
 		{
 			"id": "OT-538",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-539",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-540",
@@ -2556,38 +2341,23 @@
 		},
 		{
 			"id": "OT-541",
-			"result": "fail",
-			"class": "behavior",
-			"step": 8,
-			"detail": "step 8 [\"batch\",[[\"invalidate\",\"t\"],[\"complete\",\"t\"]]]: j <- y: expected [[[\"PENDING\"],[\"INVALIDATE\"]],[[\"PENDING\"],[\"COMPLETE\"]]] got [[[\"PENDING\"],[\"INVALIDATE\"]],[[\"PENDING\"],[\"DATA\",2]],[[\"PENDING\"],[\"COMPLETE\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-542",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-543",
-			"result": "fail",
-			"class": "framing",
-			"step": 2,
-			"detail": "step 2 [\"set\",\"s\",1]: k <- x: expected [[[\"PENDING\"],[\"DATA\",1]]] got [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",1]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-544",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-545",
-			"result": "fail",
-			"class": "behavior",
-			"step": 5,
-			"detail": "step 5 [\"batch\",[[\"invalidate\",\"s\"],[\"error\",\"s\",\"bad\"]]]: k <- x: expected [[[\"PENDING\"],[\"ERROR\",\"bad\"]]] got [[[\"PENDING\"],[\"INVALIDATE\"]],[[\"PENDING\"],[\"ERROR\",\"bad\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-546",
@@ -2599,10 +2369,7 @@
 		},
 		{
 			"id": "OT-548",
-			"result": "fail",
-			"class": "behavior",
-			"step": 8,
-			"detail": "step 8 [\"complete\",\"s\"]: k <- x: expected [[[\"PENDING\"],[\"COMPLETE\"]]] got [[[\"PENDING\"],[\"DATA\",2]],[[\"PENDING\"],[\"COMPLETE\"]]]; late <- x: expected [[[\"PENDING\"],[\"COMPLETE\"]]] got [[[\"PENDING\"],[\"DATA\",2]],[[\"PENDING\"],[\"COMPLETE\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-549",
@@ -2614,17 +2381,11 @@
 		},
 		{
 			"id": "OT-551",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-552",
-			"result": "fail",
-			"class": "behavior",
-			"step": 1,
-			"detail": "step 1 [\"set\",\"raw\",[[1,2],[3],\"COMPLETE\"]]: k <- x: expected [[[\"PENDING\"],[\"DATA\",1]],[[\"PENDING\"],[\"COMPLETE\"]]] got [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",1]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-553",
@@ -2632,10 +2393,7 @@
 		},
 		{
 			"id": "OT-554",
-			"result": "fail",
-			"class": "behavior",
-			"step": 4,
-			"detail": "step 4 [\"advance\",60]: k <- x: expected [] got [[[\"PENDING\"],[\"DATA\",1]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-555",
@@ -2643,24 +2401,15 @@
 		},
 		{
 			"id": "OT-556",
-			"result": "fail",
-			"class": "behavior",
-			"step": 1,
-			"detail": "step 1 [\"set\",\"raw\",[[1,2],[3],\"COMPLETE\"]]: k <- x: expected [[[\"PENDING\"],[\"DATA\",3],[\"COMPLETE\"]]] got [[[\"PENDING\"],[\"RESOLVED\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-557",
-			"result": "fail",
-			"class": "behavior",
-			"step": 1,
-			"detail": "step 1 [\"set\",\"raw\",[[1,2],[3],\"COMPLETE\"]]: k <- x: expected [[[\"PENDING\"],[\"DATA\",3],[\"COMPLETE\"]]] got [[[\"PENDING\"],[\"COMPLETE\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-558",
-			"result": "fail",
-			"class": "framing",
-			"step": 1,
-			"detail": "step 1 [\"set\",\"s\",2]: k <- x: expected [[[\"PENDING\"],[\"DATA\",2]]] got [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",2]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-559",
@@ -2672,17 +2421,11 @@
 		},
 		{
 			"id": "OT-561",
-			"result": "fail",
-			"class": "error",
-			"step": 0,
-			"detail": "step 0 [\"subscribe\",\"k\",\"x\"]: TS refused subscribe: trace: no node x in the graph"
+			"result": "pass"
 		},
 		{
 			"id": "OT-562",
-			"result": "fail",
-			"class": "error",
-			"step": 5,
-			"detail": "restore: not restorable: ~map#0: local-only, built or replaced without a recipe"
+			"result": "pass"
 		},
 		{
 			"id": "OT-563",
