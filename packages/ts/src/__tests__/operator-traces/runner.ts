@@ -4,9 +4,11 @@
  * graphrefly-ts:D191 (6). Test-only: nothing here is exported by the package.
  *
  * The runner builds each trace's nodes on one graph with the TS operators, runs its steps, and
- * compares what each sink received, receiver by receiver. It gives the operators a clock it owns
- * (the caller installs vitest fake timers; see report.trace.ts) and a registry for a `restore`
- * step, under which every node of a trace is rebuilt from its op and args.
+ * compares what each sink received, receiver by receiver. It gives the time operators the timers
+ * of a clock it owns (README "A clock it owns"; graphrefly-ts:D194 (4)), which only an `advance`
+ * step moves, and a registry for a `restore` step, under which every node of a trace is rebuilt
+ * from its op and args. The caller also installs vitest fake timers, so a host timer an operator
+ * might still start never fires by itself (see report.trace.ts).
  */
 import { vi } from "vitest";
 import { concatOf } from "../../graph/combinators.js";
@@ -56,6 +58,7 @@ import {
 	withLatestFrom,
 	zip,
 } from "../../index.js";
+import { type ManualClock, manualClock } from "../helpers/manual-clock.js";
 
 export type Wave = readonly Message[];
 
@@ -295,6 +298,8 @@ function same(a: unknown, b: unknown): boolean {
 interface Env {
 	/** The graph the trace currently runs on (it changes at a restore). */
 	readonly graph: () => Graph;
+	/** The clock whose timers the time operators run on. */
+	readonly clock: ManualClock;
 }
 
 function stateOf(env: Env, id: string): StateNode<unknown> {
@@ -383,8 +388,8 @@ function helperFn(node: TraceNode): NodeFn {
 	}
 }
 
-/** The TS operator for a trace node; time operators that are not operators come back as null. */
-function operatorFor(node: TraceNode, env: Env): Operator<unknown, unknown> | null {
+/** The TS operator for a trace node. */
+function operatorFor(node: TraceNode, env: Env): Operator<unknown, unknown> {
 	const a = node.args ?? {};
 	const cb = (key: string) => callback(a[key] as string, a, env);
 	switch (node.op) {
@@ -446,16 +451,17 @@ function operatorFor(node: TraceNode, env: Env): Operator<unknown, unknown> | nu
 				a.capacity === undefined ? undefined : { concurrent: a.capacity as number },
 			);
 		case "debounce":
-			return debounce(a.ms as number);
+			return debounce(a.ms as number, { timers: env.clock.timers });
 		case "throttle":
-			return throttle(a.ms as number);
+			return throttle(a.ms as number, { timers: env.clock.timers });
 		case "auditTime":
-			return auditTime(a.ms as number);
+			return auditTime(a.ms as number, { timers: env.clock.timers });
 		case "delay":
-			return delay(a.ms as number);
+			return delay(a.ms as number, { timers: env.clock.timers });
 		case "bufferTime":
+			return bufferTime(a.ms as number, { timers: env.clock.timers }) as Operator<unknown, unknown>;
 		case "timeout":
-			return null;
+			return timeout(a.ms as number, { timers: env.clock.timers });
 		default:
 			throw new Refused(`op ${String(node.op)}`);
 	}
@@ -486,16 +492,6 @@ function build(g: Graph, node: TraceNode, env: Env): Node<unknown> {
 		return g.derived(deps, fn as never, { name: node.id, recipe: recipeOf(node) });
 	}
 	const op = operatorFor(node, env);
-	if (op === null) {
-		// TS's timeout and bufferTime take the source node and give a node of their own; they
-		// carry no name or recipe a trace could give them.
-		const ms = node.args?.ms as number;
-		const made =
-			node.op === "timeout"
-				? timeout(deps[0] as Node<unknown>, ms)
-				: (bufferTime(deps[0] as Node<unknown>, ms) as Node<unknown>);
-		return made;
-	}
 	return g.initNode(op, deps, { name: node.id, recipe: recipeOf(node) });
 }
 
@@ -521,7 +517,6 @@ function registryFor(trace: Trace, env: Env): Record<string, GraphRestoreEntry> 
 								rc.graph.find(dep),
 							)
 						: operatorFor(n, env);
-				if (operator === null) throw new Error(`trace: ${op} has no recipe in TS`);
 				const host = rc.host;
 				const setup = operatorSetup(operator, host);
 				return setup === undefined
@@ -637,7 +632,10 @@ async function settle(): Promise<void> {
 	for (let i = 0; i < 10; i++) await Promise.resolve();
 }
 
-/** Run one trace. The caller installs fake timers (vi.useFakeTimers) before and resets after. */
+/**
+ * Run one trace. The time operators run on the trace's own clock; the caller installs fake timers
+ * (vi.useFakeTimers) before and resets after, so no host timer fires by itself either.
+ */
 export async function runTrace(trace: Trace): Promise<TraceResult> {
 	const id = trace.id;
 	try {
@@ -663,7 +661,7 @@ export async function runTrace(trace: Trace): Promise<TraceResult> {
 	}
 
 	let g = graph({ name: "trace", report: () => {} });
-	const env: Env = { graph: () => g };
+	const env: Env = { graph: () => g, clock: manualClock() };
 	const registry = registryFor(trace, env);
 	const subscriptions = new Map<string, () => void>();
 	let received: Received = [];
@@ -727,7 +725,6 @@ export async function runTrace(trace: Trace): Promise<TraceResult> {
 					const deps = (b as readonly string[]).map(nodeOf);
 					if (node.op === "derived") throw new Refused("replace of a derived node");
 					const op = operatorFor(node, env);
-					if (op === null) throw new Refused(`replace of ${node.op}`);
 					const host = hostOfGraph(g, deps, a as string);
 					const setup = operatorSetup(op, host);
 					g.replace(a as string, deps, operatorNodeFn(op, host), {
@@ -750,12 +747,14 @@ export async function runTrace(trace: Trace): Promise<TraceResult> {
 		received = [];
 		try {
 			if (step[0] === "advance") {
-				vi.advanceTimersByTime(step[1] as number);
+				env.clock.advance(step[1] as number);
 			} else if (step[0] === "restore") {
 				const checkpoint = JSON.parse(JSON.stringify(g.checkpoint()));
 				for (const unsubscribe of subscriptions.values()) unsubscribe();
 				subscriptions.clear();
 				generation++;
+				// A restore leaves the captured graph's timers behind: none fires afterwards (README).
+				env.clock.drop();
 				// The package's own recipes too: a higher-order operator's inner slots carry one.
 				g = restoreGraph(checkpoint, { registry: { ...defaultRestoreRegistry, ...registry } });
 			} else if (step[0] === "resolve" || step[0] === "reject") {

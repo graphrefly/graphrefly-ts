@@ -54,6 +54,7 @@ import { pausableRestoreDescriptor } from "./pause.js";
 import { restartRecipes } from "./restart.js";
 import { type RestoredReceived, restoredNote } from "./restore-first-run.js";
 import { timer } from "./sources.js";
+import { timeRecipes } from "./time.js";
 import * as topology from "./topology.js";
 
 /** Any function a definition may name: an operator's callback (O-common@2). */
@@ -604,6 +605,7 @@ export const defaultRestoreRegistry: Readonly<Record<string, GraphRestoreEntry>>
 	timer: timerRestoreDescriptor,
 	"pause.pausable": pausableRestoreDescriptor,
 	...restartRecipes(),
+	...timeRecipes(),
 	"reactiveList.delta": reactiveListDeltaRestoreDescriptor,
 	"reactiveList.request": reactiveListRequestRestoreDescriptor,
 	"reactiveList.snapshot": reactiveListSnapshotRestoreDescriptor,

@@ -45,11 +45,12 @@ export {
 	valve,
 } from "../graph/operators.js";
 export {
-	audit,
 	auditTime,
 	bufferTime,
 	debounce,
 	delay,
+	type TimeOptions,
 	throttle,
 	timeout,
+	timeRecipes,
 } from "../graph/time.js";

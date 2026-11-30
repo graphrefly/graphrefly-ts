@@ -20,7 +20,7 @@ function timeoutBundle(
 	graph: Graph,
 	source: Node<T>,
 	ms: number,
-	opts: { name?: string } = {},
+	opts: { name?: string; timers?: Timers } = {},
 ): TimeoutBundle<T>
 ```
 
@@ -31,7 +31,7 @@ function timeoutBundle(
 | `graph` | `Graph` | Graph that owns the created nodes or projector. |
 | `source` | `Node<T>` | Source node that provides graph-visible input. |
 | `ms` | `number` | MS value used by the helper. |
-| `opts` | `{ name?: string }` | Options that configure the helper. |
+| `opts` | `{ name?: string; timers?: Timers }` | Options that configure the helper. |
 
 ## Returns
 

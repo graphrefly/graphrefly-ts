@@ -4,8 +4,9 @@
  * a package"). Run with `pnpm --filter @graphrefly/ts run traces:report`; not part of `pnpm test`.
  *
  * The traces are read from the sibling root checkout (or GRAPHREFLY_ROOT) and must match the pinned
- * digest: a missing or different file fails closed. The clock is vitest's fake timers, installed
- * per trace, so no time passes for the operators but by an `advance` step.
+ * digest: a missing or different file fails closed. The time operators run on the runner's own
+ * clock, whose timers they are given, so no time passes for them but by an `advance` step; vitest's
+ * fake timers are installed per trace too, so a host timer never fires by itself.
  */
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -71,7 +72,8 @@ afterAll(() => {
 		tracesSha256: pin.tracesSha256,
 		packageRevision: __GRAPHREFLY_TS_PACKAGE_REVISION__,
 		sourceRevision: process.env.GRAPHREFLY_TS_SOURCE_REVISION ?? "working tree",
-		clock: "vitest fake timers (vi.useFakeTimers), advanced only by advance steps",
+		clock:
+			"the runner's own clock (a port of reference/operators/clock.mjs), whose timers the time operators are given and which only advance steps move; vitest fake timers hold any host timer",
 		baseline:
 			"Phase 0 of graphrefly-ts:D817-KERNEL-REPORT-TS, on the kernel before its re-port: failures are classified, not diagnosed",
 		ships: CONTRACT_OPERATORS.filter((op) => NOT_SHIPPED[op] === undefined),

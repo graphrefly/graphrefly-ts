@@ -1,408 +1,515 @@
 /**
- * Wall-clock time operators (CSP-2.7 / D52 / B23). Authored as COMPOSITIONS over the already-active
- * higher-order *Map machinery (D47) + the `timer` source — NO raw `setTimeout` in any operator body
- * (R-no-raw-async / check-no-raw-async; `setTimeout` stays confined to `sources.ts`'s `timer`). The
- * timer source's lifetime cleanup (its clearTimeout) IS the reset/cancel: switchMap's rewire away on a new
- * source value tears the in-flight timer down (the declarative equivalent of the frozen reference's
- * imperative clearTimeout-then-setTimeout). Per-language (D6/D24), never in parity.
+ * The time family: debounce, throttle, auditTime, delay, bufferTime and timeout (graphrefly-ts:D191
+ * (4)), written from the active root contracts O-debounce@1, O-throttle@1, O-auditTime@1,
+ * O-delay@1, O-bufferTime@1 and O-timeout@1 read with O-common@2, and following graphrefly
+ * reference/operators/time.mjs. There is no generic audit (O-auditTime@1, DS-20).
  *
- * Shipped this cut (clean *Map+timer):
- *   - delay        = mergeMap(v → timer(ms)→v)   (every value delayed ms, ALL kept, order preserved)
- *   - debounce(Time) = switchMap(v → timer(ms)→v) (cancel-and-restart; emit the latest after quiet ms)
- *   - throttle(Time) = exhaustMap(v → [v now, alive ms]) (leading edge: emit v, ignore for ms)
+ * Each is one operator node over its source, built with `g.initNode(op, [source])`, with its recipe
+ * `{ ref, config: { ms } }`. It builds no node besides its own: its timers are its setup's.
  *
- * Behavior on source COMPLETE (per-operator, NOT a uniform DROP): debounce EMITs its
- * pending trailing value — switchMap does not cancel the in-flight inner on source COMPLETE (only a
- * superseding source value cancels it via rewire away → lifetime cleanup → clearTimeout), so the timer still
- * fires at `ms`, emits the debounced value, and only THEN does the operator COMPLETE (RxJS
- * debounceTime parity). delay emits every still-pending delayed value then COMPLETEs (mergeMap keeps
- * all inners). throttle has NO trailing value (leading-edge only, RxJS default
- * trailing:false) — an open window inner is dropped when the operator completes.
+ * Time. An operator is given `timers`, { set(fn, ms), clear(handle) }, and never reads the time: it
+ * starts a timer and cancels it (graphrefly-ts:D194 (4)). Without one it takes the host's
+ * ({@link hostTimers}). Timers are not JSON, so a recipe cannot hold them: {@link timeRecipes}
+ * gives the registry of a restore, bound to the timers the restoring host runs on. A timer's firing
+ * sends through the ctx of the run that started it, after that run returned, so each firing is a
+ * wave of its own (O-common@2), and belongs to the lifetime: the cleanup clears what is still
+ * running, and what a closed lifetime's ctx sends is dropped (R-lifetime).
  *
- * B41 tail (landed 2026-05-31, the two shapes reflect WHEN the clock arms):
- *   - audit / auditTime — VALUE-TRIGGERED trailing edge: a source value opens a duration window
- *                        (`audit(durationSelector)` = the general/notifier form, mirroring the *Map
- *                        `Project` idiom + D46; `auditTime(ms)` = `audit(() => timer(ms))`), emits the
- *                        window's LATEST value at the window's close. Self-wires the notifier via
- *                        ctx.rewire — a normal `g.initNode(audit(sel), [source])` operator.
- *   - timeout / bufferTime — SUBSCRIBE-ARMED (RxJS-cold): the clock must run from activation, before
- *                        any source value, so the timer/interval is a CONSTRUCTION-time dep (a depless
- *                        source arms lazily on subscribe per node activation). A dep-bearing operator
- *                        body never runs at activation (only depless nodes do, node.ts), so these ship
- *                        as graph composition HELPERS `timeout(source, ms)` / `bufferTime(source, ms)`
- *                        returning a Node — NOT `g.initNode(op, [deps])` operators. timeout resets its
- *                        idle timer per source value via ctx.rewire (ERROR on the gap); bufferTime
- *                        is buffer-over-interval with terminal cleanup via ctx.rewire.
+ * What is pending is private state, as JSON, and a checkpoint saves it; a running timer is not,
+ * and a setup starts it again in full at a restored operator's first activation (R-checkpoint):
+ *   debounce    { candidate }: the latest DATA, sent once `ms` passed without another.
+ *   auditTime   { candidate }: the latest DATA, sent when the window that an input opened ends.
+ *   delay       { queue }: one item per source wave, { invalidate, arrays, complete }.
+ *   bufferTime  { items }: the payloads of the window that is open.
+ *   throttle and timeout keep nothing: a deadline is not kept.
+ * Which timers run is kept per lifetime, under the lifetime's signal.
  *
- * NOT ported (D58): window/windowCount/windowTime — the Node<Node<T>> higher-order forms are a D45
- *   describe island; the array forms (buffer/bufferCount/bufferTime) are the graph-first equivalent.
+ * Policies. Manual INVALIDATE: a function is told of an INVALIDATE only under it (R-invalidation),
+ * and debounce and auditTime drop their candidate then, while delay sends it on later; the other
+ * three do under it what the auto policy would. Manual COMPLETE: delay sends the COMPLETE later;
+ * the others end their own output in the function. Manual ERROR: the source's ERROR ends the
+ * operator in the function, which drops what is pending.
  *
- * Inspection caveat (timeout/bufferTime): the helper returns a BARE node (free initNode) self-carrying
- * its factory for describe auto-discovery (D51), but it is NOT in a graph's _entries — so renderSnapshot(g)
- * lists it only when it is a live dep of a registered node (a first-cut limit, like the *Map inners).
+ * A restored debounce or auditTime whose source no longer holds a value had its source invalidated
+ * while the graph was saved, and drops its candidate; a timeout ends with the ERROR "timeout"; and
+ * ms is a positive integer, any other being refused when the operator is built or its recipe is.
  */
 
-import type { Ctx } from "../ctx/types.js";
-import { hostOf, type Node, type OperatorHost } from "../node/node.js";
-import { errorPayload } from "../protocol/messages.js";
-import { eachInputArray } from "./each-input-array.js";
-import { exhaustMap, mergeMap, switchMap } from "./higher-order.js";
-import { filter, initNode, initNodeBeside, map, merge, type Operator } from "./operators.js";
-import { interval, type NodeInput, nodeFromInput, of, timer } from "./sources.js";
+import type { Ctx, CtxDep } from "../ctx/types.js";
+import type { OperatorHost } from "../node/node.js";
+import type { Message } from "../protocol/messages.js";
+import type { GraphCheckpointJson } from "./checkpoint.js";
+import { type Operator, operatorNodeFn, operatorSetup } from "./operators.js";
+import type { GraphRecipeBuild, GraphRecipeFactory } from "./restore.js";
+import { hostTimers, type Timers } from "./sources.js";
 
-/** A bare inner that emits `v` once after `ms`, then COMPLETEs (timer(ms)→map(v); auto-completes). */
-function delayedValue<S>(host: OperatorHost, v: S, ms: number): Node<S> {
-	return initNode(
-		host,
-		map(() => v),
-		[initNode(host, timer(ms), [])],
-	);
+/** Options of a time operator. */
+export interface TimeOptions {
+	/** The timers it starts and clears; the host's ({@link hostTimers}) when none are given. */
+	readonly timers?: Timers;
 }
 
-/**
- * An inner that emits `v` IMMEDIATELY (on activation) and stays alive for `ms` (then COMPLETEs),
- * emitting nothing more — the leading-edge throttle window. `merge(of(v), silentTimer)`: `of(v)`
- * emits v + COMPLETE at t=0; `filter(()=>false)` over `timer(ms)` emits no DATA and COMPLETEs at
- * t=ms; merge forwards v at t=0 and COMPLETEs (all deps complete) at t=ms.
- */
-function throttleWindow<S>(host: OperatorHost, v: S, ms: number): Node<S> {
-	const silentTimer = initNode(
-		host,
-		filter<number>(() => false),
-		[initNode(host, timer(ms), [])],
-	) as Node<S>;
-	return initNode(host, merge<S>(), [initNode(host, of(v), []), silentTimer]);
+const occurrences = (d: CtxDep): unknown[] => d.waves.flat();
+const completed = (d: CtxDep): boolean => d.terminal?.kind === "complete";
+const errorOf = (d: CtxDep): Message | undefined =>
+	d.terminal?.kind === "error" ? ["ERROR", d.terminal.error] : undefined;
+const data = (values: readonly unknown[]): Message[] => values.map((v) => ["DATA", v] as Message);
+
+const timePolicies = Object.freeze({
+	complete: "manual",
+	error: "manual",
+	invalidate: "manual",
+} as const);
+
+function checked(name: string, ms: number): number {
+	if (!Number.isInteger(ms) || ms < 1)
+		throw new RangeError(`${name}: ms must be a positive integer (got ${ms})`);
+	return ms;
 }
 
-/**
- * delay: shift every value by `ms`, preserving all values + order. `mergeMap` keeps every inner
- * timer live (equal `ms`, so they fire in arrival order).
- * @param ms - Duration or timestamp in milliseconds.
- * @returns A `Operator<S, S>` value.
- * @category operators
- * @example
- * ```ts
- * import { delay } from "@graphrefly/ts/operators";
- * ```
- */
-export function delay<S>(ms: number): Operator<S, S> {
-	return { ...mergeMap<S, S>((v, host) => delayedValue(host, v, ms)), factory: "delay" };
+// The timers one lifetime runs, under its signal, which every ctx of the lifetime shares.
+const lifetimes = new WeakMap<AbortSignal, Set<unknown>>();
+function running(ctx: Ctx): Set<unknown> {
+	let set = lifetimes.get(ctx.signal);
+	if (set === undefined) {
+		set = new Set();
+		lifetimes.set(ctx.signal, set);
+	}
+	return set;
+}
+/** Starts a timer of the lifetime and gives its handle. */
+function start(ctx: Ctx, timers: Timers, ms: number, fn: () => void): unknown {
+	const set = running(ctx);
+	const handle = timers.set(() => {
+		set.delete(handle);
+		fn();
+	}, ms);
+	set.add(handle);
+	return handle;
+}
+/** Cancels every timer of the lifetime: each operator's cleanup. */
+function stopAll(ctx: Ctx, timers: Timers): void {
+	const set = running(ctx);
+	for (const handle of set) timers.clear(handle);
+	set.clear();
+}
+const cleanup = (ctx: Ctx, timers: Timers) => () => stopAll(ctx, timers);
+/** A restored operator's first run (ctx.seed), whose source no longer holds a value. */
+const lostItsValue = (ctx: Ctx, source: CtxDep): boolean => ctx.seed !== undefined && !source.has;
+
+interface Built {
+	readonly body: (ctx: Ctx) => void;
+	readonly setup: (ctx: Ctx) => () => void;
 }
 
-/**
- * debounce: emit the latest value only after `ms` of quiet. `switchMap`
- * cancels the prior timer (its lifetime cleanup's clearTimeout) on each new source value and restarts —
- * the declarative debounce.
- *
- * RxJS-7 divergence (reference rxjs@7.8, B44): RxJS `debounceTime` FLUSHES the pending value
- * IMMEDIATELY when the source COMPLETEs (its `_complete` calls `debouncedNext()` before
- * `complete()`). This composition instead emits the pending value when the in-flight `timer(ms)`
- * fires — i.e. at `(last-value-time + ms)` — so if the source completes mid-window the trailing
- * value arrives up to `ms` later than RxJS. Inherent to the `*Map`+`timer` form (the composition
- * cannot flush early without detecting COMPLETE inside the switchMap inner); accepted, not a bug.
- * @param ms - Duration or timestamp in milliseconds.
- * @returns A `Operator<S, S>` value.
- * @category operators
- * @example
- * ```ts
- * import { debounce } from "@graphrefly/ts/operators";
- * ```
- */
-export function debounce<S>(ms: number): Operator<S, S> {
-	return { ...switchMap<S, S>((v, host) => delayedValue(host, v, ms)), factory: "debounce" };
+interface Candidate {
+	candidate: unknown[];
 }
 
-/**
- * throttle: leading-edge — emit a value immediately, then ignore the source
- * for `ms`. `exhaustMap` drops new source values while the current window inner is alive; the
- * window emits v at its leading edge and stays alive `ms`.
- *
- * Matches the RxJS-7 `throttleTime` DEFAULT (leading:true, trailing:false). The leading/trailing
- * OPTIONS RxJS exposes are NOT provided (a capability gap, not a behavior divergence; B44) — add a
- * trailing-window form if a consumer needs it.
- * @param ms - Duration or timestamp in milliseconds.
- * @returns A `Operator<S, S>` value.
- * @category operators
- * @example
- * ```ts
- * import { throttle } from "@graphrefly/ts/operators";
- * ```
- */
-export function throttle<S>(ms: number): Operator<S, S> {
-	return { ...exhaustMap<S, S>((v, host) => throttleWindow(host, v, ms)), factory: "throttle" };
-}
-
-// ── B41 tail: value-triggered (audit) + subscribe-armed (timeout/bufferTime) ──
-
-/** Per-node bookkeeping for {@link audit}: the open window's notifier + the latest value seen. */
-interface AuditState<S> {
-	windowOpen: boolean;
-	latest: { v: S } | undefined;
-	notifier: Node<unknown> | null;
-}
-
-/**
- * audit: VALUE-TRIGGERED trailing throttle. A source value (when no window is open) opens a duration
- * window via `durationSelector(value)` → a notifier `NodeInput` wired as dep 1 with `ctx.rewire`
- * (D47 — the *Map self-rewire idiom, NOT an internal subscribe, D45); during the window new source
- * values only UPDATE the tracked latest (no emit); when the notifier fires (its first DATA / COMPLETE)
- * the window closes and the LATEST value is emitted. This is throttle's trailing-edge twin
- * (throttle emits the window's FIRST value at the leading edge; audit emits the LAST at the close).
- *
- * `durationSelector` is the general/notifier form (mirrors the *Map `Project` idiom + D46); the source
- * is dep 0, the live notifier (if any) is dep 1. On source COMPLETE the pending latest is FLUSHED then
- * COMPLETE (RxJS-7 audit flush-on-complete, B44). A source/notifier ERROR is read as a real terminal
- * input so the live notifier can be removed before ERROR. Self-catching (D30); re-supplies its body on
- * every rewire.
- * @param durationSelector - duration selector value used by the helper.
- * @returns A `Operator<S, S>` value.
- * @category operators
- * @example
- * ```ts
- * import { audit } from "@graphrefly/ts/operators";
- * ```
- */
-export function audit<S>(
-	durationSelector: (v: S, host: OperatorHost) => NodeInput<unknown>,
-): Operator<S, S> {
-	const body = (ctx: Ctx, host: OperatorHost): void => {
-		// The notifier is a dependency only while a window is open (R-request-order: one list).
-		const source = host.deps[0] as Node<unknown>;
-		try {
-			const st: AuditState<S> = ctx.state.get<AuditState<S>>() ?? {
-				windowOpen: false,
-				latest: undefined,
-				notifier: null,
-			};
-			const sourceBatch = ctx.deps[0].waves.length === 0 ? null : ctx.deps[0].waves.flat();
-			// The duration notifier is a dependency only while a window is open.
-			const notifier = ctx.deps[1];
-			const notifierBatch =
-				notifier === undefined || notifier.waves.length === 0 ? null : notifier.waves.flat();
-			const sourceTerminal = ctx.deps[0].terminal;
-			const notifierTerminal = notifier?.terminal;
-
-			// every source value updates the window's latest (the value emitted at the window's close).
-			const sb = sourceBatch as readonly S[] | null;
-			if (sb) for (const v of sb) st.latest = { v };
-
-			// the window closes when its duration notifier fires (DATA or COMPLETE) → emit the latest.
-			const notifierFired =
-				st.windowOpen &&
-				((notifierBatch != null && notifierBatch.length > 0) ||
-					notifierTerminal?.kind === "complete");
-			if (notifierFired) {
-				if (st.latest !== undefined) ctx.down([["DATA", st.latest.v]]);
-				const old = st.notifier;
-				st.windowOpen = false;
-				st.notifier = null;
-				st.latest = undefined;
-				if (old) ctx.rewire([source]);
-			}
-
-			// source/notifier ERROR → forward ERROR, but first remove the helper-owned notifier.
-			const sourceError = sourceTerminal?.kind === "error";
-			const notifierError = notifierTerminal?.kind === "error";
-			if (sourceError || notifierError) {
-				const err = ((t) => (t?.kind === "error" ? t.error : undefined))(
-					sourceError ? sourceTerminal : notifierTerminal,
-				);
-				if (st.notifier) ctx.rewire([source]);
-				ctx.state.set({ windowOpen: false, latest: undefined, notifier: null });
-				ctx.down([["ERROR", err]]);
-				return;
-			}
-
-			// source COMPLETE → flush the pending latest (B44 audit flush-on-complete) then COMPLETE.
-			if (sourceTerminal?.kind === "complete") {
-				if (st.windowOpen && st.latest !== undefined) ctx.down([["DATA", st.latest.v]]);
-				if (st.notifier) ctx.rewire([source]);
-				ctx.state.set({ windowOpen: false, latest: undefined, notifier: null });
-				ctx.down([["COMPLETE"]]);
-				return;
-			}
-
-			// a fresh source value with no open window → open one (value-triggered, trailing edge).
-			if (!st.windowOpen && sb != null && sb.length > 0 && st.latest !== undefined) {
-				const n = nodeFromInput<unknown>(host, durationSelector(st.latest.v, host), { iter: true });
-				st.windowOpen = true;
-				st.notifier = n;
-				ctx.rewire([source, n]); // a same-run close and reopen: this list is the last asked for
-			}
-
-			ctx.state.set(st);
-		} catch (e) {
-			ctx.down([["ERROR", errorPayload(e, "audit threw without a valid error payload")]]);
-		}
+function debounceOf(ms: number, timers: Timers): Built {
+	const wait = (ctx: Ctx) => {
+		stopAll(ctx, timers);
+		start(ctx, timers, ms, () => {
+			const candidate = ctx.state.get<Candidate>()?.candidate ?? [];
+			ctx.state.set({ candidate: [] });
+			ctx.down(data(candidate));
+		});
 	};
+	const body = (ctx: Ctx) => {
+		const source = ctx.deps[0] as CtxDep;
+		let candidate = ctx.state.get<Candidate>()?.candidate ?? [];
+		if (source.invalidated || lostItsValue(ctx, source)) {
+			candidate = [];
+			stopAll(ctx, timers);
+		}
+		if (source.invalidated) ctx.down([["INVALIDATE"]]);
+		const error = errorOf(source);
+		if (error) {
+			ctx.state.set({ candidate: [] });
+			ctx.down([error]);
+			return;
+		}
+		const values = occurrences(source);
+		if (values.length > 0) candidate = [values[values.length - 1]];
+		if (completed(source)) {
+			ctx.state.set({ candidate: [] });
+			ctx.down([...data(candidate), ["COMPLETE"]]);
+			return;
+		}
+		ctx.state.set({ candidate });
+		if (values.length > 0) wait(ctx);
+	};
+	// A restored debounce that holds a candidate waits a full interval again.
+	const setup = (ctx: Ctx) => {
+		if ((ctx.state.get<Candidate>()?.candidate.length ?? 0) > 0) wait(ctx);
+		return cleanup(ctx, timers);
+	};
+	return { body, setup };
+}
+
+function throttleOf(ms: number, timers: Timers): Built {
+	const body = (ctx: Ctx) => {
+		const source = ctx.deps[0] as CtxDep;
+		if (source.invalidated) ctx.down([["INVALIDATE"]]);
+		const error = errorOf(source);
+		if (error) {
+			ctx.down([error]);
+			return;
+		}
+		const values = occurrences(source);
+		if (values.length > 0 && running(ctx).size === 0) {
+			ctx.down([["DATA", values[0]]]);
+			start(ctx, timers, ms, () => {});
+		}
+		if (completed(source)) ctx.down([["COMPLETE"]]);
+	};
+	return { body, setup: (ctx) => cleanup(ctx, timers) };
+}
+
+function auditTimeOf(ms: number, timers: Timers): Built {
+	const open = (ctx: Ctx) =>
+		start(ctx, timers, ms, () => {
+			const candidate = ctx.state.get<Candidate>()?.candidate ?? [];
+			if (candidate.length === 0) return;
+			ctx.state.set({ candidate: [] });
+			ctx.down(data(candidate));
+		});
+	const body = (ctx: Ctx) => {
+		const source = ctx.deps[0] as CtxDep;
+		let candidate = ctx.state.get<Candidate>()?.candidate ?? [];
+		if (source.invalidated || lostItsValue(ctx, source)) candidate = [];
+		if (source.invalidated) ctx.down([["INVALIDATE"]]);
+		const error = errorOf(source);
+		if (error) {
+			ctx.state.set({ candidate: [] });
+			ctx.down([error]);
+			return;
+		}
+		const values = occurrences(source);
+		if (values.length > 0) candidate = [values[values.length - 1]];
+		if (completed(source)) {
+			ctx.state.set({ candidate: [] });
+			ctx.down([...data(candidate), ["COMPLETE"]]);
+			return;
+		}
+		ctx.state.set({ candidate });
+		if (values.length > 0 && running(ctx).size === 0) open(ctx);
+	};
+	// A restored auditTime that holds a candidate opens a full window again.
+	const setup = (ctx: Ctx) => {
+		if ((ctx.state.get<Candidate>()?.candidate.length ?? 0) > 0) open(ctx);
+		return cleanup(ctx, timers);
+	};
+	return { body, setup };
+}
+
+interface DelayItem {
+	invalidate: boolean;
+	arrays: unknown[][];
+	complete: boolean;
+}
+
+function delayOf(ms: number, timers: Timers): Built {
+	// The delays are equal, so the items come due in queue order, and a firing sends the head of
+	// the queue, whichever timer it is: source order does not rest on which of two timers due
+	// together fires first.
+	const later = (ctx: Ctx) =>
+		start(ctx, timers, ms, () => {
+			const [item, ...queue] = ctx.state.get<{ queue: DelayItem[] }>()?.queue ?? [];
+			if (item === undefined) return;
+			ctx.state.set({ queue });
+			if (item.invalidate) ctx.down([["INVALIDATE"]]);
+			for (const values of item.arrays) ctx.down(data(values));
+			if (item.complete) ctx.down([["COMPLETE"]]);
+		});
+	const body = (ctx: Ctx) => {
+		const source = ctx.deps[0] as CtxDep;
+		const queue = ctx.state.get<{ queue: DelayItem[] }>()?.queue ?? [];
+		const error = errorOf(source);
+		if (error) {
+			stopAll(ctx, timers);
+			ctx.state.set({ queue: [] });
+			ctx.down([error]);
+			return;
+		}
+		const item: DelayItem = {
+			invalidate: source.invalidated === true,
+			arrays: source.waves.filter((values) => values.length > 0).map((values) => [...values]),
+			complete: completed(source),
+		};
+		if (!item.invalidate && item.arrays.length === 0 && !item.complete) {
+			ctx.state.set({ queue });
+			return;
+		}
+		ctx.state.set({ queue: [...queue, item] });
+		later(ctx);
+	};
+	// A restored delay starts a full delay again for every item it holds.
+	const setup = (ctx: Ctx) => {
+		for (const _ of ctx.state.get<{ queue: DelayItem[] }>()?.queue ?? []) later(ctx);
+		return cleanup(ctx, timers);
+	};
+	return { body, setup };
+}
+
+function bufferTimeOf(ms: number, timers: Timers): Built {
+	const body = (ctx: Ctx) => {
+		const source = ctx.deps[0] as CtxDep;
+		const items = [...(ctx.state.get<{ items: unknown[] }>()?.items ?? []), ...occurrences(source)];
+		if (source.invalidated) ctx.down([["INVALIDATE"]]);
+		const error = errorOf(source);
+		if (error) {
+			ctx.state.set({ items: [] });
+			ctx.down([error]);
+			return;
+		}
+		if (completed(source)) {
+			ctx.state.set({ items: [] });
+			ctx.down(items.length > 0 ? [["DATA", items], ["COMPLETE"]] : [["COMPLETE"]]);
+			return;
+		}
+		ctx.state.set({ items });
+	};
+	// Windows follow one another from the activation, whatever the source does.
+	const setup = (ctx: Ctx) => {
+		const window = (): void => {
+			start(ctx, timers, ms, () => {
+				window();
+				const items = ctx.state.get<{ items: unknown[] }>()?.items ?? [];
+				if (items.length === 0) return;
+				ctx.state.set({ items: [] });
+				ctx.down([["DATA", items]]);
+			});
+		};
+		window();
+		return cleanup(ctx, timers);
+	};
+	return { body, setup };
+}
+
+function timeoutOf(ms: number, timers: Timers): Built {
+	const watch = (ctx: Ctx) => {
+		stopAll(ctx, timers);
+		start(ctx, timers, ms, () => ctx.down([["ERROR", "timeout"]]));
+	};
+	const body = (ctx: Ctx) => {
+		const source = ctx.deps[0] as CtxDep;
+		if (source.invalidated) ctx.down([["INVALIDATE"]]);
+		const error = errorOf(source);
+		if (error) {
+			ctx.down([error]);
+			return;
+		}
+		for (const values of source.waves) if (values.length > 0) ctx.down(data(values));
+		if (occurrences(source).length > 0) watch(ctx);
+		if (completed(source)) ctx.down([["COMPLETE"]]);
+	};
+	// The deadline runs from the activation.
+	const setup = (ctx: Ctx) => {
+		watch(ctx);
+		return cleanup(ctx, timers);
+	};
+	return { body, setup };
+}
+
+const FACTORIES = {
+	debounce: debounceOf,
+	throttle: throttleOf,
+	auditTime: auditTimeOf,
+	delay: delayOf,
+	bufferTime: bufferTimeOf,
+	timeout: timeoutOf,
+} as const;
+
+type TimeRef = keyof typeof FACTORIES;
+
+function timeOperator<S, T>(name: TimeRef, ms: number, opts: TimeOptions): Operator<S, T> {
+	checked(name, ms);
+	const { body, setup } = FACTORIES[name](ms, opts.timers ?? hostTimers);
 	return {
-		factory: "audit",
+		factory: name,
+		inputs: 1,
+		recipe: { ref: name, config: { ms } },
+		opts: timePolicies,
 		body,
-		opts: {
-			complete: "manual",
-			error: "manual",
-		},
+		setup,
 	};
 }
 
-/** auditTime: the `ms`-specialization of {@link audit} — the window is a `timer(ms)`.
- * @param ms - Duration or timestamp in milliseconds.
- * @returns A `Operator<S, S>` value.
- * @category operators
- * @example
- * ```ts
- * import { auditTime } from "@graphrefly/ts/operators";
- * ```
- */
-export function auditTime<S>(ms: number): Operator<S, S> {
-	return { ...audit<S>((_v, host) => initNode(host, timer(ms), [])), factory: "auditTime" };
-}
-
-/** Per-node bookkeeping for {@link timeout}: the live idle timer (reset on each source value). */
-interface TimeoutState {
-	timer: Node<unknown> | null;
-}
-
 /**
- * timeout: idle watchdog — forward every source value, but ERROR if more than `ms` elapses with no
- * value (RxJS `timeout(ms)`, `first === each === ms`). SUBSCRIBE-ARMED: the first `timer(ms)` is a
- * CONSTRUCTION-time dep, so it arms when `timeout`'s node is subscribed/activated (a depless source
- * runs lazily on activation) — i.e. a source that never emits its FIRST value within `ms` still
- * errors. A dep-bearing operator body never runs at activation (only depless nodes do, node.ts), which
- * is why this is a HELPER returning a Node, not a `g.initNode(op, [source])` operator.
+ * debounce: send the latest DATA once a full quiet interval of `ms` has passed since the last
+ * occurrence (O-debounce@1). Every wave with DATA makes its last value the candidate and starts
+ * the interval again. The source's normal COMPLETE sends a pending candidate at once, with the
+ * terminal; a source ERROR discards it. A source INVALIDATE retracts the output and drops the
+ * candidate and its timer.
  *
- * Each source value forwards as-is and RESETS the idle timer (rewire away the current `timer(ms)`,
- * rewire to a fresh one — its lifetime cleanup's clearTimeout cancels the prior countdown). The timer
- * firing (its DATA/COMPLETE) is the timeout → `[[ERROR]]`. Source COMPLETE forwards COMPLETE (no
- * error) and removes the idle timer during the terminal wave (D62 terminal-drains-queued-rewire);
- * a source ERROR forwards likewise. The idle timer is also torn down when the consumer unsubscribes
- * (timeout deactivates → dep unsub → the timer's lifetime cleanup). Self-catching (D30).
- * @param source - Source node that provides graph-visible input.
- * @param ms - Duration or timestamp in milliseconds.
- * @returns A `Node<S>` value.
+ * @param ms - The quiet interval, a positive integer of milliseconds.
+ * @param opts - `timers` to run on; the host's by default.
+ * @returns An operator over one source.
  * @category operators
  * @example
  * ```ts
- * import { timeout } from "@graphrefly/ts/operators";
+ * import { graph } from "@graphrefly/ts/graph";
+ * import { debounce } from "@graphrefly/ts/operators";
+ *
+ * const settled = graph().initNode(debounce<string>(300), [query]);
  * ```
  */
-export function timeout<S>(source: Node<S>, ms: number): Node<S> {
-	const host = hostOf(source);
-	const makeTimer = (): Node<unknown> => initNode(host, timer(ms), []);
-	const initial = makeTimer();
-	const body = (ctx: Ctx): void => {
-		try {
-			const st: TimeoutState = ctx.state.get<TimeoutState>() ?? { timer: initial };
-			const srcBatch = ctx.deps[0].waves.length === 0 ? null : ctx.deps[0].waves.flat();
-			const srcTerminal = ctx.deps[0].terminal;
-
-			// a source value forwards as-is and resets the idle window.
-			const sb = srcBatch as readonly S[] | null;
-			if (sb != null && sb.length > 0) {
-				eachInputArray(ctx, 0, (v, out) => {
-					out.push(["DATA", v]);
-				});
-				const next = makeTimer();
-				st.timer = next;
-				ctx.state.set(st);
-				ctx.rewire([source as Node<unknown>, next]); // the old timer is released
-				return; // a value-bearing wave is never also a timeout-fire wave
-			}
-
-			// source COMPLETE → forward COMPLETE (no timeout fires).
-			if (srcTerminal?.kind === "complete") {
-				if (st.timer) ctx.rewire([source as Node<unknown>]);
-				ctx.down([["COMPLETE"]]);
-				return;
-			}
-			// source ERROR (absorbed via the manual ERROR policy) → forward it.
-			if (srcTerminal?.kind === "error") {
-				if (st.timer) ctx.rewire([source as Node<unknown>]);
-				ctx.down([["ERROR", srcTerminal?.kind === "error" ? srcTerminal.error : undefined]]);
-				return;
-			}
-
-			// otherwise this wave is the idle timer firing → timeout ERROR.
-			// The timer is a dependency only while it runs.
-			const timer = ctx.deps[1];
-			const timerBatch =
-				timer === undefined || timer.waves.length === 0 ? null : timer.waves.flat();
-			if ((timerBatch != null && timerBatch.length > 0) || timer?.terminal?.kind === "complete") {
-				ctx.down([["ERROR", new Error(`timeout: no value within ${ms}ms`)]]);
-				return;
-			}
-			ctx.state.set(st);
-		} catch (e) {
-			ctx.down([["ERROR", errorPayload(e, "timeout threw without a valid error payload")]]);
-		}
-	};
-	return initNodeBeside<S, S>(
-		{
-			factory: "timeout",
-			body,
-			opts: {
-				complete: "manual",
-				error: "manual",
-			},
-		},
-		[source as Node<unknown>, initial],
-	);
+export function debounce<S>(ms: number, opts: TimeOptions = {}): Operator<S, S> {
+	return timeOperator("debounce", ms, opts);
 }
 
 /**
- * bufferTime: buffer source values and flush them as an array every `ms` (RxJS `bufferTime(ms)`).
- * SUBSCRIBE-ARMED: the `interval(ms)` notifier is a CONSTRUCTION-time dep (arms on subscribe), so an
- * empty window flushes `[]` even before the first source value — matching the landed {@link buffer}
- * (which flushes on every notifier signal). On source COMPLETE the remainder flushes then COMPLETE
- * (B44), and D62 lets the terminal wave still drain `rewire away(interval)` so the helper-owned
- * interval source deactivates instead of ticking forever.
- * @param source - Source node that provides graph-visible input.
- * @param ms - Duration or timestamp in milliseconds.
- * @returns A `Node<S[]>` value.
+ * throttle: send a DATA, then drop DATA for `ms`; there is no trailing emission (O-throttle@1).
+ * Of a wave with several DATA and no interval running, the first is sent. A source INVALIDATE
+ * retracts the output and keeps the running interval. Nothing is pending, so a restored throttle
+ * keeps no interval.
+ *
+ * @param ms - The interval, a positive integer of milliseconds.
+ * @param opts - `timers` to run on; the host's by default.
+ * @returns An operator over one source.
  * @category operators
  * @example
  * ```ts
- * import { bufferTime } from "@graphrefly/ts/operators";
+ * import { graph } from "@graphrefly/ts/graph";
+ * import { throttle } from "@graphrefly/ts/operators";
+ *
+ * const sampled = graph().initNode(throttle<number>(100), [pointer]);
  * ```
  */
-export function bufferTime<S>(source: Node<S>, ms: number): Node<S[]> {
-	const iv: Node<unknown> = initNode(hostOf(source), interval(ms), []);
-	const body = (ctx: Ctx): void => {
-		const srcBatch = ctx.deps[0].waves.length === 0 ? null : ctx.deps[0].waves.flat();
-		const tick = ctx.deps[1];
-		const tickBatch = tick === undefined || tick.waves.length === 0 ? null : tick.waves.flat();
-		const srcTerminal = ctx.deps[0].terminal;
-		const buf = ctx.state.get<S[]>() ?? [];
-		if (srcBatch) for (const v of srcBatch) buf.push(v as S);
-		if (srcTerminal?.kind === "complete") {
-			ctx.down([["DATA", [...buf]]]);
-			ctx.state.set([]);
-			ctx.rewire([source as Node<unknown>]);
-			ctx.down([["COMPLETE"]]);
-			return;
-		}
-		if (srcTerminal?.kind === "error") {
-			ctx.state.set([]);
-			ctx.rewire([source as Node<unknown>]);
-			ctx.down([["ERROR", srcTerminal?.kind === "error" ? srcTerminal.error : undefined]]);
-			return;
-		}
-		if (tickBatch && tickBatch.length > 0) {
-			ctx.down([["DATA", [...buf]]]);
-			ctx.state.set([]);
-			return;
-		}
-		ctx.state.set(buf);
-	};
-	return initNodeBeside<unknown, S[]>(
-		{
-			factory: "bufferTime",
-			body,
-			opts: {
-				complete: "manual",
-				error: "manual",
-			},
+export function throttle<S>(ms: number, opts: TimeOptions = {}): Operator<S, S> {
+	return timeOperator("throttle", ms, opts);
+}
+
+/**
+ * auditTime: an input opens a fixed window of `ms`, and its end sends the latest candidate; later
+ * inputs in the window do not move it (O-auditTime@1). The source's normal COMPLETE sends a
+ * pending candidate at once, with the terminal; a source ERROR discards it. A source INVALIDATE
+ * retracts the output, drops the candidate and keeps the window's end.
+ *
+ * @param ms - The window, a positive integer of milliseconds.
+ * @param opts - `timers` to run on; the host's by default.
+ * @returns An operator over one source.
+ * @category operators
+ * @example
+ * ```ts
+ * import { graph } from "@graphrefly/ts/graph";
+ * import { auditTime } from "@graphrefly/ts/operators";
+ *
+ * const latest = graph().initNode(auditTime<number>(100), [pointer]);
+ * ```
+ */
+export function auditTime<S>(ms: number, opts: TimeOptions = {}): Operator<S, S> {
+	return timeOperator("auditTime", ms, opts);
+}
+
+/**
+ * delay: send the source's DATA, in the arrays they came in, and its normal COMPLETE `ms` later,
+ * in source order (O-delay@1). Each array is a wave of its own when its time has passed. A source
+ * INVALIDATE is delayed beside DATA; a source ERROR ends delay at once, and what is queued is not
+ * sent.
+ *
+ * @param ms - The delay, a positive integer of milliseconds.
+ * @param opts - `timers` to run on; the host's by default.
+ * @returns An operator over one source.
+ * @category operators
+ * @example
+ * ```ts
+ * import { graph } from "@graphrefly/ts/graph";
+ * import { delay } from "@graphrefly/ts/operators";
+ *
+ * const later = graph().initNode(delay<number>(100), [source]);
+ * ```
+ */
+export function delay<S>(ms: number, opts: TimeOptions = {}): Operator<S, S> {
+	return timeOperator("delay", ms, opts);
+}
+
+/**
+ * bufferTime: collect the source's DATA payloads in fixed windows of `ms` that start at
+ * activation, and send each window's payloads as one DATA; an empty window sends nothing
+ * (O-bufferTime@1). The source's normal COMPLETE sends a nonempty tail with the terminal. A source
+ * INVALIDATE retracts the output and keeps the collected payloads and the window's end.
+ *
+ * @param ms - The window, a positive integer of milliseconds.
+ * @param opts - `timers` to run on; the host's by default.
+ * @returns An operator over one source.
+ * @category operators
+ * @example
+ * ```ts
+ * import { graph } from "@graphrefly/ts/graph";
+ * import { bufferTime } from "@graphrefly/ts/operators";
+ *
+ * const batches = graph().initNode(bufferTime<number>(1000), [source]);
+ * ```
+ */
+export function bufferTime<S>(ms: number, opts: TimeOptions = {}): Operator<S, S[]> {
+	return timeOperator("bufferTime", ms, opts);
+}
+
+/**
+ * timeout: send the source's arrays, and end with an ERROR whose payload is "timeout" when the
+ * source stays silent for `ms`, measured from activation and from each DATA (O-timeout@1). Only
+ * DATA resets it; a source INVALIDATE retracts the output and keeps the running deadline. A
+ * restored timeout measures again from its first activation.
+ *
+ * @param ms - The deadline, a positive integer of milliseconds.
+ * @param opts - `timers` to run on; the host's by default.
+ * @returns An operator over one source.
+ * @category operators
+ * @example
+ * ```ts
+ * import { graph } from "@graphrefly/ts/graph";
+ * import { timeout } from "@graphrefly/ts/operators";
+ *
+ * const guarded = graph().initNode(timeout<string>(5000), [reply]);
+ * ```
+ */
+export function timeout<S>(ms: number, opts: TimeOptions = {}): Operator<S, S> {
+	return timeOperator("timeout", ms, opts);
+}
+
+function msConfig(ref: string, config: GraphCheckpointJson | undefined): { ms: number } {
+	const ms =
+		config !== null && typeof config === "object" && !Array.isArray(config)
+			? (config as Record<string, GraphCheckpointJson>).ms
+			: undefined;
+	if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 1)
+		throw new Error(`restoreGraph: '${ref}' config.ms must be a positive integer`);
+	return { ms };
+}
+
+/**
+ * The registry of a restore for the time operators, bound to the timers the restored operators run
+ * on (graphrefly-ts:D194 (4)); the default registry holds the one bound to the host's timers.
+ *
+ * @param timers - The timers the restored operators run on; the host's by default.
+ * @returns The recipe factories of the six time operators, keyed by ref.
+ * @category operators
+ * @example
+ * ```ts
+ * import { defaultRestoreRegistry, restoreGraph } from "@graphrefly/ts/graph";
+ * import { timeRecipes } from "@graphrefly/ts/operators";
+ *
+ * const g = restoreGraph(saved, { registry: { ...defaultRestoreRegistry, ...timeRecipes(timers) } });
+ * ```
+ */
+export function timeRecipes(
+	timers: Timers = hostTimers,
+): Readonly<Record<string, GraphRecipeFactory<{ ms: number }>>> {
+	const entry = (ref: TimeRef): GraphRecipeFactory<{ ms: number }> => ({
+		ref,
+		validateConfig: (config) => msConfig(ref, config),
+		build(config, ctx): GraphRecipeBuild {
+			const op = timeOperator(ref, config.ms, { timers });
+			const host: OperatorHost = ctx.host;
+			const setup = operatorSetup(op, host);
+			return setup === undefined
+				? { fn: operatorNodeFn(op, host) }
+				: { fn: operatorNodeFn(op, host), setup };
 		},
-		[source as Node<unknown>, iv],
+	});
+	return Object.freeze(
+		Object.fromEntries((Object.keys(FACTORIES) as TimeRef[]).map((ref) => [ref, entry(ref)])),
 	);
 }

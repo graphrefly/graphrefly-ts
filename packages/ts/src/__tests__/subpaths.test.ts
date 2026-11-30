@@ -405,10 +405,12 @@ describe("package subpath barrels (D40/D41 intent parity)", () => {
 		expect(typeof operators.map).toBe("function");
 		expect(typeof operators.switchMap).toBe("function");
 		expect(typeof operators.repeat).toBe("function");
-		expect(typeof operators.audit).toBe("function");
+		// O-auditTime@1: there is no generic audit.
+		expect(operators).not.toHaveProperty("audit");
 		expect(typeof operators.auditTime).toBe("function");
 		expect(typeof operators.bufferTime).toBe("function");
 		expect(typeof operators.timeout).toBe("function");
+		expect(typeof operators.timeRecipes).toBe("function");
 		expect(typeof operators.define).toBe("function");
 		expect(typeof operators.restoreRegistry).toBe("function");
 		expect(typeof sources.fromAny).toBe("function");

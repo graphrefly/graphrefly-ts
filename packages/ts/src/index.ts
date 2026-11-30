@@ -394,13 +394,14 @@ export {
 	timer,
 } from "./graph/sources.js";
 export {
-	audit,
 	auditTime,
 	bufferTime,
 	debounce,
 	delay,
+	type TimeOptions,
 	throttle,
 	timeout,
+	timeRecipes,
 } from "./graph/time.js";
 export * as topology from "./graph/topology.js";
 export {

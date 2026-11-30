@@ -8,7 +8,23 @@ import * as publicApi from "../index.js";
 
 import { describe, expect, it } from "vitest";
 import type { Ctx, ObserveEvent, Wave } from "../index.js";
-import { debounce, graph, graphTopology, renderSnapshot } from "../index.js";
+import { graph, graphTopology, renderSnapshot } from "../index.js";
+
+/**
+ * A node the graph does not index, named `~timer#n` in describe, reachable only while `result`
+ * holds it by a rewire. (A time operator no longer builds a helper timer: its timers are its
+ * setup's own, graphrefly-ts:D194 (4).)
+ */
+function heldHelper(g: graphApi.Graph) {
+	const source = g.state(1);
+	const held = hostOfGraph(g).node<number>([source], () => {}, { factory: "timer" });
+	const result = g.node([source], (ctx) => {
+		if (ctx.state.get() !== undefined) return;
+		ctx.state.set(true);
+		ctx.rewire([source, held]);
+	});
+	return { held, result };
+}
 
 function c48() {
 	const g = graph({ name: "c48" });
@@ -30,8 +46,7 @@ function c48() {
 describe("C-48: find, describe, observe and retain (R-graph-surface@2)", () => {
 	it("does not let an explicit name steal a live helper's described id", () => {
 		const g = graph();
-		const source = g.state(1);
-		const result = g.initNode(debounce<number>(100_000), [source]);
+		const { result } = heldHelper(g);
 		const stop = result.subscribe(() => {});
 		try {
 			const helper = g.describe().find((entry) => entry.id.startsWith("~"))!;
@@ -47,14 +62,15 @@ describe("C-48: find, describe, observe and retain (R-graph-surface@2)", () => {
 
 	it("allocates helper ids around names registered before activation", () => {
 		const g = graph();
-		const named = g.state(99, { name: "~timer#1" });
-		const source = g.state(1);
-		const result = g.initNode(debounce<number>(100_000), [source]);
+		// The id the helper would take first.
+		const named = g.state(99, { name: "~timer#0" });
+		const { result } = heldHelper(g);
 		const stop = result.subscribe(() => {});
 		try {
 			const ids = g.describe().map((entry) => entry.id);
 			expect(new Set(ids).size).toBe(ids.length);
-			expect(g.find("~timer#1")).toBe(named);
+			expect(ids).toContain("~timer#1");
+			expect(g.find("~timer#0")).toBe(named);
 		} finally {
 			stop();
 		}

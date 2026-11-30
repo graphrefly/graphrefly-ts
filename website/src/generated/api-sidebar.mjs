@@ -365,10 +365,6 @@ export const apiSidebar = [
 				"link": "/api/valve"
 			},
 			{
-				"label": "delay()",
-				"link": "/api/delay"
-			},
-			{
 				"label": "debounce()",
 				"link": "/api/debounce"
 			},
@@ -377,20 +373,24 @@ export const apiSidebar = [
 				"link": "/api/throttle"
 			},
 			{
-				"label": "audit()",
-				"link": "/api/audit"
-			},
-			{
 				"label": "auditTime()",
 				"link": "/api/audittime"
+			},
+			{
+				"label": "delay()",
+				"link": "/api/delay"
+			},
+			{
+				"label": "bufferTime()",
+				"link": "/api/buffertime"
 			},
 			{
 				"label": "timeout()",
 				"link": "/api/timeout"
 			},
 			{
-				"label": "bufferTime()",
-				"link": "/api/buffertime"
+				"label": "timeRecipes()",
+				"link": "/api/timerecipes"
 			}
 		]
 	},

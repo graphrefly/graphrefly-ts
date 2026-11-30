@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderSnapshot } from "../graph/render.js";
 import {
-	audit,
 	auditTime,
 	bufferTime,
 	debounce,
@@ -13,20 +12,19 @@ import {
 	throttle,
 	timeout,
 } from "../index.js";
-import { asState } from "./helpers/as-state.js";
 
 const data = (msgs: Message[]) =>
 	msgs.filter((m) => m[0] === "DATA").map((m) => (m as ["DATA", unknown])[1]);
 const types = (msgs: Message[]) => msgs.map((m) => m[0]);
 const timerCount = () => vi.getTimerCount();
 
-// CSP-2.7 Slice 4 (D52 / B23): wall-clock time operators as *Map + timer compositions — NO raw
-// setTimeout in operator bodies (R-no-raw-async). Driven with fake timers like the source tests.
-describe("Slice 4 — wall-clock time operators (D52, *Map + timer)", () => {
+// The time operators on the host's timers (hostTimers, graphrefly-ts:D194 (4)), driven with fake
+// timers like the source tests. The contract cases are in d817-operators.time.test.ts.
+describe("time operators on the host's timers", () => {
 	beforeEach(() => vi.useFakeTimers());
 	afterEach(() => vi.useRealTimers());
 
-	it("delay shifts every value by ms, keeping all (mergeMap + timer)", () => {
+	it("delay shifts every value by ms, keeping all", () => {
 		const g = graph();
 		const s = g.node<number>([], null); // manual source
 		const d = g.initNode(delay<number>(100), [s]);
@@ -43,7 +41,7 @@ describe("Slice 4 — wall-clock time operators (D52, *Map + timer)", () => {
 		expect(data(msgs)).toEqual([1, 2]); // both fire after 100ms, in order
 	});
 
-	it("debounce emits only the latest value after ms of quiet (switchMap + timer cancel-restart)", () => {
+	it("debounce emits only the latest value after ms of quiet", () => {
 		const g = graph();
 		const s = g.node<number>([], null);
 		const d = g.initNode(debounce<number>(100), [s]);
@@ -55,14 +53,14 @@ describe("Slice 4 — wall-clock time operators (D52, *Map + timer)", () => {
 		});
 		s.set(1);
 		vi.advanceTimersByTime(50); // 1's timer not yet fired
-		s.set(2); // cancels 1's timer (onDeactivation clearTimeout), restarts
+		s.set(2); // cancels 1's timer, restarts
 		vi.advanceTimersByTime(50); // 50ms since 2 — still not quiet enough
 		expect(data(msgs)).toEqual([]);
 		vi.advanceTimersByTime(50); // now 100ms since 2 → emit 2 (1 was dropped)
 		expect(data(msgs)).toEqual([2]);
 	});
 
-	it("throttle emits the leading value, then ignores the source for ms (exhaustMap + window)", () => {
+	it("throttle emits the leading value, then ignores the source for ms", () => {
 		const g = graph();
 		const s = g.node<number>([], null);
 		const t = g.initNode(throttle<number>(100), [s]);
@@ -81,8 +79,7 @@ describe("Slice 4 — wall-clock time operators (D52, *Map + timer)", () => {
 	});
 });
 
-// B41 tail (landed 2026-05-31): value-triggered audit/auditTime + subscribe-armed timeout/bufferTime.
-describe("B41 tail — audit / auditTime / timeout / bufferTime", () => {
+describe("auditTime / timeout / bufferTime on the host's timers", () => {
 	beforeEach(() => vi.useFakeTimers());
 	afterEach(() => vi.useRealTimers());
 
@@ -107,7 +104,7 @@ describe("B41 tail — audit / auditTime / timeout / bufferTime", () => {
 		expect(data(msgs)).toEqual([3, 4]);
 	});
 
-	it("audit flushes the pending latest on source COMPLETE (B44 flush-on-complete)", () => {
+	it("auditTime flushes the pending latest on source COMPLETE", () => {
 		const g = graph();
 		const s = g.node<number>([], null);
 		const a = g.initNode(auditTime<number>(100), [s]);
@@ -124,7 +121,7 @@ describe("B41 tail — audit / auditTime / timeout / bufferTime", () => {
 		expect(types(msgs)).toContain("COMPLETE");
 	});
 
-	it("audit removes its live notifier before forwarding source ERROR", () => {
+	it("auditTime clears its window's timer when it forwards source ERROR", () => {
 		const g = graph();
 		const s = g.node<number>([], null);
 		const a = g.initNode(auditTime<number>(100), [s]);
@@ -134,36 +131,11 @@ describe("B41 tail — audit / auditTime / timeout / bufferTime", () => {
 				msgs.push(m);
 			}
 		});
-		s.set(1); // opens a live timer notifier
+		s.set(1); // opens a window
 		expect(timerCount()).toBe(1);
 		s.error(new Error("boom"));
 		expect(types(msgs)).toContain("ERROR");
 		expect(timerCount()).toBe(0);
-	});
-
-	it("audit(selector) is the general form — the window closes when the selector's notifier fires", () => {
-		const g = graph();
-		const s = g.node<number>([], null);
-		let gate: ReturnType<typeof g.node<number>> | undefined;
-		// a value-triggered window whose duration is a manual gate node (the general notifier form).
-		const a = g.initNode(
-			audit<number>(() => {
-				gate = g.node<number>([], null);
-				return gate;
-			}),
-			[s],
-		);
-		const msgs: Message[] = [];
-		a.subscribe((incoming) => {
-			for (const m of incoming) {
-				msgs.push(m);
-			}
-		});
-		s.set(1); // opens a window, selector mints `gate`
-		s.set(2); // latest=2 (still open)
-		expect(data(msgs)).toEqual([]);
-		asState(gate).set(0); // the duration notifier fires → emit the latest (2), close
-		expect(data(msgs)).toEqual([2]);
 	});
 
 	it("auditTime real factory name in describe", () => {
@@ -174,25 +146,25 @@ describe("B41 tail — audit / auditTime / timeout / bufferTime", () => {
 		expect(byId.au.factory).toBe("auditTime");
 	});
 
-	it("timeout errors if no first value arrives within ms (SUBSCRIBE-armed, RxJS-cold)", () => {
+	it("timeout errors if no first value arrives within ms of activation", () => {
 		const g = graph();
 		const s = g.node<number>([], null);
-		const t = timeout<number>(s, 100);
+		const t = g.initNode(timeout<number>(100), [s]);
 		const msgs: Message[] = [];
 		t.subscribe((incoming) => {
 			for (const m of incoming) {
 				msgs.push(m);
 			}
 		});
-		expect(types(msgs)).not.toContain("ERROR"); // armed at subscribe, not yet fired
+		expect(types(msgs)).not.toContain("ERROR"); // armed at activation, not yet fired
 		vi.advanceTimersByTime(100); // 100ms with no value at all → timeout ERROR
-		expect(types(msgs)).toContain("ERROR");
+		expect(msgs).toContainEqual(["ERROR", "timeout"]);
 	});
 
 	it("timeout forwards values + resets the idle timer; errors only on a gap > ms", () => {
 		const g = graph();
 		const s = g.node<number>([], null);
-		const t = timeout<number>(s, 100);
+		const t = g.initNode(timeout<number>(100), [s]);
 		const msgs: Message[] = [];
 		t.subscribe((incoming) => {
 			for (const m of incoming) {
@@ -213,7 +185,7 @@ describe("B41 tail — audit / auditTime / timeout / bufferTime", () => {
 	it("timeout forwards source COMPLETE (no spurious timeout error)", () => {
 		const g = graph();
 		const s = g.node<number>([], null);
-		const t = timeout<number>(s, 100);
+		const t = g.initNode(timeout<number>(100), [s]);
 		const msgs: Message[] = [];
 		t.subscribe((incoming) => {
 			for (const m of incoming) {
@@ -223,7 +195,7 @@ describe("B41 tail — audit / auditTime / timeout / bufferTime", () => {
 		s.set(1);
 		expect(timerCount()).toBe(1);
 		s.complete(); // source ends → forward COMPLETE
-		expect(timerCount()).toBe(0); // D62 terminal-drain removes the helper-owned timer now
+		expect(timerCount()).toBe(0); // the ended timeout's cleanup cleared its deadline
 		vi.advanceTimersByTime(200); // the idle timer must NOT fire after COMPLETE
 		expect(data(msgs)).toEqual([1]);
 		expect(types(msgs)).toContain("COMPLETE");
@@ -233,7 +205,7 @@ describe("B41 tail — audit / auditTime / timeout / bufferTime", () => {
 	it("timeout forwards source ERROR and clears its idle timer", () => {
 		const g = graph();
 		const s = g.node<number>([], null);
-		const t = timeout<number>(s, 100);
+		const t = g.initNode(timeout<number>(100), [s]);
 		const msgs: Message[] = [];
 		t.subscribe((incoming) => {
 			for (const m of incoming) {
@@ -249,7 +221,7 @@ describe("B41 tail — audit / auditTime / timeout / bufferTime", () => {
 	it("bufferTime flushes the buffer every ms; remainder + COMPLETE on source end", () => {
 		const g = graph();
 		const s = g.node<number>([], null);
-		const b = bufferTime<number>(s, 100);
+		const b = g.initNode(bufferTime<number>(100), [s]);
 		const msgs: Message[] = [];
 		b.subscribe((incoming) => {
 			for (const m of incoming) {
@@ -262,16 +234,16 @@ describe("B41 tail — audit / auditTime / timeout / bufferTime", () => {
 		expect(data(msgs)).toEqual([[1, 2]]);
 		s.set(3);
 		s.complete(); // remainder [3] flushed + COMPLETE
-		expect(timerCount()).toBe(0); // terminal-drain releases the construction-time interval
+		expect(timerCount()).toBe(0); // the ended bufferTime's cleanup cleared its window
 		vi.advanceTimersByTime(200);
 		expect(data(msgs)).toEqual([[1, 2], [3]]);
 		expect(types(msgs)).toContain("COMPLETE");
 	});
 
-	it("bufferTime forwards source ERROR and clears its interval without flushing the partial buffer", () => {
+	it("bufferTime forwards source ERROR and clears its window without flushing the partial buffer", () => {
 		const g = graph();
 		const s = g.node<number>([], null);
-		const b = bufferTime<number>(s, 100);
+		const b = g.initNode(bufferTime<number>(100), [s]);
 		const msgs: Message[] = [];
 		b.subscribe((incoming) => {
 			for (const m of incoming) {
@@ -286,17 +258,20 @@ describe("B41 tail — audit / auditTime / timeout / bufferTime", () => {
 		expect(timerCount()).toBe(0);
 	});
 
-	it("timeout / bufferTime self-carry their factory name (bare-node, D51)", () => {
+	it("timeout / bufferTime are operators named in describe", () => {
 		const g = graph();
-		const s = g.node<number>([], null);
-		expect(timeout<number>(s, 100).factory).toBe("timeout");
-		expect(bufferTime<number>(s, 100).factory).toBe("bufferTime");
+		const s = g.node<number>([], null, { name: "s" });
+		g.initNode(timeout<number>(100), [s], { name: "t" });
+		g.initNode(bufferTime<number>(100), [s], { name: "b" });
+		const byId = Object.fromEntries(renderSnapshot(g).nodes.map((n) => [n.id, n]));
+		expect(byId.t.factory).toBe("timeout");
+		expect(byId.b.factory).toBe("bufferTime");
 	});
 
-	it("timeout exposes its live helper timer through describe/render, and releases it when it ends", () => {
+	it("timeout builds no helper node: its deadline is a timer of its own, cleared when it ends", () => {
 		const g = graph({ name: "time" });
 		const s = g.node<number>([], null, { name: "src" });
-		const t = timeout<number>(s, 100);
+		const t = g.initNode(timeout<number>(100), [s], { name: "t" });
 		const watch = g.initNode(
 			map((v: number) => v),
 			[t],
@@ -310,17 +285,12 @@ describe("B41 tail — audit / auditTime / timeout / bufferTime", () => {
 			}
 		});
 		const armed = renderSnapshot(g);
-		expect(armed.nodes.some((node) => node.factory === "timeout")).toBe(true);
-		expect(armed.nodes.some((node) => node.factory === "timer")).toBe(true);
-		expect(renderToAscii(armed)).toContain("timer");
+		expect(armed.nodes.map((node) => node.id)).toEqual(["src", "t", "watch"]);
+		expect(renderToAscii(armed)).not.toContain("timer");
+		expect(timerCount()).toBe(1);
 
 		s.complete();
-		const completed = renderSnapshot(g);
 		expect(types(msgs)).toContain("COMPLETE");
-		expect(completed.nodes.some((node) => node.factory === "timeout")).toBe(true);
-		// R-lifetime: the ended timeout released its timers and is back on its declared dependencies,
-		// which name its first timer; nothing holds that timer active.
-		const timers = completed.nodes.filter((node) => node.factory === "timer");
-		expect(timers.every((node) => node.status?.lifecycle === "inactive")).toBe(true);
+		expect(timerCount()).toBe(0);
 	});
 });
