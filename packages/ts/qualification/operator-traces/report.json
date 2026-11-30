@@ -3,7 +3,7 @@
 	"rootCommit": "59e9454c4a35d4a61cf22169911e8bece53b3942",
 	"tracesSha256": "e4786d556a67c3611abf0a7d4bd8297b780faed3d7a451fd7feead21d9f82f0a",
 	"packageRevision": "graphrefly-ts:0.10.0",
-	"sourceRevision": "4f686c0fb60fddd71bbcd5b3e2b05984396eedeb",
+	"sourceRevision": "eaefe998540659ca3f6314311bfd33174c8a643a",
 	"clock": "the runner's own clock (a port of reference/operators/clock.mjs), whose timers the time operators are given and which only advance steps move; vitest fake timers hold any host timer",
 	"baseline": "Phase 0 of graphrefly-ts:D817-KERNEL-REPORT-TS, on the kernel before its re-port: failures are classified, not diagnosed",
 	"ships": [
@@ -41,19 +41,18 @@
 		"delay",
 		"bufferTime",
 		"timeout",
+		"latestAsync",
 		"catchError",
 		"retry",
 		"repeat"
 	],
-	"notShipped": {
-		"latestAsync": "TS has no latestAsync"
-	},
+	"notShipped": {},
 	"notTheContracts": {},
 	"summary": {
 		"traces": 708,
-		"pass": 656,
+		"pass": 708,
 		"fail": 0,
-		"notRun": 52,
+		"notRun": 0,
 		"failByClass": {}
 	},
 	"results": [
@@ -2663,315 +2662,211 @@
 		},
 		{
 			"id": "OT-653",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-654",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-655",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-656",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-657",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-658",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-659",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-660",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-661",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-662",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-663",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-664",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-665",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-666",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-667",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-668",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-669",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-670",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-671",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-672",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-673",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-674",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-675",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-676",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-677",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-678",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-679",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-680",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-681",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-682",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-683",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-684",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-685",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-686",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-687",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-688",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-689",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-690",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-691",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-692",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-693",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-694",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-695",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-696",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-697",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-698",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-699",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-700",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-701",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-702",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-703",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-704",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "latestAsync: TS has no latestAsync"
+			"result": "pass"
 		},
 		{
 			"id": "OT-705",
