@@ -3,7 +3,7 @@
 	"rootCommit": "59e9454c4a35d4a61cf22169911e8bece53b3942",
 	"tracesSha256": "e4786d556a67c3611abf0a7d4bd8297b780faed3d7a451fd7feead21d9f82f0a",
 	"packageRevision": "graphrefly-ts:0.10.0",
-	"sourceRevision": "69e8bbd13c254b53430faf83d5f50fd534194726",
+	"sourceRevision": "7164a39931739f6d2b7aff235f4343bd38692325",
 	"clock": "vitest fake timers (vi.useFakeTimers), advanced only by advance steps",
 	"baseline": "Phase 0 of graphrefly-ts:D817-KERNEL-REPORT-TS, on the kernel before its re-port: failures are classified, not diagnosed",
 	"ships": [
@@ -53,11 +53,11 @@
 	},
 	"summary": {
 		"traces": 708,
-		"pass": 267,
-		"fail": 258,
+		"pass": 281,
+		"fail": 244,
 		"notRun": 183,
 		"failByClass": {
-			"behavior": 123,
+			"behavior": 109,
 			"error": 106,
 			"framing": 29
 		}
@@ -81,17 +81,11 @@
 		},
 		{
 			"id": "OT-5",
-			"result": "fail",
-			"class": "behavior",
-			"step": 4,
-			"detail": "step 4 [\"set\",\"s\",\"A\"]: k <- d: expected [[[\"PENDING\"],[\"DATA\",\"A\"]]] got [[[\"PENDING\"],[\"RESOLVED\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-6",
-			"result": "fail",
-			"class": "behavior",
-			"step": 3,
-			"detail": "step 3 [\"set\",\"s\",0]: k <- d: expected [[[\"PENDING\"],[\"DATA\",2]]] got [[[\"PENDING\"],[\"RESOLVED\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-7",
@@ -383,10 +377,7 @@
 		},
 		{
 			"id": "OT-62",
-			"result": "fail",
-			"class": "behavior",
-			"step": 3,
-			"detail": "step 3 [\"set\",\"s\",2]: j <- r: expected [[[\"PENDING\"],[\"ERROR\"]]] got [[[\"PENDING\"],[\"RESOLVED\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-63",
@@ -397,10 +388,7 @@
 		},
 		{
 			"id": "OT-64",
-			"result": "fail",
-			"class": "behavior",
-			"step": 8,
-			"detail": "step 8 [\"batch\",[[\"invalidate\",\"s2\"],[\"set\",\"s2\",6]]]: j <- d2: expected [[[\"PENDING\"],[\"INVALIDATE\"]],[[\"PENDING\"],[\"DATA\",6]]] got [[[\"PENDING\"],[\"INVALIDATE\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-65",
@@ -416,10 +404,7 @@
 		},
 		{
 			"id": "OT-69",
-			"result": "fail",
-			"class": "behavior",
-			"step": 7,
-			"detail": "step 7 [\"set\",\"s5\",[[1,2],{\"error\":\"boom\"}]]: u <- t5: expected [[[\"PENDING\"],[\"DATA\",1],[\"DATA\",2],[\"COMPLETE\"]]] got [[[\"PENDING\"],[\"ERROR\",\"boom\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-70",
@@ -427,17 +412,11 @@
 		},
 		{
 			"id": "OT-71",
-			"result": "fail",
-			"class": "behavior",
-			"step": 11,
-			"detail": "step 11 [\"set\",\"s4\",[[1,5],{\"error\":\"boom\"}]]: r <- w4: expected [[[\"PENDING\"],[\"DATA\",1],[\"COMPLETE\"]]] got [[[\"PENDING\"],[\"ERROR\",\"boom\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-72",
-			"result": "fail",
-			"class": "behavior",
-			"step": 9,
-			"detail": "step 9 [\"set\",\"s4\",[[1],{\"error\":\"boom\"}]]: r <- f4: expected [[[\"PENDING\"],[\"DATA\",1],[\"COMPLETE\"]]] got [[[\"PENDING\"],[\"ERROR\",\"boom\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-73",
@@ -453,10 +432,7 @@
 		},
 		{
 			"id": "OT-76",
-			"result": "fail",
-			"class": "behavior",
-			"step": 13,
-			"detail": "step 13 [\"batch\",[[\"set\",\"s2\",3],[\"error\",\"s2\",\"boom\"]]]: j4 <- w2: expected [[[\"PENDING\"],[\"COMPLETE\"]]] got [[[\"PENDING\"],[\"ERROR\",\"boom\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-77",
@@ -472,10 +448,7 @@
 		},
 		{
 			"id": "OT-80",
-			"result": "fail",
-			"class": "behavior",
-			"step": 10,
-			"detail": "step 10 [\"set\",\"s4\",[[1,5],[1],{\"error\":\"boom\"}]]: c <- w4: expected [[[\"PENDING\"],[\"DATA\",1],[\"COMPLETE\"]]] got [[[\"PENDING\"],[\"ERROR\",\"boom\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-81",
@@ -483,10 +456,7 @@
 		},
 		{
 			"id": "OT-82",
-			"result": "fail",
-			"class": "behavior",
-			"step": 2,
-			"detail": "step 2 [\"subscribe\",\"k1\",\"f\"]: k1 <- f: expected [[[\"START\"],[\"DATA\",4],[\"COMPLETE\"]]] got [[[\"START\"],[\"ERROR\",\"boom\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-83",
@@ -494,17 +464,11 @@
 		},
 		{
 			"id": "OT-84",
-			"result": "fail",
-			"class": "behavior",
-			"step": 2,
-			"detail": "step 2 [\"subscribe\",\"b\",\"te\"]: b <- te: expected [[[\"START\"],[\"COMPLETE\"]]] got [[[\"START\"],[\"ERROR\",\"boom\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-85",
-			"result": "fail",
-			"class": "behavior",
-			"step": 3,
-			"detail": "step 3 [\"set\",\"s\",8]: k <- pw: expected [[[\"PENDING\"],[\"DATA\",[8,8]]]] got [[[\"PENDING\"],[\"RESOLVED\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-86",
@@ -613,10 +577,7 @@
 		},
 		{
 			"id": "OT-105",
-			"result": "fail",
-			"class": "behavior",
-			"step": 4,
-			"detail": "step 4 [\"set\",\"s\",2]: j <- d: expected [[[\"PENDING\"],[\"ERROR\"]]] got [[[\"PENDING\"],[\"RESOLVED\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-106",
@@ -703,10 +664,7 @@
 		},
 		{
 			"id": "OT-121",
-			"result": "fail",
-			"class": "behavior",
-			"step": 13,
-			"detail": "step 13 [\"batch\",[[\"set\",\"s3\",1],[\"error\",\"s3\",\"boom\"]]]: kw <- lw: expected [[[\"PENDING\"],[\"DATA\",1]]] got []"
+			"result": "pass"
 		},
 		{
 			"id": "OT-122",
@@ -723,8 +681,8 @@
 			"id": "OT-124",
 			"result": "fail",
 			"class": "behavior",
-			"step": 55,
-			"detail": "step 55 [\"subscribe\",\"k_t\",\"t\"]: k_t <- t: expected [[[\"START\"],[\"DATA\",2],[\"COMPLETE\"]]] got [[[\"START\"],[\"DATA\",1],[\"ERROR\",\"boom\"]]]"
+			"step": 60,
+			"detail": "step 60 [\"set\",\"q\",11]: k_wl <- wl: expected [[[\"PENDING\"],[\"RESOLVED\"]]] got [[[\"PENDING\"],[\"DATA\",[2,11]]]]"
 		},
 		{
 			"id": "OT-125",
