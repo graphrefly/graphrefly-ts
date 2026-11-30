@@ -1,9 +1,9 @@
 {
 	"format": "graphrefly-ts.operator-trace-report.v1",
-	"rootCommit": "c11f03e90f24c7c7edcd12aac1c4f577aeee1768",
+	"rootCommit": "59e9454c4a35d4a61cf22169911e8bece53b3942",
 	"tracesSha256": "e4786d556a67c3611abf0a7d4bd8297b780faed3d7a451fd7feead21d9f82f0a",
 	"packageRevision": "graphrefly-ts:0.10.0",
-	"sourceRevision": "80ba8f87a68fb7e66d2e4d267912968fbfd4bebe",
+	"sourceRevision": "69e8bbd13c254b53430faf83d5f50fd534194726",
 	"clock": "vitest fake timers (vi.useFakeTimers), advanced only by advance steps",
 	"baseline": "Phase 0 of graphrefly-ts:D817-KERNEL-REPORT-TS, on the kernel before its re-port: failures are classified, not diagnosed",
 	"ships": [
