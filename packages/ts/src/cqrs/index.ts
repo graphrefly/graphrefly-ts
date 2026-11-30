@@ -903,7 +903,7 @@ function recipeBound(value: unknown, ref: string, key: string): number | undefin
 
 function restoredCqrsClock(nowRef: string | undefined, ctx: GraphRecipeContext): () => number {
 	if (nowRef === undefined) return Date.now;
-	const clock = ctx.definition<undefined, number>(nowRef);
+	const clock = ctx.definition<(v: undefined) => number>(nowRef);
 	return () => clock.fn(undefined);
 }
 

@@ -36,7 +36,12 @@ import {
 import { errorPayload, type Message } from "../protocol/messages.js";
 import { type GraphCheckpointJson, toCheckpointJson } from "./checkpoint.js";
 import { eachInputArray } from "./each-input-array.js";
-import type { GraphRestoreDefinition, GraphRestoreEntry, GraphRestoreRegistry } from "./restore.js";
+import type {
+	DefinedFn,
+	GraphRestoreDefinition,
+	GraphRestoreEntry,
+	GraphRestoreRegistry,
+} from "./restore.js";
 
 /**
  * A free-standing operator definition (D43). `TIn` = the element type each dep delivers
@@ -81,9 +86,10 @@ type MutableRestoreRegistry = Map<string, GraphRestoreEntry> | Record<string, Gr
 
 export type RestoreRegistryEntry = GraphRestoreEntry;
 
-export interface Definition<S = unknown, T = unknown> extends GraphRestoreDefinition<S, T> {
+/** A named callback (`define`): a built-in operator given one carries a recipe (O-common@2). */
+export interface Definition<F extends DefinedFn = DefinedFn> extends GraphRestoreDefinition<F> {
 	readonly ref: string;
-	readonly fn: (v: S) => T;
+	readonly fn: F;
 }
 
 export interface DefineOpts {
@@ -139,15 +145,15 @@ export function restoreRegistry(
 	return out;
 }
 
-function isDefinition<S, T>(fn: ((v: S) => T) | Definition<S, T>): fn is Definition<S, T> {
-	return typeof fn === "object" && fn !== null && (fn as Definition<S, T>).kind === "definition";
+function isDefinition<F extends DefinedFn>(fn: F | Definition<F>): fn is Definition<F> {
+	return typeof fn === "object" && fn !== null && (fn as Definition<F>).kind === "definition";
 }
 
 /**
  * Register a named restore definition.
  *
  * @param ref - Stable restore reference name.
- * @param fn - Pure transform function used during restoration.
+ * @param fn - The callback, rebuilt by this name at a restore.
  * @param opts - Optional registry to receive the new definition.
  * @returns A named definition record.
  * @example
@@ -156,14 +162,14 @@ function isDefinition<S, T>(fn: ((v: S) => T) | Definition<S, T>): fn is Definit
  * ```
  * @category operators
  */
-export function define<S, T>(
+export function define<F extends DefinedFn>(
 	ref: string,
-	fn: (v: S) => T,
+	fn: F,
 	opts: DefineOpts = {},
-): Definition<S, T> {
+): Definition<F> {
 	const jsonRef = toCheckpointJson(ref, "define.ref");
 	if (typeof jsonRef !== "string") throw new TypeError("define: ref must be a string");
-	const definition: Definition<S, T> = {
+	const definition: Definition<F> = {
 		kind: "definition",
 		ref: jsonRef,
 		fn,
@@ -236,6 +242,9 @@ function makeInitNode<TIn, TOut>(
 	// A wrong input count is a programmer error: refuse it here rather than run and end in ERROR.
 	if (op.inputs !== undefined && deps.length !== op.inputs)
 		throw new Error(`${op.factory} needs ${op.inputs} inputs, got ${deps.length}`);
+	// O-common@2: an operator's inputs are distinct nodes; one given twice is refused here.
+	if (new Set(deps).size !== deps.length)
+		throw new Error(`${op.factory}: its inputs are distinct nodes; one was given twice`);
 	const nodeHost = hostWithDeps(host, deps);
 	const body = operatorNodeFn(op, nodeHost);
 	const setup = operatorSetup(op, nodeHost);
@@ -266,32 +275,73 @@ export function operatorSetup<TIn, TOut>(
 	return (ctx) => setup(ctx, host);
 }
 
-/** @internal The node function of an Operator built on `host`. */
+/**
+ * @internal The node function of an Operator built on `host`. A throw from its body is the node's
+ * ERROR, and what the run sent before it is dropped: the kernel does both (R-failure@5).
+ */
 export function operatorNodeFn<TIn, TOut>(op: Operator<TIn, TOut>, host: OperatorHost): NodeFn {
-	return (ctx) => {
-		try {
-			op.body(ctx, host);
-		} catch (e) {
-			ctx.down([["ERROR", errorPayload(e, "operator threw without a valid error payload")]]); // D30: value-level throw → ERROR
-		}
-	};
+	return (ctx) => op.body(ctx, host);
 }
 
-// ── Slice 1 — single-dep map / take / control (CSP-2.7 catalog re-derive, D40) ──
-// All read dep 0 positionally + emit via ctx.down. Under D49 every occurrence is DATA (no
-// equals-absorption); a body that returns WITHOUT emitting gets the kernel's RESOLVED (R-wave) —
-// so a "skip this wave" is a bare `return`. Terminal-emitting operators
-// (reduce/last/find/elementAt) read `ctx.deps[0].terminal` under the manual COMPLETE policy
-// (R-terminals): the fn fires
-// on the source's COMPLETE and emits its final value. NOT 1:1 pure-ts ports — the frozen reference
-// (D41) uses a producer + internal `subscribeOr`, the D45-banned describe island; these are
-// declared-dep nodes whose single edge `describe` shows truthfully.
+// ── The single-input families: transform, accumulate, compare, select (graphrefly-ts:D191 (4)) ──
+// Written from the active root contracts (O-map, O-filter, O-tap, O-scan, O-reduce,
+// O-distinctUntilChanged, O-pairwise, O-take, O-skip, O-takeWhile, O-first, O-last) and the common
+// reading O-common@2, following reference/operators/{transform,accumulate,compare,select}.mjs.
+// Each is one node; what a contract leaves to O-common is what the kernel does under the node's
+// policies: an INVALIDATE retracts the output and keeps private state, an ERROR ends the node
+// without that wave's DATA, and a throw (or a DATA that is not a value) is the node's ERROR, the
+// run's output dropped (R-failure, R-messages). Progress is private state, saved by a checkpoint.
+//
+// A callback is given as a function, or as a definition (`define`) whose ref gives the node a
+// recipe; without one the node is local-only (O-common@2, R-checkpoint).
+
+/** A callback, or a named definition of it that gives its operator a recipe (O-common@2). */
+export type Callback<F extends DefinedFn> = F | Definition<F>;
+
+/** The function of a callback, and its definition's ref when it has one. */
+function callbackParts<F extends DefinedFn>(
+	name: string,
+	cb: Callback<F>,
+): { fn: F; ref: string | undefined } {
+	if (isDefinition(cb)) return { fn: cb.fn, ref: cb.ref };
+	if (typeof cb !== "function")
+		throw new TypeError(`${name}: its callback is a function or a definition`);
+	return { fn: cb, ref: undefined };
+}
+
+/** The recipe of an operator whose callback has a definition: `{ ref, config: { [key]: ref } }`. */
+function callbackRecipe(
+	ref: string,
+	key: string,
+	cbRef: string | undefined,
+	extra: Record<string, GraphCheckpointJson> = {},
+): Pick<Operator, "recipe"> {
+	return cbRef === undefined ? {} : { recipe: { ref, config: { [key]: cbRef, ...extra } } };
+}
+
+/** An optional callback's recipe: `{ [key]: null }` without one, its ref with a definition. */
+function optionalRecipe(
+	ref: string,
+	key: string,
+	cb: Callback<DefinedFn> | undefined,
+): Pick<Operator, "recipe"> {
+	if (cb === undefined) return { recipe: { ref, config: { [key]: null } } };
+	return isDefinition(cb) ? { recipe: { ref, config: { [key]: cb.ref } } } : {};
+}
+
+/** n of take and skip: a nonnegative integer, refused when the operator is built. */
+function count(name: string, n: number): number {
+	if (!Number.isInteger(n) || n < 0)
+		throw new RangeError(`${name}: n must be a nonnegative integer (got ${n})`);
+	return n + 0; // -0 is 0, which JSON can save
+}
 
 /**
- * Transform each upstream DATA value with a synchronous mapping function.
+ * Transform each upstream DATA value with a synchronous mapping function (O-map@1): `f(v)` for
+ * every DATA, in order, one output array for each input array.
  *
- * @param fn - Mapping function, or a named `define()` definition for checkpoint restoration.
- * @returns An operator that emits `fn(value)` for each upstream value.
+ * @param f - Mapping function, or a named `define()` definition for checkpoint restoration.
+ * @returns An operator that emits `f(value)` for each upstream value.
  * @example
  * ```ts
  * import { graph } from "@graphrefly/ts/graph";
@@ -301,41 +351,28 @@ export function operatorNodeFn<TIn, TOut>(op: Operator<TIn, TOut>, host: Operato
  * const count = g.state(1);
  * const doubled = g.initNode(map((value: number) => value * 2), [count]);
  * ```
- * @remarks **Restorable maps:** Passing a named `define()` gives the node a recipe (R-checkpoint).
+ * @remarks A result that is not a value (undefined) ends the node with ERROR (O-common@2).
+ * Passing a named `define()` gives the node a recipe (R-checkpoint).
  * @category operators
  */
-export function map<S, T>(fn: ((v: S) => T) | Definition<S, T>): Operator<S, T> {
-	if (isDefinition(fn)) {
-		return mapFromFunction(fn.fn, {
-			ref: "map",
-			config: { fn: toCheckpointJson(fn.ref, `map.fn`) },
-		});
-	}
-	return mapFromFunction(fn);
-}
-
-function mapFromFunction<S, T>(
-	fn: (v: S) => T,
-	recipe?: {
-		ref: string;
-		config?: GraphCheckpointJson;
-	},
-): Operator<S, T> {
+export function map<S, T>(f: Callback<(v: S) => T>): Operator<S, T> {
+	const { fn, ref } = callbackParts("map", f);
 	return {
 		factory: "map",
-		...(recipe ? { recipe } : {}),
+		inputs: 1,
+		...callbackRecipe("map", "f", ref),
 		body: (ctx) => {
-			eachInputArray<S>(ctx, 0, (v, out) => {
-				out.push(["DATA", fn(v)]);
-			});
+			for (const w of ctx.deps[0].waves)
+				if (w.length > 0) ctx.down(w.map((v): Message => ["DATA", fn(v as S)]));
 		},
 	};
 }
 
 /**
- * Pass through upstream values that satisfy a predicate.
+ * Pass through upstream values that satisfy a predicate (O-filter@1): each DATA for which `p`
+ * holds, in the array it came in; an array left with no DATA is not sent.
  *
- * @param pred - Predicate evaluated for each upstream DATA value.
+ * @param p - Predicate evaluated for each upstream DATA value, or a `define()` definition of one.
  * @returns An operator that emits matching values and stays quiet for non-matches.
  * @example
  * ```ts
@@ -348,21 +385,68 @@ function mapFromFunction<S, T>(
  * ```
  * @category operators
  */
-export function filter<S>(pred: (v: S) => boolean): Operator<S, S> {
+export function filter<S>(p: Callback<(v: S) => boolean>): Operator<S, S> {
+	const { fn, ref } = callbackParts("filter", p);
 	return {
 		factory: "filter",
+		inputs: 1,
+		...callbackRecipe("filter", "p", ref),
 		body: (ctx) => {
-			eachInputArray<S>(ctx, 0, (v, out) => {
-				if (pred(v)) out.push(["DATA", v]);
-			});
+			for (const w of ctx.deps[0].waves) {
+				const kept = w.filter((v) => fn(v as S));
+				if (kept.length > 0) ctx.down(kept.map((v): Message => ["DATA", v]));
+			}
 		},
 	};
 }
 
 /**
- * Accumulate upstream values and emit each intermediate accumulator.
+ * tap: call `f(v)` once for every DATA it is given, in order, and send that DATA on in the arrays it
+ * came in (O-tap@1). What `f` returns is not read; `f` is not called for an INVALIDATE, a terminal,
+ * or the DATA of the wave of its source's ERROR. A throw from `f` ends the branch with ERROR.
+ * @param f - Side effect called for each DATA value, or a `define()` definition of one.
+ * @returns A `Operator<S, S>` value.
+ * @category operators
+ * @example
+ * ```ts
+ * import { tap } from "@graphrefly/ts/operators";
+ * ```
+ */
+export function tap<S>(f: Callback<(v: S) => unknown>): Operator<S, S> {
+	const { fn, ref } = callbackParts("tap", f);
+	return {
+		factory: "tap",
+		inputs: 1,
+		...callbackRecipe("tap", "f", ref),
+		body: (ctx) => {
+			for (const w of ctx.deps[0].waves) {
+				if (w.length === 0) continue;
+				for (const v of w) fn(v as S);
+				ctx.down(w.map((v): Message => ["DATA", v]));
+			}
+		},
+	};
+}
+
+/** A reducer's next accumulator: one that is not a value ends the operator (O-scan@1). */
+function step<S, T>(f: (acc: T, v: S) => T, acc: T, v: S): T {
+	const next = f(acc, v);
+	if (next === undefined) throw new TypeError("the reducer returned no value");
+	return next;
+}
+
+function seeded<T>(name: string, seed: T): void {
+	if (seed === undefined) throw new TypeError(`${name}: a seed is required`);
+}
+
+/**
+ * Accumulate upstream values and emit each intermediate accumulator (O-scan@1). The accumulator
+ * starts at `seed`, which is required and not sent; each intermediate goes out in the array its
+ * input came in. A source INVALIDATE keeps the accumulator.
  *
- * @param reducer - Reducer called with the previous accumulator and each upstream value.
+ * @param reducer - Reducer called with the previous accumulator and each upstream value, or a
+ * `define()` definition of one; it returns the next accumulator and changes neither its argument
+ * nor the seed.
  * @param seed - Initial accumulator value.
  * @returns An operator that emits the accumulator after every input value.
  * @example
@@ -376,23 +460,183 @@ export function filter<S>(pred: (v: S) => boolean): Operator<S, S> {
  * ```
  * @category operators
  */
-export function scan<S, T>(reducer: (acc: T, v: S) => T, seed: T): Operator<S, T> {
+export function scan<S, T>(reducer: Callback<(acc: T, v: S) => T>, seed: T): Operator<S, T> {
+	seeded("scan", seed);
+	const { fn, ref } = callbackParts("scan", reducer);
 	return {
 		factory: "scan",
+		inputs: 1,
+		...callbackRecipe("scan", "f", ref, { seed: toCheckpointJson(seed, "scan.seed") }),
 		body: (ctx) => {
-			if (ctx.deps[0].waves.length === 0) return;
-			let acc = ctx.state.get<T>() ?? seed;
-			eachInputArray<S>(ctx, 0, (v, out) => {
-				acc = reducer(acc, v);
-				out.push(["DATA", acc]);
-			});
-			ctx.state.set(acc);
+			const saved = ctx.state.get<{ acc: T }>();
+			let acc = saved === undefined ? seed : saved.acc;
+			for (const w of ctx.deps[0].waves) {
+				if (w.length === 0) continue;
+				const out: Message[] = [];
+				for (const v of w) {
+					acc = step(fn, acc, v as S);
+					out.push(["DATA", acc]);
+				}
+				ctx.down(out);
+			}
+			ctx.state.set({ acc });
 		},
 	};
 }
 
 /**
- * Emit the first `n` upstream values, then complete.
+ * reduce: accumulate as {@link scan} does and send nothing until the source completes normally;
+ * then send the result and COMPLETE in one array (O-reduce@1). An empty source gives the seed; a
+ * source ERROR ends reduce with that ERROR and the pending result is not sent.
+ *
+ * @param reducer - Reducer called with the accumulator and each upstream DATA value, or a
+ * `define()` definition of one.
+ * @param seed - Initial accumulator value, required; sent if the source completes empty.
+ * @returns An operator that emits one accumulated value when the source completes.
+ * @example
+ * ```ts
+ * import { graph } from "@graphrefly/ts/graph";
+ * import { reduce } from "@graphrefly/ts/operators";
+ *
+ * const total = graph().initNode(reduce((sum: number, value: number) => sum + value, 0), [source]);
+ * ```
+ * @category operators
+ */
+export function reduce<S, T>(reducer: Callback<(acc: T, v: S) => T>, seed: T): Operator<S, T> {
+	seeded("reduce", seed);
+	const { fn, ref } = callbackParts("reduce", reducer);
+	return {
+		factory: "reduce",
+		inputs: 1,
+		opts: { complete: "manual" },
+		...callbackRecipe("reduce", "f", ref, { seed: toCheckpointJson(seed, "reduce.seed") }),
+		body: (ctx) => {
+			const source = ctx.deps[0];
+			const saved = ctx.state.get<{ acc: T }>();
+			let acc = saved === undefined ? seed : saved.acc;
+			for (const v of source.waves.flat()) acc = step(fn, acc, v as S);
+			ctx.state.set({ acc });
+			if (source.terminal?.kind === "complete") ctx.down([["DATA", acc], ["COMPLETE"]]);
+		},
+	};
+}
+
+/**
+ * Suppress consecutive duplicate values (O-distinctUntilChanged@1): a DATA is sent only when it
+ * differs from the last DATA sent, each in the array it came in. A source INVALIDATE retracts the
+ * output and clears what is compared against, so the next DATA passes.
+ *
+ * @param equal - Equality `(last sent, candidate)`, or a `define()` definition of one; without
+ * one, `Object.is`.
+ * @returns An operator that emits only when the next value differs from the previous emitted value.
+ * @example
+ * ```ts
+ * import { graph } from "@graphrefly/ts/graph";
+ * import { distinctUntilChanged } from "@graphrefly/ts/operators";
+ *
+ * const stable = graph().initNode(distinctUntilChanged<number>(), [source]);
+ * ```
+ * @remarks Without `equal`, a list or record read back from a checkpoint is not `Object.is` the
+ * one saved, so a structured value needs an `equal` to be compared across a restore.
+ * @category operators
+ */
+export function distinctUntilChanged<S>(
+	equal?: Callback<(last: S, candidate: S) => boolean>,
+): Operator<S, S> {
+	const eq = equal === undefined ? Object.is : callbackParts("distinctUntilChanged", equal).fn;
+	return {
+		factory: "distinctUntilChanged",
+		inputs: 1,
+		opts: { invalidate: "manual" },
+		...optionalRecipe("distinctUntilChanged", "equal", equal),
+		body: (ctx) => {
+			const source = ctx.deps[0];
+			let last = ctx.state.get<{ last: readonly S[] }>()?.last ?? [];
+			if (source.invalidated) {
+				last = [];
+				ctx.down([["INVALIDATE"]]);
+			}
+			for (const w of source.waves) {
+				const kept: Message[] = [];
+				for (const v of w as readonly S[]) {
+					if (last.length > 0 && eq(last[0] as S, v)) continue;
+					kept.push(["DATA", v]);
+					last = [v];
+				}
+				if (kept.length > 0) ctx.down(kept);
+			}
+			ctx.state.set({ last });
+		},
+	};
+}
+
+/**
+ * pairwise: send `[previous, current]` for every DATA from the second on (O-pairwise@1), each pair in
+ * the array of its second value. A source INVALIDATE keeps the previous value.
+ * @returns A `Operator<S, readonly [S, S]>` value.
+ * @category operators
+ * @example
+ * ```ts
+ * import { pairwise } from "@graphrefly/ts/operators";
+ * ```
+ */
+export function pairwise<S>(): Operator<S, readonly [S, S]> {
+	return {
+		factory: "pairwise",
+		inputs: 1,
+		recipe: { ref: "pairwise" },
+		body: (ctx) => {
+			let prev = ctx.state.get<{ prev: readonly S[] }>()?.prev ?? [];
+			for (const w of ctx.deps[0].waves) {
+				const pairs: Message[] = [];
+				for (const v of w as readonly S[]) {
+					if (prev.length > 0) pairs.push(["DATA", [prev[0] as S, v]]);
+					prev = [v];
+				}
+				if (pairs.length > 0) ctx.down(pairs);
+			}
+			ctx.state.set({ prev });
+		},
+	};
+}
+
+/**
+ * A select operator that ends itself at a DATA (take, takeWhile, first; O-take@1's same-wave
+ * exception): the COMPLETE goes in the array it was sending, and nothing after that DATA is read,
+ * not an ERROR that follows it in the wave or in the snapshot it activates on. It needs the manual
+ * ERROR policy, so it reads the DATA of a wave that carries an ERROR to see whether it ends first;
+ * in a wave that does not end it, the ERROR ends it without that wave's DATA. `visit` adds what a
+ * value sends to `out` and returns true when the operator ends at it.
+ */
+function ending(visit: (ctx: Ctx, v: unknown, out: Message[]) => boolean): (ctx: Ctx) => void {
+	return (ctx) => {
+		const source = ctx.deps[0];
+		const arrays: Message[][] = [];
+		let ended = false;
+		for (const w of source.waves) {
+			const out: Message[] = [];
+			for (const v of w) {
+				ended = visit(ctx, v, out);
+				if (ended) break;
+			}
+			if (ended) {
+				arrays.push([...out, ["COMPLETE"]]);
+				break;
+			}
+			if (out.length > 0) arrays.push(out);
+		}
+		const terminal = source.terminal;
+		if (!ended && terminal?.kind === "error") {
+			ctx.down([["ERROR", terminal.error]]);
+			return;
+		}
+		for (const array of arrays) ctx.down(array);
+	};
+}
+
+/**
+ * Emit the first `n` upstream values, then complete in the array of the nth (O-take@1). n is a
+ * nonnegative integer; take(0) completes on activation, whatever its source holds or has ended with.
  *
  * @param n - Number of DATA values to pass before completion.
  * @returns An operator that forwards at most `n` values and then emits COMPLETE.
@@ -406,56 +650,127 @@ export function scan<S, T>(reducer: (acc: T, v: S) => T, seed: T): Operator<S, T
  * @category operators
  */
 export function take<S>(n: number): Operator<S, S> {
+	const limit = count("take", n);
+	const counting = ending((ctx, v, out) => {
+		const seen = (ctx.state.get<{ seen: number }>()?.seen ?? 0) + 1;
+		ctx.state.set({ seen });
+		out.push(["DATA", v]);
+		return seen >= limit;
+	});
 	return {
 		factory: "take",
-		recipe: { ref: "take", config: { n: toCheckpointJson(n, "take.n") } },
+		inputs: 1,
+		opts: { error: "manual" },
+		recipe: { ref: "take", config: { n: limit } },
+		body: (ctx) => (limit === 0 ? ctx.down([["COMPLETE"]]) : counting(ctx)),
+	};
+}
+
+/** skip: drop the first `n` DATA values and send the rest, each in the array it came in (O-skip@1).
+ * @param n - A nonnegative integer.
+ * @returns A `Operator<S, S>` value.
+ * @category operators
+ * @example
+ * ```ts
+ * import { skip } from "@graphrefly/ts/operators";
+ * ```
+ */
+export function skip<S>(n: number): Operator<S, S> {
+	const limit = count("skip", n);
+	return {
+		factory: "skip",
+		inputs: 1,
+		recipe: { ref: "skip", config: { n: limit } },
 		body: (ctx) => {
-			if (n <= 0) {
-				ctx.down([["COMPLETE"]]);
-				return;
+			let seen = ctx.state.get<{ seen: number }>()?.seen ?? 0;
+			for (const w of ctx.deps[0].waves) {
+				const kept = w.slice(Math.max(0, limit - seen));
+				seen = Math.min(limit, seen + w.length);
+				if (kept.length > 0) ctx.down(kept.map((v): Message => ["DATA", v]));
 			}
-			let count = ctx.state.get<number>() ?? 0;
-			if (count >= n) return; // already satisfied
-			eachInputArray(ctx, 0, (v, out) => {
-				count += 1;
-				out.push(["DATA", v]);
-				if (count < n) return;
-				out.push(["COMPLETE"]);
-				return false;
-			});
-			ctx.state.set(count);
+			ctx.state.set({ seen });
 		},
 	};
 }
 
 /**
- * Suppress consecutive duplicate values.
- *
- * @param eq - Equality predicate; defaults to `Object.is`.
- * @returns An operator that emits only when the next value differs from the previous emitted value.
+ * takeWhile: send DATA while `p` holds and complete at the first DATA for which it does not, without
+ * sending that one (O-takeWhile@1); the COMPLETE goes in the array it was sending, or alone.
+ * @param p - Predicate, or a `define()` definition of one.
+ * @returns A `Operator<S, S>` value.
+ * @category operators
  * @example
  * ```ts
- * import { graph } from "@graphrefly/ts/graph";
- * import { distinctUntilChanged } from "@graphrefly/ts/operators";
- *
- * const stable = graph().initNode(distinctUntilChanged<number>(), [source]);
+ * import { takeWhile } from "@graphrefly/ts/operators";
  * ```
- * @category operators
  */
-export function distinctUntilChanged<S>(eq: (a: S, b: S) => boolean = Object.is): Operator<S, S> {
+export function takeWhile<S>(p: Callback<(v: S) => boolean>): Operator<S, S> {
+	const { fn, ref } = callbackParts("takeWhile", p);
 	return {
-		factory: "distinctUntilChanged",
+		factory: "takeWhile",
+		inputs: 1,
+		opts: { error: "manual" },
+		...callbackRecipe("takeWhile", "p", ref),
+		body: ending((_ctx, v, out) => {
+			if (!fn(v as S)) return true;
+			out.push(["DATA", v]);
+			return false;
+		}),
+	};
+}
+
+/**
+ * first: send the first DATA, or the first for which `p` holds, and complete in the same array
+ * (O-first@1). When the source completes without one, first completes without DATA.
+ * @param p - Optional predicate, or a `define()` definition of one.
+ * @returns A `Operator<S, S>` value.
+ * @category operators
+ * @example
+ * ```ts
+ * import { first } from "@graphrefly/ts/operators";
+ * ```
+ */
+export function first<S>(p?: Callback<(v: S) => boolean>): Operator<S, S> {
+	const fn = p === undefined ? () => true : callbackParts("first", p).fn;
+	return {
+		factory: "first",
+		inputs: 1,
+		opts: { error: "manual" },
+		...optionalRecipe("first", "p", p),
+		body: ending((_ctx, v, out) => {
+			if (!fn(v as S)) return false;
+			out.push(["DATA", v]);
+			return true;
+		}),
+	};
+}
+
+/**
+ * last: send the last DATA, or the last for which `p` held, with COMPLETE in one array when its
+ * source completes normally (O-last@1). An empty source, or one in which nothing matched, completes
+ * without DATA; a source ERROR ends it and the candidate is not sent.
+ * @param p - Optional predicate, called for every DATA as it comes, or a `define()` definition.
+ * @returns A `Operator<S, S>` value.
+ * @category operators
+ * @example
+ * ```ts
+ * import { last } from "@graphrefly/ts/operators";
+ * ```
+ */
+export function last<S>(p?: Callback<(v: S) => boolean>): Operator<S, S> {
+	const fn = p === undefined ? () => true : callbackParts("last", p).fn;
+	return {
+		factory: "last",
+		inputs: 1,
+		opts: { complete: "manual" },
+		...optionalRecipe("last", "p", p),
 		body: (ctx) => {
-			const prev = ctx.state.get<{ v: S }>();
-			let last = prev?.v;
-			let hasLast = prev !== undefined;
-			eachInputArray<S>(ctx, 0, (v, out) => {
-				if (hasLast && eq(last as S, v)) return;
-				last = v;
-				hasLast = true;
-				out.push(["DATA", v]);
-			});
-			if (hasLast) ctx.state.set({ v: last as S });
+			const source = ctx.deps[0];
+			let candidate = ctx.state.get<{ candidate: readonly S[] }>()?.candidate ?? [];
+			for (const v of source.waves.flat() as readonly S[]) if (fn(v)) candidate = [v];
+			ctx.state.set({ candidate });
+			if (source.terminal?.kind === "complete")
+				ctx.down([...candidate.map((v): Message => ["DATA", v]), ["COMPLETE"]]);
 		},
 	};
 }
@@ -494,342 +809,6 @@ export function merge<T>(): Operator<T, T> {
 				eachInputArray(ctx, i, (v, out) => {
 					out.push(["DATA", v]);
 				});
-		},
-	};
-}
-
-/**
- * reduce: accumulate over the whole source, emit ONE final value on the source's COMPLETE
- * (RxJS `reduce`). Unlike {@link scan} (which emits every step), reduce stays quiet until the
- * source terminates. the manual COMPLETE policy: the fn fires on
- * the source COMPLETE (reading `terminal===true`) and emits the accumulator + COMPLETE. An empty
- * source emits the seed (RxJS parity). A source ERROR auto-forwards (the auto ERROR policy).
- *
- * @param reducer - Reducer called with the accumulator and each upstream DATA value.
- * @param seed - Initial accumulator value emitted if the source completes empty.
- * @returns An operator that emits one accumulated value when the source completes.
- * @example
- * ```ts
- * import { graph } from "@graphrefly/ts/graph";
- * import { reduce } from "@graphrefly/ts/operators";
- *
- * const total = graph().initNode(reduce((sum: number, value: number) => sum + value, 0), [source]);
- * ```
- * @category operators
- */
-export function reduce<S, T>(reducer: (acc: T, v: S) => T, seed: T): Operator<S, T> {
-	return {
-		factory: "reduce",
-		opts: { complete: "manual" },
-		body: (ctx) => {
-			const b = ctx.deps[0].waves.length === 0 ? null : ctx.deps[0].waves.flat();
-			let acc = ctx.state.get<T>() ?? seed;
-			if (b) for (const v of b) acc = reducer(acc, v as S);
-			ctx.state.set(acc);
-			if (ctx.deps[0].terminal?.kind === "complete") ctx.down([["DATA", acc], ["COMPLETE"]]);
-			// else (live DATA wave): no emit → substrate-synthesized undirty RESOLVED (D49).
-		},
-	};
-}
-
-/**
- * pairwise: emit `[previous, current]` for each consecutive pair; the very first value produces no
- * pair (quiet → undirty RESOLVED). Previous value is kept in `ctx.state`.
- * @returns A `Operator<S, readonly [S, S]>` value.
- * @category operators
- * @example
- * ```ts
- * import { pairwise } from "@graphrefly/ts/operators";
- * ```
- */
-export function pairwise<S>(): Operator<S, readonly [S, S]> {
-	return {
-		factory: "pairwise",
-		recipe: { ref: "pairwise" },
-		body: (ctx) => {
-			const st = ctx.state.get<{ prev: S }>();
-			let prev = st?.prev;
-			let hasPrev = st !== undefined;
-			eachInputArray<S>(ctx, 0, (v, out) => {
-				if (hasPrev) out.push(["DATA", [prev as S, v] as const]);
-				prev = v;
-				hasPrev = true;
-			});
-			if (hasPrev) ctx.state.set({ prev: prev as S });
-		},
-	};
-}
-
-/** skip: drop the first `n` DATA values, then pass the rest through.
- * @param n - n value used by the helper.
- * @returns A `Operator<S, S>` value.
- * @category operators
- * @example
- * ```ts
- * import { skip } from "@graphrefly/ts/operators";
- * ```
- */
-export function skip<S>(n: number): Operator<S, S> {
-	return {
-		factory: "skip",
-		recipe: { ref: "skip", config: { n: toCheckpointJson(n, "skip.n") } },
-		body: (ctx) => {
-			let count = ctx.state.get<number>() ?? 0;
-			eachInputArray(ctx, 0, (v, out) => {
-				if (count < n) {
-					count += 1;
-					return;
-				}
-				out.push(["DATA", v]);
-			});
-			ctx.state.set(count);
-		},
-	};
-}
-
-/**
- * takeWhile: emit values while `pred` holds; on the first value that fails `pred`, COMPLETE
- * WITHOUT emitting it (RxJS default, non-inclusive). Terminal-is-forever once it completes.
- * @param pred - pred value used by the helper.
- * @returns A `Operator<S, S>` value.
- * @category operators
- * @example
- * ```ts
- * import { takeWhile } from "@graphrefly/ts/operators";
- * ```
- */
-export function takeWhile<S>(pred: (v: S) => boolean): Operator<S, S> {
-	return {
-		factory: "takeWhile",
-		body: (ctx) => {
-			eachInputArray<S>(ctx, 0, (v, out) => {
-				if (pred(v)) {
-					out.push(["DATA", v]);
-					return;
-				}
-				out.push(["COMPLETE"]);
-				return false;
-			});
-		},
-	};
-}
-
-/**
- * first: emit the first value matching `pred` (or simply the first value), then COMPLETE. EDGE
- * (RxJS divergence, flagged — same class as last/find/elementAt): if the source COMPLETEs with no
- * matching value, the substrate auto-cascades a bare COMPLETE (no value); RxJS `first()` throws
- * EmptyError. Could align to `[[ERROR, EmptyError]]` (expressible) if strict RxJS parity is wanted.
- * @param pred - pred value used by the helper.
- * @returns A `Operator<S, S>` value.
- * @category operators
- * @example
- * ```ts
- * import { first } from "@graphrefly/ts/operators";
- * ```
- */
-export function first<S>(pred?: (v: S) => boolean): Operator<S, S> {
-	return {
-		factory: "first",
-		body: (ctx) => {
-			const b = ctx.deps[0].waves.length === 0 ? null : ctx.deps[0].waves.flat();
-			if (!b) return;
-			for (const v of b as readonly S[]) {
-				if (!pred || pred(v)) {
-					ctx.down([["DATA", v], ["COMPLETE"]]);
-					return;
-				}
-			}
-			// no match in this wave → undirty RESOLVED (await next match)
-		},
-	};
-}
-
-/**
- * last: emit the last value matching `pred` (or the last value) on the source's COMPLETE.
- * the manual COMPLETE policy. EDGE (RxJS divergence, flagged):
- * RxJS `last()` throws EmptyError when no value matched; we COMPLETE without a value (no throw) —
- * GraphReFly has no "complete-or-throw" terminal and SENTINEL forbids emitting a
- * placeholder.
- * @param pred - pred value used by the helper.
- * @returns A `Operator<S, S>` value.
- * @category operators
- * @example
- * ```ts
- * import { last } from "@graphrefly/ts/operators";
- * ```
- */
-export function last<S>(pred?: (v: S) => boolean): Operator<S, S> {
-	return {
-		factory: "last",
-		opts: { complete: "manual" },
-		body: (ctx) => {
-			const b = ctx.deps[0].waves.length === 0 ? null : ctx.deps[0].waves.flat();
-			if (b) for (const v of b) if (!pred || pred(v as S)) ctx.state.set({ v });
-			if (ctx.deps[0].terminal?.kind === "complete") {
-				const st = ctx.state.get<{ v: S }>();
-				ctx.down(st ? [["DATA", st.v], ["COMPLETE"]] : [["COMPLETE"]]);
-			}
-		},
-	};
-}
-
-/**
- * find: emit the first value matching `pred`, then COMPLETE. EDGE (RxJS divergence, flagged): RxJS
- * `find` emits `undefined` then COMPLETE when nothing matched — but `undefined` IS the SENTINEL
- * (R-sentinel), so a not-found source COMPLETE here emits a bare COMPLETE (no value).
- * @param pred - pred value used by the helper.
- * @returns A `Operator<S, S>` value.
- * @category operators
- * @example
- * ```ts
- * import { find } from "@graphrefly/ts/operators";
- * ```
- */
-export function find<S>(pred: (v: S) => boolean): Operator<S, S> {
-	return {
-		factory: "find",
-		opts: { complete: "manual" },
-		body: (ctx) => {
-			const b = ctx.deps[0].waves.length === 0 ? null : ctx.deps[0].waves.flat();
-			if (b) {
-				for (const v of b) {
-					if (pred(v as S)) {
-						ctx.down([["DATA", v], ["COMPLETE"]]);
-						return;
-					}
-				}
-			}
-			if (ctx.deps[0].terminal?.kind === "complete") ctx.down([["COMPLETE"]]); // not found → bare COMPLETE
-		},
-	};
-}
-
-/**
- * elementAt: emit the value at zero-based `index`, then COMPLETE. EDGE (RxJS divergence, flagged):
- * RxJS throws ArgumentOutOfRangeError if the source completes before `index`; we COMPLETE without
- * a value (no throw), consistent with last/find.
- * @param index - index value used by the helper.
- * @returns A `Operator<S, S>` value.
- * @category operators
- * @example
- * ```ts
- * import { elementAt } from "@graphrefly/ts/operators";
- * ```
- */
-export function elementAt<S>(index: number): Operator<S, S> {
-	return {
-		factory: "elementAt",
-		recipe: { ref: "elementAt", config: { index: toCheckpointJson(index, "elementAt.index") } },
-		opts: { complete: "manual" },
-		body: (ctx) => {
-			const b = ctx.deps[0].waves.length === 0 ? null : ctx.deps[0].waves.flat();
-			let count = ctx.state.get<number>() ?? 0;
-			if (b) {
-				for (const v of b) {
-					if (count === index) {
-						ctx.down([["DATA", v], ["COMPLETE"]]);
-						return;
-					}
-					count++;
-				}
-				ctx.state.set(count);
-			}
-			if (ctx.deps[0].terminal?.kind === "complete") ctx.down([["COMPLETE"]]); // index out of range → bare COMPLETE
-		},
-	};
-}
-
-/** Observer object for {@link tap} — lifecycle-aware side effects (RxJS tap observer form). */
-export interface TapObserver<T> {
-	data?: (value: T) => void;
-	error?: (err: unknown) => void;
-	complete?: () => void;
-}
-
-/**
- * tap: invoke a side effect on each DATA (function form) or on data/error/complete (observer form);
- * values pass through unchanged. The observer form reads source terminals
- * (the manual COMPLETE and ERROR policies) so it can
- * call `error`/`complete` then forward the terminal; the function form lets the substrate
- * auto-cascade terminals.
- * @param fnOrObserver - fn or observer value used by the helper.
- * @returns A `Operator<S, S>` value.
- * @category operators
- * @example
- * ```ts
- * import { tap } from "@graphrefly/ts/operators";
- * ```
- */
-export function tap<S>(fnOrObserver: ((v: S) => void) | TapObserver<S>): Operator<S, S> {
-	if (typeof fnOrObserver === "function") {
-		const fn = fnOrObserver;
-		return {
-			factory: "tap",
-			body: (ctx) => {
-				eachInputArray<S>(ctx, 0, (v, out) => {
-					fn(v);
-					out.push(["DATA", v]);
-				});
-			},
-		};
-	}
-	const obs = fnOrObserver;
-	return {
-		factory: "tap",
-		opts: {
-			complete: "manual",
-			error: "manual",
-		},
-		body: (ctx) => {
-			// Values that arrived with the terminal in the same array come first (R-wave order).
-			eachInputArray<S>(ctx, 0, (v, out) => {
-				obs.data?.(v);
-				out.push(["DATA", v]);
-			});
-			const terminal = ctx.deps[0].terminal;
-			if (terminal?.kind === "complete") {
-				obs.complete?.();
-				ctx.down([["COMPLETE"]]);
-			} else if (terminal?.kind === "error") {
-				const err = terminal?.kind === "error" ? terminal.error : undefined;
-				obs.error?.(err);
-				ctx.down([["ERROR", err]]);
-			}
-		},
-	};
-}
-
-/**
- * onFirstData: invoke `fn` exactly once on the first qualifying value (default
- * `where: v => v != null` — null/undefined pass through without counting as "first"), then pass all
- * values through unchanged. The one-shot guard is per-node `ctx.state` (NOT a factory closure, so a
- * second instantiation of the same factory re-arms — R-invocation).
- * @param fn - Synchronous function invoked by the helper.
- * @param opts - Options that configure the helper.
- * @returns A `Operator<S, S>` value.
- * @category operators
- * @example
- * ```ts
- * import { onFirstData } from "@graphrefly/ts/operators";
- * ```
- */
-export function onFirstData<S>(
-	fn: (v: S) => void,
-	opts?: { where?: (v: S) => boolean },
-): Operator<S, S> {
-	const where = opts?.where ?? ((v: S) => v != null);
-	return {
-		factory: "onFirstData",
-		body: (ctx) => {
-			let fired = ctx.state.get<boolean>() ?? false;
-			eachInputArray<S>(ctx, 0, (v, out) => {
-				if (!fired && where(v)) {
-					fired = true;
-					fn(v);
-				}
-				out.push(["DATA", v]);
-			});
-			ctx.state.set(fired);
 		},
 	};
 }

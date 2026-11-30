@@ -214,7 +214,6 @@ export {
 	type GraphSugarRecipeFactory,
 	type RestoreGraphOptions,
 	restoreGraph,
-	takeRestoreDescriptor,
 	timerRestoreDescriptor,
 } from "./restore.js";
 export * as topology from "./topology.js";

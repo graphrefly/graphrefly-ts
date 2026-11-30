@@ -49,18 +49,25 @@ import {
 	sugarNodeParts,
 } from "./graph.js";
 import { operatorRestoreRegistry } from "./operator-restore.js";
-import { map, operatorNodeFn, operatorSetup, take } from "./operators.js";
+import { operatorNodeFn, operatorSetup } from "./operators.js";
 import { pausableRestoreDescriptor } from "./pause.js";
 import { restartRecipes } from "./restart.js";
 import { type RestoredReceived, restoredNote } from "./restore-first-run.js";
 import { timer } from "./sources.js";
 import * as topology from "./topology.js";
 
-/** A registered named function, for a recipe whose configuration names one (TS: map). */
-export interface GraphRestoreDefinition<S = never, T = unknown> {
+/** Any function a definition may name: an operator's callback (O-common@2). */
+// biome-ignore lint/suspicious/noExplicitAny: a definition names a callback of any signature.
+export type DefinedFn = (...args: any[]) => unknown;
+
+/**
+ * A registered named function, for a recipe whose configuration names one: a built-in operator's
+ * callback, given with a recipe (O-common@2, R-checkpoint).
+ */
+export interface GraphRestoreDefinition<F extends DefinedFn = DefinedFn> {
 	readonly kind: "definition";
 	readonly ref: string;
-	readonly fn: (v: S) => T;
+	readonly fn: F;
 }
 
 /** What a recipe factory gives: the instance's function and any setup (R-checkpoint). */
@@ -80,7 +87,7 @@ export interface GraphRecipeContext {
 	/** Build another registered recipe, for a recipe that takes another by reference. */
 	make(recipe: GraphCheckpointRecipe): GraphRecipeBuild;
 	/** A registered named function. */
-	definition<S = unknown, T = unknown>(ref: string): GraphRestoreDefinition<S, T>;
+	definition<F extends DefinedFn = DefinedFn>(ref: string): GraphRestoreDefinition<F>;
 }
 
 /** A registered recipe factory: given its configuration, it gives the function and setup. */
@@ -134,7 +141,7 @@ export type GraphRestoreEntry =
 	| GraphRecipeFactory<any>
 	| GraphSugarRecipeFactory<any>
 	| GraphRestoreExtension<any>
-	| GraphRestoreDefinition<any, any>;
+	| GraphRestoreDefinition;
 
 export type GraphRestoreRegistry =
 	| ReadonlyMap<string, GraphRestoreEntry>
@@ -149,9 +156,7 @@ export interface RestoreGraphOptions {
 	requireRecipe?: boolean;
 }
 
-type TakeConfig = { n: number };
 type TimerConfig = { ms: number; period?: number };
-type MapConfig = { fn: string };
 type LogConfig = { maxSize?: number };
 
 function objectConfig(
@@ -175,30 +180,6 @@ function finiteNumber(value: GraphCheckpointJson | undefined, ref: string, key: 
 	}
 	return value;
 }
-
-export const takeRestoreDescriptor: GraphRecipeFactory<TakeConfig> = {
-	ref: "take",
-	validateConfig(config) {
-		return { n: finiteNumber(objectConfig(config, "take").n, "take", "n") };
-	},
-	build(config, ctx) {
-		return { fn: operatorNodeFn(take(config.n), ctx.host) };
-	},
-};
-
-export const mapRestoreDescriptor: GraphRecipeFactory<MapConfig> = {
-	ref: "map",
-	validateConfig(config) {
-		const obj = objectConfig(config, "map");
-		if (typeof obj.fn !== "string") {
-			throw new Error("restoreGraph: 'map' config.fn must be a string definition ref");
-		}
-		return { fn: obj.fn };
-	},
-	build(config, ctx) {
-		return { fn: operatorNodeFn(map(ctx.definition(config.fn)), ctx.host) };
-	},
-};
 
 export const timerRestoreDescriptor: GraphRecipeFactory<TimerConfig> = {
 	ref: "timer",
@@ -620,8 +601,6 @@ export const reactiveMapSnapshotRestoreDescriptor: GraphRestoreExtension<undefin
 
 export const defaultRestoreRegistry: Readonly<Record<string, GraphRestoreEntry>> = {
 	...operatorRestoreRegistry,
-	map: mapRestoreDescriptor,
-	take: takeRestoreDescriptor,
 	timer: timerRestoreDescriptor,
 	"pause.pausable": pausableRestoreDescriptor,
 	...restartRecipes(),
@@ -672,9 +651,7 @@ function isExtension(entry: GraphRestoreEntry | undefined): entry is GraphRestor
 	return entry !== undefined && "create" in entry;
 }
 
-function isDefinition(
-	entry: GraphRestoreEntry | undefined,
-): entry is GraphRestoreDefinition<any, any> {
+function isDefinition(entry: GraphRestoreEntry | undefined): entry is GraphRestoreDefinition {
 	return entry !== undefined && "kind" in entry && entry.kind === "definition";
 }
 
@@ -952,11 +929,11 @@ function recipeContext(
 			const config = entry.validateConfig ? entry.validateConfig(recipe.config) : recipe.config;
 			return buildRecipe(entry, config, ctx);
 		},
-		definition<S, T>(ref: string) {
+		definition<F extends DefinedFn>(ref: string) {
 			const entry = registryGet(registry, ref);
 			if (!isDefinition(entry))
 				throw notRestorable(id, `${CHECKPOINT_REFUSAL.missingRecipe} ${ref}`);
-			return entry as unknown as GraphRestoreDefinition<S, T>;
+			return entry as unknown as GraphRestoreDefinition<F>;
 		},
 	};
 	return ctx;

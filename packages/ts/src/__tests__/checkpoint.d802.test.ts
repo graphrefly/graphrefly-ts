@@ -475,14 +475,14 @@ describe("checkpoint and restore: ported cases (TS layout, graphrefly-ts:D178)",
 	it("restores a named function map using define", () => {
 		const original = graph();
 		const src = original.state(1, { name: "src" });
-		const inc = define<number, number>("inc", (n) => n + 1);
+		const inc = define("inc", (n: number) => n + 1);
 		collect(original.initNode(map(inc), [src], { name: "mapped" }));
 		const checkpoint = original.checkpoint();
 		expect(checkpoint.nodes.find((n) => n.id === "mapped")?.recipe).toEqual({
 			ref: "map",
-			config: { fn: "inc" },
+			config: { f: "inc" },
 		});
-		const reloaded = define<number, number>("inc", (n) => n + 10);
+		const reloaded = define("inc", (n: number) => n + 10);
 		const restored = restoreGraph(checkpoint, {
 			registry: restoreRegistry([reloaded], defaultRestoreRegistry),
 		});
@@ -546,7 +546,7 @@ describe("checkpoint and restore: ported cases (TS layout, graphrefly-ts:D178)",
 	it("a node rewired after restore and before its first activation runs fresh", () => {
 		const original = graph();
 		const src = original.state(1, { name: "src" });
-		const inc = define<number, number>("restore-rewire.inc", (n) => n + 1);
+		const inc = define("restore-rewire.inc", (n: number) => n + 1);
 		collect(original.initNode(map(inc), [src], { name: "mapped" }));
 		const restored = restoreGraph(original.checkpoint(), {
 			registry: restoreRegistry([inc], defaultRestoreRegistry),
@@ -599,7 +599,7 @@ describe("checkpoint and restore: ported cases (TS layout, graphrefly-ts:D178)",
 	it("refuses an option it does not take; the kernel holds no dispatcher (graphrefly-ts:D193)", () => {
 		const original = graph();
 		const src = original.state(1, { name: "src" });
-		const inc = define<number, number>("inc.restored", (n) => n + 1);
+		const inc = define("inc.restored", (n: number) => n + 1);
 		collect(original.initNode(map(inc), [src], { name: "mapped" }));
 		const registry = restoreRegistry([inc], defaultRestoreRegistry);
 		expect(() =>

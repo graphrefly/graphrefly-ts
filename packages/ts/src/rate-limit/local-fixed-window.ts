@@ -164,7 +164,7 @@ function projectionFn(kind: ProjectionKind): NodeFn {
 
 function restoredClock(nowRef: string | undefined, ctx: GraphRecipeContext): () => number {
 	if (nowRef === undefined) return Date.now;
-	const definition = ctx.definition<undefined, number>(nowRef);
+	const definition = ctx.definition<(v: undefined) => number>(nowRef);
 	return () => definition.fn(undefined);
 }
 

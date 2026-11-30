@@ -1,29 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
-import type { Message, ObserveEvent } from "../index.js";
-import { fromIter, graph, tap, throwError } from "../index.js";
-
-describe("tap observer terminal edges (Worker C)", () => {
-	it("tap({ error }) observes an upstream ERROR and forwards the ERROR unchanged", () => {
-		const g = graph();
-		const err = new Error("boom");
-		const src = g.initNode(throwError(err), [], { name: "src" });
-		const onError = vi.fn();
-		const t = g.initNode(tap<never>({ error: onError }), [src], { name: "tap" });
-		const msgs: Message[] = [];
-
-		t.subscribe((incoming) => {
-			for (const m of incoming) {
-				msgs.push(m);
-			}
-		});
-
-		expect(onError).toHaveBeenCalledOnce();
-		expect(onError).toHaveBeenCalledWith(err);
-		expect(msgs).toContainEqual(["ERROR", err]);
-		expect(msgs.at(-1)).toEqual(["ERROR", err]);
-		expect(t.status.output).toBe("errored");
-	});
-});
+import { describe, expect, it } from "vitest";
+import type { ObserveEvent } from "../index.js";
+import { fromIter, graph, throwError } from "../index.js";
 
 describe("observe terminal egress (Worker C)", () => {
 	it("observe() sees terminal events at whole-graph scope", () => {

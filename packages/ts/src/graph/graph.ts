@@ -486,7 +486,13 @@ export class Graph {
 			"derived",
 			deps,
 			sugarRecipeOpts(opts, "derived", opts.setup),
-			(nodeOpts) => new Node<T>(this._core, [...deps], ctxFn, nodeOpts),
+			(nodeOpts) => {
+				// O-derived@1 under O-common@2: at least one dependency, each a distinct node.
+				if (deps.length === 0) throw new RangeError("derived: at least one dependency");
+				if (new Set(deps).size !== deps.length)
+					throw new RangeError("derived: its dependencies are distinct nodes; one was given twice");
+				return new Node<T>(this._core, [...deps], ctxFn, nodeOpts);
+			},
 		);
 	}
 
@@ -1070,17 +1076,17 @@ function sugarGate(ctx: Ctx): unknown[] | undefined {
 	return fresh ? values : undefined;
 }
 
-/** @internal derived's sugar over a value-level callback (D27 wrapped; D30 throw→ERROR). */
+/**
+ * @internal derived's sugar over a value-level callback (O-derived@1): one result per run in which
+ * a dependency delivered DATA, once every dependency has a value. A throw, or a result that is not
+ * a value (undefined), is the node's ERROR (O-common@2, R-failure@5, R-messages): the kernel turns
+ * both into the ERROR.
+ */
 export function derivedNodeFn(fn: (...values: unknown[]) => unknown): NodeFn {
 	return (ctx: Ctx) => {
 		const args = sugarGate(ctx);
 		if (args === undefined) return;
-		try {
-			const result = fn(...args);
-			if (result !== undefined) ctx.down([["DATA", result]]);
-		} catch (e) {
-			ctx.down([["ERROR", errorPayload(e, "derived threw without a valid error payload")]]); // D30: value-level throw → graph-layer ERROR
-		}
+		ctx.down([["DATA", fn(...args)]]);
 	};
 }
 

@@ -245,19 +245,17 @@ export type {
 export { graphProfile, observeTopology } from "./graph/inspect.js";
 export { operatorRestoreRegistry } from "./graph/operator-restore.js";
 export {
+	type Callback,
 	type DefineOpts,
 	type Definition,
 	define,
 	distinctUntilChanged,
-	elementAt,
 	filter,
-	find,
 	first,
 	last,
 	map,
 	merge,
 	type Operator,
-	onFirstData,
 	pairwise,
 	type RestoreRegistryEntry,
 	reduce,
@@ -267,7 +265,6 @@ export {
 	scan,
 	settle,
 	skip,
-	type TapObserver,
 	take,
 	takeWhile,
 	tap,
@@ -349,10 +346,8 @@ export {
 	type GraphRestoreRegistry,
 	type GraphSugarRecipeBuild,
 	type GraphSugarRecipeFactory,
-	mapRestoreDescriptor,
 	type RestoreGraphOptions,
 	restoreGraph,
-	takeRestoreDescriptor,
 	timerRestoreDescriptor,
 } from "./graph/restore.js";
 export {

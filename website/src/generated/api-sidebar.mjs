@@ -313,28 +313,28 @@ export const apiSidebar = [
 				"link": "/api/filter"
 			},
 			{
+				"label": "tap()",
+				"link": "/api/tap"
+			},
+			{
 				"label": "scan()",
 				"link": "/api/scan"
-			},
-			{
-				"label": "take()",
-				"link": "/api/take"
-			},
-			{
-				"label": "distinctUntilChanged()",
-				"link": "/api/distinctuntilchanged"
-			},
-			{
-				"label": "merge()",
-				"link": "/api/merge"
 			},
 			{
 				"label": "reduce()",
 				"link": "/api/reduce"
 			},
 			{
+				"label": "distinctUntilChanged()",
+				"link": "/api/distinctuntilchanged"
+			},
+			{
 				"label": "pairwise()",
 				"link": "/api/pairwise"
+			},
+			{
+				"label": "take()",
+				"link": "/api/take"
 			},
 			{
 				"label": "skip()",
@@ -353,20 +353,8 @@ export const apiSidebar = [
 				"link": "/api/last"
 			},
 			{
-				"label": "find()",
-				"link": "/api/find"
-			},
-			{
-				"label": "elementAt()",
-				"link": "/api/elementat"
-			},
-			{
-				"label": "tap()",
-				"link": "/api/tap"
-			},
-			{
-				"label": "onFirstData()",
-				"link": "/api/onfirstdata"
+				"label": "merge()",
+				"link": "/api/merge"
 			},
 			{
 				"label": "settle()",

@@ -3,16 +3,13 @@ import { renderSnapshot } from "../graph/render.js";
 import type { Message } from "../index.js";
 import {
 	distinctUntilChanged,
-	elementAt,
 	filter,
-	find,
 	first,
 	fromIter,
 	graph,
 	last,
 	map,
 	merge,
-	onFirstData,
 	pairwise,
 	reduce,
 	rescue,
@@ -52,7 +49,7 @@ describe("core operators (free-standing factories via g.initNode, D43/D6)", () =
 		expect(data(msgs)).toEqual([2, 6]);
 	});
 
-	it("a tap callback throw becomes operator ERROR instead of escaping (D30)", () => {
+	it("a tap callback throw becomes operator ERROR, its payload the error's message (R-failure@5)", () => {
 		const g = graph();
 		const s = g.state(1);
 		const boom = new Error("tap boom");
@@ -70,7 +67,7 @@ describe("core operators (free-standing factories via g.initNode, D43/D6)", () =
 		});
 
 		expect(data(msgs)).toEqual([]);
-		expect(msgs.at(-1)).toEqual(["ERROR", boom]);
+		expect(msgs.at(-1)).toEqual(["ERROR", boom.message]);
 		expect(t.status.output).toBe("errored");
 	});
 
@@ -586,54 +583,6 @@ describe("Slice 1 — single-dep transform/take/control (CSP-2.7)", () => {
 		expect(l.status.output).toBe("completed");
 	});
 
-	it("find emits the first matching value then COMPLETE", () => {
-		const g = graph();
-		const src = g.initNode(fromIter([1, 2, 3, 4]), []);
-		const fd = g.initNode(
-			find((n: number) => n > 2),
-			[src],
-		);
-		const msgs: Message[] = [];
-		fd.subscribe((incoming) => {
-			for (const m of incoming) {
-				msgs.push(m);
-			}
-		});
-		expect(data(msgs)).toEqual([3]);
-		expect(fd.status.output).toBe("completed");
-	});
-
-	it("find not-found → bare COMPLETE (no undefined emit, SENTINEL edge)", () => {
-		const g = graph();
-		const src = g.initNode(fromIter([1, 2]), []);
-		const fd = g.initNode(
-			find((n: number) => n > 100),
-			[src],
-		);
-		const msgs: Message[] = [];
-		fd.subscribe((incoming) => {
-			for (const m of incoming) {
-				msgs.push(m);
-			}
-		});
-		expect(data(msgs)).toEqual([]);
-		expect(lastType(msgs)).toBe("COMPLETE");
-	});
-
-	it("elementAt emits the value at the index then COMPLETE", () => {
-		const g = graph();
-		const src = g.initNode(fromIter([10, 20, 30]), []);
-		const e = g.initNode(elementAt<number>(1), [src]);
-		const msgs: Message[] = [];
-		e.subscribe((incoming) => {
-			for (const m of incoming) {
-				msgs.push(m);
-			}
-		});
-		expect(data(msgs)).toEqual([20]);
-		expect(e.status.output).toBe("completed");
-	});
-
 	it("tap (function form) runs the side effect and passes values through", () => {
 		const g = graph();
 		const s = g.state(1);
@@ -648,42 +597,6 @@ describe("Slice 1 — single-dep transform/take/control (CSP-2.7)", () => {
 		s.set(2);
 		expect(data(msgs)).toEqual([1, 2]);
 		expect(spy.mock.calls).toEqual([[1], [2]]);
-	});
-
-	it("tap (observer form) observes data + complete", () => {
-		const g = graph();
-		const src = g.initNode(fromIter([7, 8]), []);
-		const onData = vi.fn();
-		const onComplete = vi.fn();
-		const t = g.initNode(tap<number>({ data: onData, complete: onComplete }), [src]);
-		const msgs: Message[] = [];
-		t.subscribe((incoming) => {
-			for (const m of incoming) {
-				msgs.push(m);
-			}
-		});
-		expect(data(msgs)).toEqual([7, 8]);
-		expect(onData.mock.calls).toEqual([[7], [8]]);
-		expect(onComplete).toHaveBeenCalledOnce();
-		expect(lastType(msgs)).toBe("COMPLETE");
-	});
-
-	it("onFirstData fires once on the first qualifying value", () => {
-		const g = graph();
-		const s = g.state(1);
-		const spy = vi.fn();
-		const o = g.initNode(onFirstData<number>(spy), [s]);
-		const msgs: Message[] = [];
-		o.subscribe((incoming) => {
-			for (const m of incoming) {
-				msgs.push(m);
-			}
-		});
-		s.set(2);
-		s.set(3);
-		expect(data(msgs)).toEqual([1, 2, 3]);
-		expect(spy).toHaveBeenCalledOnce();
-		expect(spy).toHaveBeenCalledWith(1);
 	});
 
 	it("settle forwards DATA and COMPLETEs after quietWaves of no change", () => {

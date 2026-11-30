@@ -14,7 +14,6 @@ import {
 	combine,
 	concat,
 	defaultRestoreRegistry,
-	elementAt,
 	empty,
 	fromTimer,
 	type Graph,
@@ -102,21 +101,8 @@ describe("operators carry recipes and restore (R-checkpoint@1)", () => {
 		);
 		const node = checkpoint.nodes.find((n) => n.id === "op");
 		expect(node?.recipe).toEqual({ ref: "skip", config: { n: 3 } });
-		expect(node?.lifetime?.state).toBe(2);
+		expect(node?.lifetime?.state).toEqual({ seen: 2 });
 		expect(original).toEqual([["DATA", 4]]);
-	});
-
-	it("elementAt keeps its count", () => {
-		const { checkpoint, original } = continuesLike(
-			(g) => g.initNode(elementAt<number>(2), [g.state(10, { name: "src" })], { name: "op" }),
-			(g) => st<number>(g, "src").set(11),
-			(g) => st<number>(g, "src").set(12),
-		);
-		expect(checkpoint.nodes.find((n) => n.id === "op")?.recipe).toEqual({
-			ref: "elementAt",
-			config: { index: 2 },
-		});
-		expect(original).toEqual([["DATA", 12], ["COMPLETE"]]);
 	});
 
 	it("merge does not resend its first-run snapshot after restore", () => {

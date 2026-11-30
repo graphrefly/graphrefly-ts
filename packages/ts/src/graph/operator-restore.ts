@@ -21,15 +21,29 @@ import {
 	zip,
 } from "./combinators.js";
 import {
-	elementAt,
+	distinctUntilChanged,
+	filter,
+	first,
+	last,
+	map,
 	merge,
 	type Operator,
 	operatorNodeFn,
 	operatorSetup,
 	pairwise,
+	reduce,
+	scan,
 	skip,
+	take,
+	takeWhile,
+	tap,
 } from "./operators.js";
-import type { GraphRecipeBuild, GraphRecipeFactory, GraphRestoreEntry } from "./restore.js";
+import type {
+	GraphRecipeBuild,
+	GraphRecipeContext,
+	GraphRecipeFactory,
+	GraphRestoreEntry,
+} from "./restore.js";
 import { empty, fromTimer, interval, never, of } from "./sources.js";
 
 function objectConfig(
@@ -100,8 +114,105 @@ function numberConfig(
 	return factory;
 }
 
+/** A definition's ref saved under `config[key]`: a string, or null where the callback is optional. */
+function callbackRef(
+	config: GraphCheckpointJson | undefined,
+	ref: string,
+	key: string,
+	optional: boolean,
+): string | null {
+	const value = objectConfig(config, ref)[key];
+	if (typeof value === "string") return value;
+	if (optional && value === null) return null;
+	throw new Error(
+		optional
+			? `restoreGraph: '${ref}' config.${key} names a definition, or is null for none`
+			: `restoreGraph: '${ref}' config.${key} must be a string definition ref`,
+	);
+}
+
+/**
+ * A recipe whose operator takes one callback, saved as its definition's ref under `config[key]`
+ * (O-common@2); the restoring registry gives the definition by that ref.
+ */
+function callbackConfig(
+	ref: string,
+	key: string,
+	make: (
+		fn: (...args: never[]) => unknown,
+		config: Record<string, GraphCheckpointJson>,
+	) => Operator<never, unknown> | Operator<unknown, unknown>,
+) {
+	const factory: GraphRecipeFactory<Record<string, GraphCheckpointJson>> = {
+		ref,
+		validateConfig(config) {
+			callbackRef(config, ref, key, false);
+			return objectConfig(config, ref);
+		},
+		build(config, ctx: GraphRecipeContext) {
+			return built(make(ctx.definition(config[key] as string).fn, config), ctx.host);
+		},
+	};
+	return factory;
+}
+
+/** A recipe whose operator takes an optional callback: `config[key]` is its ref or null. */
+function optionalCallbackConfig(
+	ref: string,
+	key: string,
+	make: (
+		fn: ((...args: never[]) => unknown) | undefined,
+	) => Operator<never, unknown> | Operator<unknown, unknown>,
+) {
+	const factory: GraphRecipeFactory<{ cb: string | null }> = {
+		ref,
+		validateConfig(config) {
+			return { cb: callbackRef(config, ref, key, true) };
+		},
+		build(config, ctx) {
+			return built(make(config.cb === null ? undefined : ctx.definition(config.cb).fn), ctx.host);
+		},
+	};
+	return factory;
+}
+
+/** A seeded reducer's saved seed: required (O-scan@1). */
+function seedOf(config: Record<string, GraphCheckpointJson>, ref: string): GraphCheckpointJson {
+	const seed = config.seed;
+	if (seed === undefined) throw new Error(`restoreGraph: '${ref}' config.seed is required`);
+	return seed;
+}
+
+type Fn1 = (v: unknown) => unknown;
+type Fn2 = (a: unknown, b: unknown) => unknown;
+
+export const mapRestoreDescriptor = callbackConfig("map", "f", (f) => map(f as Fn1));
+export const filterRestoreDescriptor = callbackConfig("filter", "p", (p) =>
+	filter(p as (v: unknown) => boolean),
+);
+export const tapRestoreDescriptor = callbackConfig("tap", "f", (f) => tap(f as Fn1));
+export const scanRestoreDescriptor = callbackConfig("scan", "f", (f, config) =>
+	scan(f as Fn2, seedOf(config, "scan")),
+);
+export const reduceRestoreDescriptor = callbackConfig("reduce", "f", (f, config) =>
+	reduce(f as Fn2, seedOf(config, "reduce")),
+);
+export const takeWhileRestoreDescriptor = callbackConfig("takeWhile", "p", (p) =>
+	takeWhile(p as (v: unknown) => boolean),
+);
+export const distinctUntilChangedRestoreDescriptor = optionalCallbackConfig(
+	"distinctUntilChanged",
+	"equal",
+	(equal) => distinctUntilChanged(equal as ((a: unknown, b: unknown) => boolean) | undefined),
+);
+export const firstRestoreDescriptor = optionalCallbackConfig("first", "p", (p) =>
+	first(p as ((v: unknown) => boolean) | undefined),
+);
+export const lastRestoreDescriptor = optionalCallbackConfig("last", "p", (p) =>
+	last(p as ((v: unknown) => boolean) | undefined),
+);
+export const takeRestoreDescriptor = numberConfig("take", "n", (n) => take(n));
 export const skipRestoreDescriptor = numberConfig("skip", "n", (n) => skip(n));
-export const elementAtRestoreDescriptor = numberConfig("elementAt", "index", (i) => elementAt(i));
 export const mergeRestoreDescriptor = noConfig("merge", () => merge());
 export const pairwiseRestoreDescriptor = noConfig("pairwise", () => pairwise());
 export const combineRestoreDescriptor = noConfig("combine", () => combine());
@@ -153,8 +264,17 @@ export const ofRestoreDescriptor: GraphRecipeFactory<OfConfig> = {
 
 /** The recipe factories of the built-in operators, combinators and sources, keyed by ref. */
 export const operatorRestoreRegistry: Readonly<Record<string, GraphRestoreEntry>> = {
+	map: mapRestoreDescriptor,
+	filter: filterRestoreDescriptor,
+	tap: tapRestoreDescriptor,
+	scan: scanRestoreDescriptor,
+	reduce: reduceRestoreDescriptor,
+	distinctUntilChanged: distinctUntilChangedRestoreDescriptor,
+	take: takeRestoreDescriptor,
 	skip: skipRestoreDescriptor,
-	elementAt: elementAtRestoreDescriptor,
+	takeWhile: takeWhileRestoreDescriptor,
+	first: firstRestoreDescriptor,
+	last: lastRestoreDescriptor,
 	merge: mergeRestoreDescriptor,
 	pairwise: pairwiseRestoreDescriptor,
 	combine: combineRestoreDescriptor,

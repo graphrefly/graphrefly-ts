@@ -293,7 +293,7 @@ export const breakerRestoreRegistry: Readonly<Record<string, GraphRecipeFactory<
 		build(config: BreakerStatusConfig, ctx) {
 			const nowRef = config.nowRef;
 			const definition =
-				nowRef === undefined ? undefined : ctx.definition<undefined, number>(nowRef);
+				nowRef === undefined ? undefined : ctx.definition<(v: undefined) => number>(nowRef);
 			const now = definition === undefined ? Date.now : () => definition.fn(undefined);
 			return { fn: breakerStatusFn(config, now) };
 		},

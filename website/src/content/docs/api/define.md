@@ -18,9 +18,9 @@ import { define } from "@graphrefly/ts/operators";
 ```ts
 function define(
 	ref: string,
-	fn: (v: S) => T,
+	fn: F,
 	opts: DefineOpts = {},
-): Definition<S, T>
+): Definition<F>
 ```
 
 ## Parameters
@@ -28,7 +28,7 @@ function define(
 | Parameter | Type | Description |
 |---|---|---|
 | `ref` | `string` | Stable restore reference name. |
-| `fn` | `(v: S) => T` | Pure transform function used during restoration. |
+| `fn` | `F` | The callback, rebuilt by this name at a restore. |
 | `opts` | `DefineOpts` | Optional registry to receive the new definition. |
 
 ## Returns

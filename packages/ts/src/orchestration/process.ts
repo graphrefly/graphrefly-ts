@@ -699,7 +699,9 @@ export const processRestoreRegistry: Readonly<Record<string, GraphRecipeFactory<
 				unknown
 			>;
 			const clock =
-				config.nowRef === undefined ? undefined : ctx.definition<undefined, number>(config.nowRef);
+				config.nowRef === undefined
+					? undefined
+					: ctx.definition<(v: undefined) => number>(config.nowRef);
 			const now = clock === undefined ? Date.now : () => clock.fn(undefined);
 			return { fn: processRuntimeFn(config.initialState, reduce, now) };
 		},
