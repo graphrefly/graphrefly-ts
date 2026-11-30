@@ -8,7 +8,7 @@ import { renderSnapshot } from "../graph/render.js";
 
 import { describe, expect, it } from "vitest";
 import type { Ctx, Graph, Message } from "../index.js";
-import { concatMap, exhaustMap, graph, mergeMap, repeat, switchMap } from "../index.js";
+import { concatMap, exhaustMap, graph, mergeMap, switchMap } from "../index.js";
 import { collect } from "./helpers/collect.js";
 
 const data = (m: Message[]) =>
@@ -448,78 +448,6 @@ describe("exhaustMap (D47)", () => {
 		expect(c.isActivated()).toBe(true);
 		c.next(30);
 		expect(data(msgs)).toEqual([10, 30]); // the value-2 inner never contributed
-	});
-});
-
-describe("repeat (D47 self-rewire, factory-based — clean-slate complete design)", () => {
-	it("plays a fresh factory()-minted source `count` times in sequence, then COMPLETE", () => {
-		const g = graph();
-		// factory mints a FRESH source each round (clean-slate hot nodes can't be re-run in place);
-		// `() => [1, 2]` → fromAny(iter) → fromIter([1,2]) → emits 1,2,COMPLETE per round.
-		const r = g.initNode(
-			repeat<number>(() => [1, 2], 3),
-			[],
-		);
-		const { msgs } = collect(r);
-		expect(data(msgs)).toEqual([1, 2, 1, 2, 1, 2]);
-		expect(msgs[msgs.length - 1][0]).toBe("COMPLETE");
-		expect(r.status.output).toBe("completed");
-	});
-
-	it("count=1 plays the source exactly once", () => {
-		const g = graph();
-		const r = g.initNode(
-			repeat<number>(() => [7], 1),
-			[],
-		);
-		const { msgs } = collect(r);
-		expect(data(msgs)).toEqual([7]);
-		expect(r.status.output).toBe("completed");
-	});
-
-	it("an inner ERROR aborts repeat (errorWhenDepsError)", () => {
-		const g = graph();
-		// round 1 errors via a throwing projector inner (a derived that throws → D30 ERROR).
-		const r = g.initNode(
-			repeat<number>(() => {
-				// The inner is a node of repeat's own graph (R-graph-domain@3).
-				const s = g.state(0);
-				return g.derived([s], () => {
-					throw new Error("inner boom");
-				});
-			}, 3),
-			[],
-		);
-		const { msgs } = collect(r);
-		expect(r.status.output).toBe("errored");
-		expect(msgs.some((m) => m[0] === "ERROR")).toBe(true);
-	});
-
-	it("a throwing repeat factory is caught and emitted as ERROR", () => {
-		const g = graph();
-		const boom = new Error("repeat factory boom");
-		const r = g.initNode(
-			repeat<number>(() => {
-				throw boom;
-			}, 2),
-			[],
-		);
-
-		const { msgs } = collect(r);
-		expect(msgs.at(-1)).toEqual(["ERROR", boom]);
-		expect(r.status.output).toBe("errored");
-	});
-
-	it("describe shows repeat's real factory name + its live inner (D6/D51)", () => {
-		const g = graph();
-		g.initNode(
-			repeat<number>(() => [1], 2),
-			[],
-			{ name: "rep" },
-		);
-		const snap = renderSnapshot(g);
-		const rep = snap.nodes.find((dn) => dn.id === "rep");
-		expect(rep?.factory).toBe("repeat");
 	});
 });
 

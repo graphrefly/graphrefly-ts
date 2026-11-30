@@ -45,11 +45,9 @@
 
 import type { Ctx, CtxDep, NodeFn } from "../ctx/types.js";
 import { Node, nodeDefinition, type OperatorHost } from "../node/node.js";
-import { errorPayload, type Message } from "../protocol/messages.js";
-import { eachInputArray } from "./each-input-array.js";
+import type { Message } from "../protocol/messages.js";
 import { type Graph, graphOfHost } from "./graph.js";
-import { type Callback, callbackParts, initNode, type Operator } from "./operators.js";
-import { fromAsyncIter, fromIter, fromPromise, type NodeInput, of } from "./sources.js";
+import { type Callback, callbackParts, type Operator } from "./operators.js";
 
 /**
  * Project an outer value to the inner Node to follow (O-common@2: any other result is the
@@ -369,124 +367,4 @@ export function concatMap<TIn, TOut>(project: Callback<Project<TIn, TOut>>): Ope
  */
 export function exhaustMap<TIn, TOut>(project: Callback<Project<TIn, TOut>>): Operator<TIn, TOut> {
 	return higherOrder("exhaustMap", "exhaust", project, 1);
-}
-
-function fromAnyInCtx<T>(host: OperatorHost, input: NodeInput<T>): Node<unknown> {
-	if (isNode(input)) return input as Node<unknown>;
-	const make = (op: Operator<never, T>) => initNode(host, op, []) as Node<unknown>;
-	if (isThenable(input)) return make(fromPromise(input as PromiseLike<T>));
-	if (input !== null && input !== undefined) {
-		const candidate = input as {
-			[Symbol.asyncIterator]?: unknown;
-			[Symbol.iterator]?: unknown;
-		};
-		if (typeof candidate[Symbol.asyncIterator] === "function") {
-			return make(fromAsyncIter(input as AsyncIterable<T>));
-		}
-		if (typeof candidate[Symbol.iterator] === "function") {
-			return make(fromIter(input as Iterable<T>));
-		}
-	}
-	return make(of(input as T));
-}
-
-function isNode(x: unknown): x is Node {
-	return (
-		x != null &&
-		typeof x === "object" &&
-		"cache" in x &&
-		typeof (x as Node).subscribe === "function"
-	);
-}
-
-function isThenable(x: unknown): x is PromiseLike<unknown> {
-	return x != null && typeof (x as PromiseLike<unknown>).then === "function";
-}
-
-/** Per-node bookkeeping for {@link repeat}: the round index + the current live inner. */
-interface RepeatState {
-	started: boolean;
-	round: number;
-	inner: Node<unknown> | null;
-}
-
-/**
- * repeat: play a source `count` times in sequence (RxJS `repeat`). A DEPLESS self-driving operator
- * (Operator<never, S>, instantiate via `g.initNode(repeat(factory, count), [])`) — NOT a dep-operator.
- *
- * It takes a `factory: () => NodeInput<S>` (a RECIPE), not a source Node, because GraphReFly Nodes
- * are HOT/shared (multicast + cache): re-subscribing the SAME node replays its cache, it does not
- * re-RUN the source. RxJS `repeat` re-subscribes the COLD source = a fresh subscription each round;
- * the GraphReFly analogue is a fresh node per round → a factory. (A `repeat(count)`-over-a-Node
- * shape remains deferred: D47's no-net-change-is-a-no-op makes
- * `rewire away(S)+rewire to(S)` on the SAME boundary cancel out. D115 keeps the model to
- * ordinary unsubscribe plus a later subscribe, so same-node repeat needs a separate future design.)
- *
- * Mechanism (reuses the D47 self-rewire substrate, like the *Map family; NOT an internal subscribe,
- * D45): on activation it mints round 0's inner via `ctx.rewire.rewire to`; each round's inner DATA
- * is forwarded; on the inner's COMPLETE (the manual COMPLETE policy)
- * it rewire away's the finished inner and, if rounds remain, rewire to's a FRESH `factory()` inner (a
- * distinct node → a real net change, not the no-op same-node case); after the last round it emits
- * COMPLETE. An inner ERROR auto-forwards (the auto ERROR policy → repeat errors). The body is
- * SELF-CATCHING (D30) and re-supplied on every rewire. The factory MUST mint a FRESH node per call
- * (a factory returning the same Node makes rewire away+rewire to a net-zero no-op → repeat wedges).
- * @param factory - factory value used by the helper.
- * @param count - count value used by the helper.
- * @returns A `Operator<never, S>` value.
- * @category operators
- * @example
- * ```ts
- * import { repeat } from "@graphrefly/ts/operators";
- * ```
- */
-export function repeat<S>(factory: () => NodeInput<S>, count: number): Operator<never, S> {
-	if (!Number.isInteger(count) || count < 1) {
-		throw new RangeError(`repeat: count must be a positive integer (got ${count})`);
-	}
-	const body = (ctx: Ctx, host: OperatorHost): void => {
-		try {
-			const st = (ctx.state.get<RepeatState>() ?? {
-				started: false,
-				round: 0,
-				inner: null,
-			}) as RepeatState;
-			// 1. forward the current inner's DATA this wave (the inner is the sole dep once wired).
-			for (let i = 0; i < ctx.deps.length; i++)
-				eachInputArray(ctx, i, (v, out) => {
-					out.push(["DATA", v]);
-				});
-			// 2. activation: mint round 0's inner.
-			if (!st.started) {
-				st.started = true;
-				st.round = 0;
-				const inner = fromAnyInCtx(host, factory());
-				st.inner = inner;
-				ctx.state.set(st);
-				ctx.rewire([inner]);
-				return;
-			}
-			// 3. inner COMPLETE → next round or terminal COMPLETE.
-			if (st.inner !== null && ctx.deps[0].terminal?.kind === "complete") {
-				if (st.round + 1 < count) {
-					st.round += 1;
-					const next = fromAnyInCtx(host, factory());
-					st.inner = next;
-					ctx.state.set(st);
-					ctx.rewire([next]); // the finished round's inner is released
-				} else {
-					st.inner = null;
-					ctx.state.set(st);
-					ctx.rewire([]);
-					ctx.down([["COMPLETE"]]);
-				}
-			}
-		} catch (e) {
-			ctx.down([["ERROR", errorPayload(e, "repeat threw without a valid error payload")]]); // D30 (self-catch survives rewire)
-		}
-	};
-	return {
-		factory: "repeat",
-		body,
-		opts: { complete: "manual" },
-	};
 }

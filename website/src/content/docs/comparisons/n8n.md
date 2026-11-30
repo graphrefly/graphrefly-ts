@@ -25,7 +25,7 @@ Both wire together multi-step workflows. n8n is a visual automation platform; Gr
 | **Trigger types** | Webhooks, cron, events, manual | `fromCron()`, `fromWebhook()`, `fromEvent()` |
 | **Execution model** | Webhook/polling -> queue -> worker | Reactive push (in-process) |
 | **Branching** | If/Switch nodes | `derived()`, `filter()`, `dynamicNode()` |
-| **Error handling** | Retry node, error workflow | `retry()`, `rescue()`, `circuitBreaker()` |
+| **Error handling** | Retry node, error workflow | `retry()`, `catchError()`, `circuitBreaker()` |
 | **Human-in-the-loop** | Wait node (polling) | `gate()` — reactive approve/reject |
 | **State** | Execution data only | Full reactive state graph |
 | **Scheduling** | Built-in cron | `fromCron()` |

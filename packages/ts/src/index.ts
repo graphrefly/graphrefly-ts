@@ -231,7 +231,6 @@ export {
 	type MergeMapOptions,
 	mergeMap,
 	type Project,
-	repeat,
 	switchMap,
 } from "./graph/higher-order.js";
 export type {
@@ -259,7 +258,6 @@ export {
 	pairwise,
 	type RestoreRegistryEntry,
 	reduce,
-	rescue,
 	restoreRegistry,
 	scan,
 	skip,
@@ -285,6 +283,14 @@ export type {
 	RetentionPolicy,
 	ViewCachePolicy,
 } from "./graph/policies/types.js";
+export {
+	catchError,
+	type ErrorHandler,
+	type RepeatOptions,
+	type RetryOptions,
+	repeat,
+	retry,
+} from "./graph/recover.js";
 export {
 	blueprintToMermaid,
 	type DiagramDirection,

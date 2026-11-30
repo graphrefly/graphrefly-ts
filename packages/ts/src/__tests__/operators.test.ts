@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { renderSnapshot } from "../graph/render.js";
 import type { Message } from "../index.js";
 import {
+	catchError,
 	distinctUntilChanged,
 	filter,
 	first,
@@ -12,7 +13,6 @@ import {
 	merge,
 	pairwise,
 	reduce,
-	rescue,
 	scan,
 	skip,
 	take,
@@ -620,11 +620,12 @@ describe("Slice 3 — error-handling control (CSP-2.7)", () => {
 		return { s, bad };
 	};
 
-	it("rescue replaces an upstream ERROR with a recovered value (stream stays live)", () => {
+	it("catchError replaces an upstream ERROR by following the fallback node (O-catchError@1)", () => {
 		const g = graph();
 		const { s, bad } = flakyChain(g);
+		const fallback = g.state(-1);
 		const r = g.initNode(
-			rescue<number>(() => -1),
+			catchError<number>(() => fallback),
 			[bad],
 		);
 		const msgs: Message[] = [];
@@ -634,16 +635,16 @@ describe("Slice 3 — error-handling control (CSP-2.7)", () => {
 			}
 		});
 		expect(data(msgs)).toEqual([10]);
-		s.set(2); // bad throws → ERROR → rescue recovers → -1
+		s.set(2); // bad throws → ERROR → catchError follows the fallback → -1
 		expect(data(msgs)).toEqual([10, -1]);
 		expect(r.status.output).not.toBe("errored");
 	});
 
-	it("rescue forwards a normal source COMPLETE", () => {
+	it("catchError forwards a normal source COMPLETE", () => {
 		const g = graph();
 		const src = g.initNode(fromIter([1, 2]), []);
 		const r = g.initNode(
-			rescue<number>(() => -1),
+			catchError<number>(() => g.state(-1)),
 			[src],
 		);
 		const msgs: Message[] = [];

@@ -13,7 +13,7 @@ GraphReFly uses its own operator names and ships no RxJS aliases.
 | `combineLatest([a, b])` | `g.derived([a, b], (x, y) => [x, y])` |
 | `debounceTime(ms)` | `debounce(ms)` |
 | `throttleTime(ms)` | `throttle(ms)` |
-| `catchError(fn)` | `rescue(fn)` |
+| `catchError(fn)` | `catchError(fn)`: the handler returns the Node to follow |
 | `mergeMap(fn, n)` | `mergeMap(fn, { concurrent: n })` |
 | `flatMap` | `mergeMap` |
 | `shareReplay(1)` | Not needed: every node multicasts and keeps its latest value |

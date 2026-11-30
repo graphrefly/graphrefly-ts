@@ -33,9 +33,8 @@ import {
 	type NodeOptions,
 	type OperatorHost,
 } from "../node/node.js";
-import { errorPayload, type Message } from "../protocol/messages.js";
+import type { Message } from "../protocol/messages.js";
 import { type GraphCheckpointJson, toCheckpointJson } from "./checkpoint.js";
-import { eachInputArray } from "./each-input-array.js";
 import type {
 	DefinedFn,
 	GraphRestoreDefinition,
@@ -846,51 +845,4 @@ export function merge<T>(): Operator<T, T> {
 /** @internal Send each nonempty input array as one output array of DATA (R-wave). */
 export function sendArrays(ctx: Ctx, waves: readonly (readonly unknown[])[]): void {
 	for (const w of waves) if (w.length > 0) ctx.down(w.map((v): Message => ["DATA", v]));
-}
-
-// ── Slice 3 — error-handling control (CSP-2.7, D40) ──
-// rescue ABSORBs the source ERROR (the manual ERROR policy) and read the error payload
-// from `ctx.deps[0].terminal` (R-terminals). They set the manual COMPLETE policy so a
-// normal source COMPLETE is forwarded explicitly — which ALSO sidesteps B40 (the
-// completeWhenDepsComplete:true × absorbed-errored-dep auto-complete gap): there is no auto-complete
-// to block. valve is in gate.ts.
-
-/**
- * rescue: replace an upstream ERROR with a recovered value. On source DATA →
- * forward; on source ERROR → emit `recover(err)` as DATA (if `recover` throws, forward THAT as
- * ERROR); on source COMPLETE → COMPLETE. After recovery the source is terminal-errored (dead) so no
- * further values flow — the recovered value is the final cached value (matches the frozen pure-ts
- * reference; it does NOT auto-COMPLETE, RxJS-`catchError(()=>of(x))` divergence, flagged).
- * @param recover - recover value used by the helper.
- * @returns A `Operator<S, S>` value.
- * @category operators
- * @example
- * ```ts
- * import { rescue } from "@graphrefly/ts/operators";
- * ```
- */
-export function rescue<S>(recover: (err: unknown) => S): Operator<S, S> {
-	return {
-		factory: "rescue",
-		opts: {
-			complete: "manual",
-			error: "manual",
-		},
-		body: (ctx) => {
-			const terminal = ctx.deps[0].terminal;
-			eachInputArray(ctx, 0, (v, out) => {
-				out.push(["DATA", v]);
-			});
-			if (terminal?.kind === "complete") {
-				ctx.down([["COMPLETE"]]);
-			} else if (terminal?.kind === "error") {
-				// ERROR payload absorbed → recover.
-				try {
-					ctx.down([["DATA", recover(terminal?.kind === "error" ? terminal.error : undefined)]]);
-				} catch (e) {
-					ctx.down([["ERROR", errorPayload(e, "rescue threw without a valid error payload")]]);
-				}
-			}
-		},
-	};
 }

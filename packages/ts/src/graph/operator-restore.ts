@@ -50,6 +50,7 @@ import {
 	takeWhile,
 	tap,
 } from "./operators.js";
+import { catchError, type ErrorHandler } from "./recover.js";
 import type {
 	GraphRecipeBuild,
 	GraphRecipeContext,
@@ -287,6 +288,10 @@ export const mergeMapRestoreDescriptor = callbackConfig("mergeMap", "project", (
 export const concatMapRestoreDescriptor = callbackConfig("concatMap", "project", (p) =>
 	concatMap(p as ProjectFn),
 );
+/** catchError carries its handler's definition ref under `config.handler` (O-catchError@1). */
+export const catchErrorRestoreDescriptor = callbackConfig("catchError", "handler", (h) =>
+	catchError(h as ErrorHandler<unknown>),
+);
 export const exhaustMapRestoreDescriptor = callbackConfig("exhaustMap", "project", (p) =>
 	exhaustMap(p as ProjectFn),
 );
@@ -377,6 +382,7 @@ export const operatorRestoreRegistry: Readonly<Record<string, GraphRestoreEntry>
 	mergeMap: mergeMapRestoreDescriptor,
 	concatMap: concatMapRestoreDescriptor,
 	exhaustMap: exhaustMapRestoreDescriptor,
+	catchError: catchErrorRestoreDescriptor,
 	[INNER_REF]: higherOrderInnerRestoreDescriptor,
 	interval: intervalRestoreDescriptor,
 	fromTimer: fromTimerRestoreDescriptor,

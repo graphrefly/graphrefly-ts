@@ -297,10 +297,6 @@ export const apiSidebar = [
 				"link": "/api/exhaustmap"
 			},
 			{
-				"label": "repeat()",
-				"link": "/api/repeat"
-			},
-			{
 				"label": "restoreRegistry()",
 				"link": "/api/restoreregistry"
 			},
@@ -361,8 +357,16 @@ export const apiSidebar = [
 				"link": "/api/merge"
 			},
 			{
-				"label": "rescue()",
-				"link": "/api/rescue"
+				"label": "catchError()",
+				"link": "/api/catcherror"
+			},
+			{
+				"label": "retry()",
+				"link": "/api/retry"
+			},
+			{
+				"label": "repeat()",
+				"link": "/api/repeat"
 			},
 			{
 				"label": "debounce()",

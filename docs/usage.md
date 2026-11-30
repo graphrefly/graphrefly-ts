@@ -92,7 +92,7 @@ uses focused subpaths instead of the old root, `utils`, `base`, `compat`, and
 - Glitch-free synchronous wave propagation; every node belongs to one graph,
   and `graph.batch(fn)` commits a group of writes as one wave.
 - Free-standing operator factories such as `map`, `filter`, `scan`,
-  `switchMap`, `zip`, `buffer`, `debounce`, and `rescue`, instantiated with
+  `switchMap`, `zip`, `buffer`, `debounce`, and `catchError`, instantiated with
   `g.initNode(op, deps)` or chained with `pipe(g, source, ...ops)`.
 - Sources for values, iterables, promises, timers, events, HTTP/SSE/WebSocket
   driver boundaries, webhooks, cron-like schedules, and Node-specific process

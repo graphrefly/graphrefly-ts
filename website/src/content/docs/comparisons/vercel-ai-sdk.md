@@ -26,7 +26,7 @@ Both handle LLM streaming. Vercel AI SDK provides React hooks for chat UIs; Grap
 | **Provider support** | OpenAI, Anthropic, Google, etc. | Any (bring your own fetch) |
 | **Local/Edge LLMs** | Limited (experimental) | First-class (`producer` wraps any streaming API) |
 | **Tool calling** | Built-in | `toolRegistry()` — composable |
-| **Multi-model** | Provider switching | Conditional routing + `rescue()` |
+| **Multi-model** | Provider switching | Conditional routing + `catchError()` |
 | **Diamond resolution** | None (React re-renders) | Glitch-free two-phase push |
 | **Composable operators** | None | 70+ (debounce, retry, buffer, ...) |
 | **Graph inspection** | None | `graph.describe()` / `graph.observe()` |
@@ -69,7 +69,7 @@ Vercel AI SDK has no way to debounce, throttle, buffer, or retry at the stream l
 
 ### 3. Multi-model coordination
 
-Switching between models in Vercel AI SDK requires changing provider configuration. GraphReFly's conditional routing + `rescue()` enables confidence-based routing with automatic fallback.
+Switching between models in Vercel AI SDK requires changing provider configuration. GraphReFly's conditional routing + `catchError()` enables confidence-based routing with automatic fallback.
 
 ### 4. Local/Edge LLM support
 

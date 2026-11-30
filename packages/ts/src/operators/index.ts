@@ -15,7 +15,6 @@ export {
 	type MergeMapOptions,
 	mergeMap,
 	type Project,
-	repeat,
 	switchMap,
 } from "../graph/higher-order.js";
 export {
@@ -33,7 +32,6 @@ export {
 	pairwise,
 	type RestoreRegistryEntry,
 	reduce,
-	rescue,
 	restoreRegistry,
 	scan,
 	skip,
@@ -41,6 +39,14 @@ export {
 	takeWhile,
 	tap,
 } from "../graph/operators.js";
+export {
+	catchError,
+	type ErrorHandler,
+	type RepeatOptions,
+	type RetryOptions,
+	repeat,
+	retry,
+} from "../graph/recover.js";
 export {
 	auditTime,
 	bufferTime,

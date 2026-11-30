@@ -12,7 +12,7 @@
  */
 import { vi } from "vitest";
 import { concatOf } from "../../graph/combinators.js";
-import { hostOfGraph } from "../../graph/graph.js";
+import { derivedNodeFn, hostOfGraph } from "../../graph/graph.js";
 import { type Operator, operatorNodeFn, operatorSetup } from "../../graph/operators.js";
 import type { GraphRecipeContext } from "../../graph/restore.js";
 import type { Ctx, NodeFn } from "../../index.js";
@@ -21,6 +21,7 @@ import {
 	buffer,
 	bufferCount,
 	bufferTime,
+	catchError,
 	concat,
 	concatMap,
 	debounce,
@@ -43,7 +44,10 @@ import {
 	pause,
 	race,
 	reduce,
+	repeat,
+	restartRecipes,
 	restoreGraph,
+	retry,
 	type StateNode,
 	sample,
 	scan,
@@ -202,17 +206,11 @@ const CALLBACK_NAMES: Readonly<Record<string, readonly string[]>> = {
  * listed is named in the report as not the contract's.
  */
 export const NOT_SHIPPED: Readonly<Record<string, string>> = {
-	retry: "TS has no retry operator (only retry-policy helpers in graph/resilience.ts)",
-	catchError: "TS has no catchError (it ships rescue, which DS-20 dropped)",
 	latestAsync: "TS has no latestAsync",
-	repeat: "TS has no repeat of the contract's shape",
 };
 
 /** TS operators that have a contract's name and are not the contract's. */
-export const NOT_THE_CONTRACTS: Readonly<Record<string, string>> = {
-	repeat:
-		"TS's repeat(factory, count) builds its inner from a factory, where the contract's repeats an inner `of` over its dependencies with rounds and a retry policy",
-};
+export const NOT_THE_CONTRACTS: Readonly<Record<string, string>> = {};
 
 class Refused extends Error {}
 
@@ -352,6 +350,20 @@ function follow(args: Readonly<Record<string, unknown>>, env: Env): (v: unknown)
 	}) as (v: unknown) => never;
 }
 
+/**
+ * A catchError `handler` `follow`: the node its `to` names, whatever the error. `into` records the
+ * call first; then `throwsOn` makes it throw and `returnsOn` return a result that is no node.
+ */
+function handler(args: Readonly<Record<string, unknown>>, env: Env): (e: unknown) => never {
+	return ((e: unknown) => {
+		if (typeof args.into === "string") stateOf(env, args.into).set(e);
+		if ("throwsOn" in args && same(e, args.throwsOn)) throw new TraceCallbackError(e);
+		const returnsOn = args.returnsOn as readonly [unknown, unknown] | undefined;
+		if (returnsOn !== undefined && same(e, returnsOn[0])) return returnsOn[1];
+		return env.graph().find(args.to as string);
+	}) as (e: unknown) => never;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Building a node.
 
@@ -464,9 +476,22 @@ function operatorFor(node: TraceNode, env: Env): Operator<unknown, unknown> {
 			return bufferTime(a.ms as number, { timers: env.clock.timers }) as Operator<unknown, unknown>;
 		case "timeout":
 			return timeout(a.ms as number, { timers: env.clock.timers });
+		case "catchError":
+			return catchError(handler(a, env));
+		case "derived": {
+			// As the inner of a retry or a repeat: the derived node's function as an operator.
+			const fn = derivedNodeFn(callback(a.f as string, a, env));
+			return { factory: "derived", minInputs: 1, body: (ctx) => fn(ctx) };
+		}
 		default:
 			throw new Refused(`op ${String(node.op)}`);
 	}
+}
+
+/** The inner a retry or a repeat names under `of`, as a trace node of its own at `<id>/inner`. */
+function innerOf(node: TraceNode): TraceNode {
+	const of = node.args?.of as { op: string; args?: Readonly<Record<string, unknown>> };
+	return { id: `${node.id}/inner`, op: of.op, args: of.args ?? {} };
 }
 
 const recipeRef = (node: TraceNode) => `trace/${node.op}`;
@@ -493,6 +518,39 @@ function build(g: Graph, node: TraceNode, env: Env): Node<unknown> {
 		const fn = callback(node.args?.f as string, node.args ?? {}, env);
 		return g.derived(deps, fn as never, { name: node.id, recipe: recipeOf(node) });
 	}
+	if (node.op === "retry" || node.op === "repeat") {
+		// The inner `of` over the node's dependencies at `<id>/inner`, with a recipe of the runner's
+		// so a restore builds it again; its delays run on the runner's clock.
+		const inner = innerOf(node);
+		const common = {
+			of: operatorFor(inner, env),
+			deps,
+			name: node.id,
+			recipe: recipeOf(inner),
+			timers: env.clock.timers,
+		};
+		const a = node.args ?? {};
+		if (node.op === "retry") {
+			const policy = a as {
+				maxAttempts?: number;
+				initialMs?: number;
+				factor?: number;
+				maxMs?: number;
+			};
+			return retry(g, {
+				...common,
+				...(policy.maxAttempts === undefined ? {} : { maxAttempts: policy.maxAttempts }),
+				...(policy.initialMs === undefined ? {} : { initialMs: policy.initialMs }),
+				...(policy.factor === undefined ? {} : { factor: policy.factor }),
+				...(policy.maxMs === undefined ? {} : { maxMs: policy.maxMs }),
+			}).node;
+		}
+		return repeat(g, {
+			...common,
+			rounds: (a.rounds as number | undefined) ?? 1,
+			...(a.retry === undefined ? {} : { retry: a.retry as { maxAttempts: number } }),
+		}).node;
+	}
 	const op = operatorFor(node, env);
 	return g.initNode(op, deps, { name: node.id, recipe: recipeOf(node) });
 }
@@ -500,7 +558,12 @@ function build(g: Graph, node: TraceNode, env: Env): Node<unknown> {
 /** The restore registry: every trace node kind rebuilt from its op and args (README). */
 function registryFor(trace: Trace, env: Env): Record<string, GraphRestoreEntry> {
 	const registry: Record<string, GraphRestoreEntry> = {};
-	for (const node of trace.nodes) {
+	// A retry's or a repeat's owner is restored by its own recipe, on the runner's clock; its inner
+	// by the runner's recipe of the operator it names.
+	const kinds = trace.nodes.flatMap((n) =>
+		n.op === "retry" || n.op === "repeat" ? [innerOf(n)] : [n],
+	);
+	for (const node of kinds) {
 		if (node.op === undefined || registry[recipeRef(node)] !== undefined) continue;
 		const op = node.op;
 		registry[recipeRef(node)] = {
@@ -509,8 +572,10 @@ function registryFor(trace: Trace, env: Env): Record<string, GraphRestoreEntry> 
 				const { id, args } = config as { id: string; args: Record<string, unknown> };
 				const n: TraceNode = { id, op, args };
 				if (["arrays", "empty", "once"].includes(op)) return { fn: helperFn(n) };
-				if (op === "derived") return { fn: callback(args.f as string, args, env) };
 				const rc = rctx as GraphRecipeContext;
+				// A derived inner of a retry or a repeat was built as an operator; a derived node not.
+				if (op === "derived" && !id.endsWith("/inner"))
+					return { fn: callback(args.f as string, args, env) };
 				// A concat depends on one source at a time (O-concat@1): it is given every source of
 				// its trace node, found in the restored graph when it moves to them.
 				const operator =
@@ -527,7 +592,7 @@ function registryFor(trace: Trace, env: Env): Record<string, GraphRestoreEntry> 
 			},
 		} as GraphRestoreEntry;
 	}
-	return registry;
+	return { ...registry, ...restartRecipes(env.clock.timers) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -752,9 +817,11 @@ export async function runTrace(trace: Trace): Promise<TraceResult> {
 				env.clock.advance(step[1] as number);
 			} else if (step[0] === "restore") {
 				const checkpoint = JSON.parse(JSON.stringify(g.checkpoint()));
+				// Nothing the captured graph sends afterwards is compared (README), also what it
+				// sends as its sinks leave it, such as a restart owner renewing its inner.
+				generation++;
 				for (const unsubscribe of subscriptions.values()) unsubscribe();
 				subscriptions.clear();
-				generation++;
 				// A restore leaves the captured graph's timers behind: none fires afterwards (README).
 				env.clock.drop();
 				// The package's own recipes too: a higher-order operator's inner slots carry one.

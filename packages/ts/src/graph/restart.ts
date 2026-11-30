@@ -268,20 +268,46 @@ const ownerPolicies = Object.freeze({
 /** An owner and its inner over `deps` (R-restart@2). */
 export function restartable<T>(graph: Graph, opts: RestartableOptions<T>): Restartable<T> {
 	const name = moduleName(graph, opts.name, "restartable");
+	return ownedInner<T>(graph, name, opts.deps, {
+		rounds: opts.rounds,
+		retry: opts.retry,
+		timers: opts.timers,
+		inner: (deps, innerName) =>
+			graph.node<T>(deps, opts.fn, {
+				name: innerName,
+				...(opts.setup !== undefined ? { setup: opts.setup } : {}),
+				...(opts.recipe !== undefined ? { recipe: opts.recipe } : {}),
+			}),
+	});
+}
+
+/**
+ * @internal The restart state, an inner the caller builds at `${name}/inner` over `deps`, and the
+ * owner over them; retry and repeat (graph/recover.ts) build their inner from an operator. The
+ * owner carries its recipe when the inner carries one, so a checkpoint can restore both.
+ */
+export function ownedInner<T>(
+	graph: Graph,
+	name: string,
+	given: readonly Node<unknown>[],
+	opts: {
+		readonly rounds?: number;
+		readonly retry?: RestartRetry;
+		readonly timers?: Timers;
+		readonly inner: (deps: readonly Node<unknown>[], innerName: string) => Node<T>;
+	},
+): Restartable<T> {
 	const rounds = opts.rounds ?? 1;
 	if (!Number.isInteger(rounds) || rounds < 1)
 		throw new RangeError(`restartable ${name}: rounds is a positive integer`);
 	const retry = restartRetry(opts.retry);
-	const deps = [...opts.deps];
+	const deps = [...given];
 	// No value until the first request, so activation sees none.
 	const restartState = graph.state<number>(undefined as never, { name: `${name}/restart` });
-	const inner = graph.node<T>(deps, opts.fn, {
-		name: `${name}/inner`,
-		...(opts.setup !== undefined ? { setup: opts.setup } : {}),
-		...(opts.recipe !== undefined ? { recipe: opts.recipe } : {}),
-	});
+	const inner = opts.inner(deps, `${name}/inner`);
 	const config: RestartOwnerConfig = { deps: deps.map((d) => graphNodeIdOf(d)), rounds, retry };
 	const built = restartOwner(graph, name, config, opts.timers);
+	const recipe = graph.definition(inner).recipe;
 	const node = graph.node<T>(
 		[...deps, inner as Node<unknown>, restartState as Node<unknown>],
 		built.fn,
@@ -289,7 +315,7 @@ export function restartable<T>(graph: Graph, opts: RestartableOptions<T>): Resta
 			name,
 			...ownerPolicies,
 			setup: built.setup,
-			...(opts.recipe !== undefined
+			...(recipe !== undefined
 				? { recipe: { ref: RESTART_OWNER_REF, config: config as unknown as GraphCheckpointJson } }
 				: {}),
 		},
