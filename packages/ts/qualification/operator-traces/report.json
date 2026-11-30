@@ -3,7 +3,7 @@
 	"rootCommit": "59e9454c4a35d4a61cf22169911e8bece53b3942",
 	"tracesSha256": "e4786d556a67c3611abf0a7d4bd8297b780faed3d7a451fd7feead21d9f82f0a",
 	"packageRevision": "graphrefly-ts:0.10.0",
-	"sourceRevision": "65a472cd8f00c49454491b107ed092493b64a668",
+	"sourceRevision": "ada20238f0f4a511514e49b6ded202a4429050b0",
 	"clock": "vitest fake timers (vi.useFakeTimers), advanced only by advance steps",
 	"baseline": "Phase 0 of graphrefly-ts:D817-KERNEL-REPORT-TS, on the kernel before its re-port: failures are classified, not diagnosed",
 	"ships": [
@@ -53,12 +53,12 @@
 	},
 	"summary": {
 		"traces": 708,
-		"pass": 330,
-		"fail": 195,
+		"pass": 426,
+		"fail": 99,
 		"notRun": 183,
 		"failByClass": {
-			"behavior": 78,
-			"error": 101,
+			"error": 47,
+			"behavior": 36,
 			"framing": 16
 		}
 	},
@@ -141,10 +141,7 @@
 		},
 		{
 			"id": "OT-20",
-			"result": "fail",
-			"class": "behavior",
-			"step": 1,
-			"detail": "step 1 [\"set\",\"tab\",\"viewB\"]: k <- x: expected [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",\"B\"]]] got [[[\"PENDING\"],[\"DATA\",[\"viewB\",1]]],[[\"PENDING\"],[\"DATA\",\"B\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-21",
@@ -161,7 +158,7 @@
 			"result": "fail",
 			"class": "error",
 			"step": 4,
-			"detail": "restore: not restorable: d: its private state is not JSON"
+			"detail": "restore: not restorable: ~map#0: local-only, built or replaced without a recipe"
 		},
 		{
 			"id": "OT-24",
@@ -1057,24 +1054,15 @@
 		},
 		{
 			"id": "OT-218",
-			"result": "fail",
-			"class": "behavior",
-			"step": 6,
-			"detail": "step 6 [\"set\",\"o2\",\"B\"]: k <- b: expected [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"ERROR\",\"bad\"]]] got [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",\"b1\"]],[[\"PENDING\"],[\"ERROR\",\"bad\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-219",
-			"result": "fail",
-			"class": "behavior",
-			"step": 6,
-			"detail": "step 6 [\"batch\",[[\"set\",\"A\",\"a2\"],[\"error\",\"A\",\"inner\"]]]: k <- a: expected [[[\"PENDING\"],[\"ERROR\",\"inner\"]]] got [[[\"PENDING\"],[\"DATA\",\"a2\"]],[[\"PENDING\"],[\"ERROR\",\"inner\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-220",
-			"result": "fail",
-			"class": "behavior",
-			"step": 4,
-			"detail": "step 4 [\"batch\",[[\"set\",\"A\",\"a2\"],[\"set\",\"o1\",\"B\"]]]: k <- a: expected [[[\"PENDING\"],[\"ERROR\"]]] got [[[\"PENDING\"],[\"DATA\",\"a2\"]],[[\"PENDING\"],[\"ERROR\",{\"error\":\"trace callback threw on \\\"B\\\"\"}]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-221",
@@ -1082,17 +1070,11 @@
 		},
 		{
 			"id": "OT-222",
-			"result": "fail",
-			"class": "behavior",
-			"step": 6,
-			"detail": "step 6 [\"batch\",[[\"set\",\"A\",\"a2\"],[\"set\",\"o1\",\"N\"]]]: k <- a: expected [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",\"n1\"]]] got [[[\"PENDING\"],[\"DATA\",\"a2\"]],[[\"PENDING\"],[\"DATA\",\"n1\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-223",
-			"result": "fail",
-			"class": "behavior",
-			"step": 2,
-			"detail": "step 2 [\"set\",\"tab\",\"viewB\"]: k <- x: expected [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",\"B\"]]] got [[[\"PENDING\"],[\"DATA\",[\"viewB\",2]]],[[\"PENDING\"],[\"DATA\",\"B\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-224",
@@ -1104,17 +1086,11 @@
 		},
 		{
 			"id": "OT-226",
-			"result": "fail",
-			"class": "behavior",
-			"step": 7,
-			"detail": "step 7 [\"set\",\"A\",\"a2\"]: k <- a: expected [] got [[[\"PENDING\"],[\"DATA\",\"a2\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-227",
-			"result": "fail",
-			"class": "behavior",
-			"step": 4,
-			"detail": "step 4 [\"batch\",[[\"invalidate\",\"o1\"],[\"error\",\"A\",\"bad\"]]]: k <- a: expected [[[\"PENDING\"],[\"INVALIDATE\"]]] got [[[\"PENDING\"],[\"INVALIDATE\"]],[[\"PENDING\"],[\"ERROR\",\"bad\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-228",
@@ -1126,24 +1102,15 @@
 		},
 		{
 			"id": "OT-230",
-			"result": "fail",
-			"class": "error",
-			"step": 3,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-231",
-			"result": "fail",
-			"class": "error",
-			"step": 5,
-			"detail": "restore: not restorable: a: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-232",
-			"result": "fail",
-			"class": "error",
-			"step": 8,
-			"detail": "restore: not restorable: a: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-233",
@@ -1167,31 +1134,19 @@
 		},
 		{
 			"id": "OT-238",
-			"result": "fail",
-			"class": "behavior",
-			"step": 6,
-			"detail": "step 6 [\"batch\",[[\"set\",\"A\",\"a3\"],[\"complete\",\"A\"]]]: k <- x: expected [[[\"PENDING\"],[\"ERROR\"]]] got [[[\"PENDING\"],[\"DATA\",\"a3\"]],[[\"PENDING\"],[\"ERROR\",{\"error\":\"trace callback threw on \\\"B\\\"\"}]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-239",
-			"result": "fail",
-			"class": "behavior",
-			"step": 11,
-			"detail": "step 11 [\"complete\",\"B\"]: k <- x: expected [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",\"b2\"]]] got [[[\"PENDING\"],[\"RESOLVED\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-240",
-			"result": "fail",
-			"class": "behavior",
-			"step": 10,
-			"detail": "step 10 [\"batch\",[[\"set\",\"A\",\"a2\"],[\"error\",\"B\",\"b\"]]]: k <- a: expected [[[\"PENDING\"],[\"ERROR\",\"b\"]]] got [[[\"PENDING\"],[\"DATA\",\"a2\"]],[[\"PENDING\"],[\"ERROR\",\"b\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-241",
-			"result": "fail",
-			"class": "behavior",
-			"step": 2,
-			"detail": "step 2 [\"batch\",[[\"set\",\"A\",\"a2\"],[\"set\",\"o\",\"B\"],[\"set\",\"o\",\"C\"]]]: k <- x: expected [[[\"PENDING\"],[\"ERROR\"]]] got [[[\"PENDING\"],[\"DATA\",\"a2\"]],[[\"PENDING\"],[\"ERROR\",{\"error\":\"trace callback threw on \\\"C\\\"\"}]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-242",
@@ -1211,17 +1166,11 @@
 		},
 		{
 			"id": "OT-246",
-			"result": "fail",
-			"class": "error",
-			"step": 6,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-247",
-			"result": "fail",
-			"class": "error",
-			"step": 8,
-			"detail": "restore: not restorable: a: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-248",
@@ -1229,10 +1178,7 @@
 		},
 		{
 			"id": "OT-249",
-			"result": "fail",
-			"class": "behavior",
-			"step": 7,
-			"detail": "step 7 [\"set\",\"o\",\"C\"]: k <- x: expected [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"ERROR\",\"bad\"]]] got [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",\"c1\"]],[[\"PENDING\"],[\"ERROR\",\"bad\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-250",
@@ -1244,17 +1190,11 @@
 		},
 		{
 			"id": "OT-252",
-			"result": "fail",
-			"class": "behavior",
-			"step": 7,
-			"detail": "step 7 [\"batch\",[[\"set\",\"B\",\"b2\"],[\"complete\",\"B\"]]]: k <- x: expected [[[\"PENDING\"],[\"ERROR\"]]] got [[[\"PENDING\"],[\"DATA\",\"b2\"]],[[\"PENDING\"],[\"ERROR\",{\"error\":\"trace callback threw on \\\"C\\\"\"}]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-253",
-			"result": "fail",
-			"class": "behavior",
-			"step": 9,
-			"detail": "step 9 [\"complete\",\"A\"]: k <- a: expected [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"ERROR\",\"waiting\"]]] got [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",\"b1\"]],[[\"PENDING\"],[\"ERROR\",\"waiting\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-254",
@@ -1270,17 +1210,11 @@
 		},
 		{
 			"id": "OT-257",
-			"result": "fail",
-			"class": "error",
-			"step": 4,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-258",
-			"result": "fail",
-			"class": "error",
-			"step": 6,
-			"detail": "restore: not restorable: a: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-259",
@@ -1300,10 +1234,7 @@
 		},
 		{
 			"id": "OT-263",
-			"result": "fail",
-			"class": "behavior",
-			"step": 9,
-			"detail": "step 9 [\"batch\",[[\"set\",\"C\",\"c2\"],[\"error\",\"o2\",\"outer\"]]]: k <- b: expected [[[\"PENDING\"],[\"ERROR\",\"outer\"]]] got [[[\"PENDING\"],[\"DATA\",\"c2\"]],[[\"PENDING\"],[\"ERROR\",\"outer\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-264",
@@ -1319,17 +1250,11 @@
 		},
 		{
 			"id": "OT-267",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-268",
-			"result": "fail",
-			"class": "error",
-			"step": 7,
-			"detail": "restore: not restorable: a: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-269",
@@ -1373,10 +1298,7 @@
 		},
 		{
 			"id": "OT-279",
-			"result": "fail",
-			"class": "behavior",
-			"step": 5,
-			"detail": "step 5 [\"batch\",[[\"invalidate\",\"o2\"],[\"error\",\"B\",\"inner\"]]]: k <- b: expected [[[\"PENDING\"],[\"INVALIDATE\"]]] got [[[\"PENDING\"],[\"INVALIDATE\"]],[[\"PENDING\"],[\"ERROR\",\"inner\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-280",
@@ -1384,17 +1306,11 @@
 		},
 		{
 			"id": "OT-281",
-			"result": "fail",
-			"class": "behavior",
-			"step": 5,
-			"detail": "step 5 [\"batch\",[[\"set\",\"o2\",\"C\"],[\"error\",\"A\",\"inner\"]]]: k <- b: expected [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",\"c1\"]]] got [[[\"PENDING\"],[\"ERROR\",\"inner\"]]]; k <- log: expected [[[\"PENDING\"],[\"DATA\",\"C\"]]] got []"
+			"result": "pass"
 		},
 		{
 			"id": "OT-282",
-			"result": "fail",
-			"class": "behavior",
-			"step": 7,
-			"detail": "step 7 [\"batch\",[[\"invalidate\",\"o1\"],[\"set\",\"o1\",\"X\"]]]: k <- a: expected [[[\"PENDING\"],[\"ERROR\"]]] got [[[\"PENDING\"],[\"INVALIDATE\"]],[[\"PENDING\"],[\"ERROR\",{\"error\":\"trace callback threw on \\\"X\\\"\"}]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-283",
@@ -1402,17 +1318,11 @@
 		},
 		{
 			"id": "OT-284",
-			"result": "fail",
-			"class": "error",
-			"step": 3,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-285",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-286",
@@ -1440,10 +1350,7 @@
 		},
 		{
 			"id": "OT-292",
-			"result": "fail",
-			"class": "behavior",
-			"step": 7,
-			"detail": "step 7 [\"batch\",[[\"invalidate\",\"o1\"],[\"set\",\"o1\",\"X\"]]]: k <- a: expected [[[\"PENDING\"],[\"ERROR\"]]] got [[[\"PENDING\"],[\"INVALIDATE\"]],[[\"PENDING\"],[\"ERROR\",{\"error\":\"trace callback threw on \\\"X\\\"\"}]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-293",
@@ -1451,31 +1358,19 @@
 		},
 		{
 			"id": "OT-294",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-295",
-			"result": "fail",
-			"class": "error",
-			"step": 3,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-296",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-297",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-298",
@@ -1503,10 +1398,7 @@
 		},
 		{
 			"id": "OT-304",
-			"result": "fail",
-			"class": "behavior",
-			"step": 7,
-			"detail": "step 7 [\"batch\",[[\"invalidate\",\"o1\"],[\"set\",\"o1\",\"X\"]]]: k <- a: expected [[[\"PENDING\"],[\"ERROR\"]]] got [[[\"PENDING\"],[\"INVALIDATE\"]],[[\"PENDING\"],[\"ERROR\",{\"error\":\"trace callback threw on \\\"X\\\"\"}]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-305",
@@ -1518,31 +1410,19 @@
 		},
 		{
 			"id": "OT-307",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-308",
-			"result": "fail",
-			"class": "error",
-			"step": 3,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-309",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-310",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-311",
@@ -1570,10 +1450,7 @@
 		},
 		{
 			"id": "OT-317",
-			"result": "fail",
-			"class": "behavior",
-			"step": 7,
-			"detail": "step 7 [\"batch\",[[\"invalidate\",\"o1\"],[\"set\",\"o1\",\"X\"]]]: k <- a: expected [[[\"PENDING\"],[\"ERROR\"]]] got [[[\"PENDING\"],[\"INVALIDATE\"]],[[\"PENDING\"],[\"ERROR\",{\"error\":\"trace callback threw on \\\"X\\\"\"}]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-318",
@@ -1585,31 +1462,19 @@
 		},
 		{
 			"id": "OT-320",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-321",
-			"result": "fail",
-			"class": "error",
-			"step": 3,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-322",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-323",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-324",
@@ -1621,10 +1486,7 @@
 		},
 		{
 			"id": "OT-326",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-327",
@@ -1648,10 +1510,7 @@
 		},
 		{
 			"id": "OT-332",
-			"result": "fail",
-			"class": "behavior",
-			"step": 8,
-			"detail": "step 8 [\"complete\",\"B\"]: k <- x: expected [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",\"b2\"]],[[\"PENDING\"],[\"DATA\",\"c1\"]]] got [[[\"PENDING\"],[\"RESOLVED\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-333",
@@ -1659,17 +1518,11 @@
 		},
 		{
 			"id": "OT-334",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-335",
-			"result": "fail",
-			"class": "error",
-			"step": 6,
-			"detail": "restore: not restorable: a: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-336",
@@ -1697,38 +1550,23 @@
 		},
 		{
 			"id": "OT-342",
-			"result": "fail",
-			"class": "behavior",
-			"step": 3,
-			"detail": "step 3 [\"batch\",[[\"error\",\"A\",\"bad\"],[\"set\",\"o\",\"A\"]]]: k <- log: expected [[[\"PENDING\"],[\"DATA\",\"A\"]]] got []"
+			"result": "pass"
 		},
 		{
 			"id": "OT-343",
-			"result": "fail",
-			"class": "behavior",
-			"step": 4,
-			"detail": "step 4 [\"batch\",[[\"set\",\"A\",\"a2\"],[\"set\",\"o1\",\"N\"],[\"complete\",\"o1\"]]]: k <- a: expected [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",\"n1\"]]] got [[[\"PENDING\"],[\"DATA\",\"a2\"]],[[\"PENDING\"],[\"DATA\",\"n1\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-344",
-			"result": "fail",
-			"class": "behavior",
-			"step": 3,
-			"detail": "step 3 [\"set\",\"A\",\"a2\"]: k <- x: expected [] got [[[\"PENDING\"],[\"DATA\",\"a2\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-345",
-			"result": "fail",
-			"class": "behavior",
-			"step": 5,
-			"detail": "step 5 [\"batch\",[[\"invalidate\",\"o1\"],[\"complete\",\"o1\"]]]: k <- a: expected [[[\"PENDING\"],[\"INVALIDATE\"]],[[\"PENDING\"],[\"COMPLETE\"]]] got [[[\"PENDING\"],[\"INVALIDATE\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-346",
-			"result": "fail",
-			"class": "behavior",
-			"step": 6,
-			"detail": "step 6 [\"batch\",[[\"invalidate\",\"A\"],[\"error\",\"A\",\"bad\"],[\"set\",\"o1\",\"B\"],[\"set\",\"o2\",\"A\"]]]: k <- a: expected [[[\"PENDING\"],[\"INVALIDATE\"]],[[\"PENDING\"],[\"DATA\",\"b1\"]]] got [[[\"PENDING\"],[\"INVALIDATE\"]],[[\"PENDING\"],[\"ERROR\",\"bad\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-347",
@@ -1736,31 +1574,19 @@
 		},
 		{
 			"id": "OT-348",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-349",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-350",
-			"result": "fail",
-			"class": "error",
-			"step": 5,
-			"detail": "restore: not restorable: a: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-351",
-			"result": "fail",
-			"class": "error",
-			"step": 3,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-352",
@@ -1796,10 +1622,7 @@
 		},
 		{
 			"id": "OT-360",
-			"result": "fail",
-			"class": "behavior",
-			"step": 4,
-			"detail": "step 4 [\"set\",\"raw\",[[\"A\"],[\"B\"]]]: k <- x: expected [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"ERROR\",\"bad\"]]] got [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",\"a1\"]],[[\"PENDING\"],[\"DATA\",\"b1\"]],[[\"PENDING\"],[\"ERROR\",\"bad\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-361",
@@ -1823,10 +1646,7 @@
 		},
 		{
 			"id": "OT-366",
-			"result": "fail",
-			"class": "error",
-			"step": 8,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-367",
@@ -1834,24 +1654,15 @@
 		},
 		{
 			"id": "OT-368",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-369",
-			"result": "fail",
-			"class": "error",
-			"step": 4,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-370",
-			"result": "fail",
-			"class": "error",
-			"step": 4,
-			"detail": "restore: not restorable: a: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-371",
@@ -1859,10 +1670,7 @@
 		},
 		{
 			"id": "OT-372",
-			"result": "fail",
-			"class": "behavior",
-			"step": 3,
-			"detail": "step 3 [\"complete\",\"A\"]: k <- x: expected [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",\"a1\"]],[[\"PENDING\"],[\"DATA\",\"b1\"]]] got [[[\"PENDING\"],[\"RESOLVED\"]]]; k <- log: expected [[[\"PENDING\"],[\"DATA\",\"A\"]],[[\"PENDING\"],[\"DATA\",\"B\"]]] got [[[\"PENDING\"],[\"DATA\",\"A\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-373",
@@ -1878,17 +1686,11 @@
 		},
 		{
 			"id": "OT-376",
-			"result": "fail",
-			"class": "error",
-			"step": 3,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-377",
-			"result": "fail",
-			"class": "error",
-			"step": 4,
-			"detail": "restore: not restorable: a: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-378",
@@ -1908,10 +1710,7 @@
 		},
 		{
 			"id": "OT-382",
-			"result": "fail",
-			"class": "behavior",
-			"step": 2,
-			"detail": "step 2 [\"batch\",[[\"complete\",\"A\"],[\"set\",\"o\",\"A\"]]]: k <- x: expected [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",\"a1\"]]] got [[[\"PENDING\"],[\"RESOLVED\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-383",
@@ -1931,38 +1730,23 @@
 		},
 		{
 			"id": "OT-387",
-			"result": "fail",
-			"class": "error",
-			"step": 4,
-			"detail": "restore: not restorable: a: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-388",
-			"result": "fail",
-			"class": "behavior",
-			"step": 4,
-			"detail": "step 4 [\"batch\",[[\"set\",\"A\",\"a2\"],[\"invalidate\",\"o1\"],[\"set\",\"o1\",\"B\"]]]: k <- a: expected [[[\"PENDING\"],[\"INVALIDATE\"]],[[\"PENDING\"],[\"DATA\",\"b1\"]]] got [[[\"PENDING\"],[\"INVALIDATE\"]],[[\"PENDING\"],[\"DATA\",\"a2\"]],[[\"PENDING\"],[\"DATA\",\"b1\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-389",
-			"result": "fail",
-			"class": "behavior",
-			"step": 4,
-			"detail": "step 4 [\"batch\",[[\"error\",\"A\",\"bad\"],[\"set\",\"o1\",\"A\"],[\"complete\",\"o1\"],[\"set\",\"o2\",\"B\"],[\"complete\",\"o2\"]]]: k <- b: expected [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",\"b1\"]]] got [[[\"PENDING\"],[\"ERROR\",\"bad\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-390",
-			"result": "fail",
-			"class": "behavior",
-			"step": 6,
-			"detail": "step 6 [\"set\",\"D\",\"d1\"]: k <- a: expected [] got [[[\"PENDING\"],[\"DATA\",\"d1\"]]]; late <- a: expected [] got [[[\"PENDING\"],[\"DATA\",\"d1\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-391",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-392",
@@ -2002,24 +1786,15 @@
 		},
 		{
 			"id": "OT-401",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-402",
-			"result": "fail",
-			"class": "error",
-			"step": 3,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-403",
-			"result": "fail",
-			"class": "error",
-			"step": 3,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-404",
@@ -2039,10 +1814,7 @@
 		},
 		{
 			"id": "OT-408",
-			"result": "fail",
-			"class": "error",
-			"step": 3,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-409",
@@ -2134,59 +1906,35 @@
 		},
 		{
 			"id": "OT-431",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-432",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-433",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-434",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-435",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-436",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-437",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-438",
-			"result": "fail",
-			"class": "error",
-			"step": 2,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-439",
@@ -2206,31 +1954,19 @@
 		},
 		{
 			"id": "OT-443",
-			"result": "fail",
-			"class": "error",
-			"step": 3,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-444",
-			"result": "fail",
-			"class": "error",
-			"step": 3,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-445",
-			"result": "fail",
-			"class": "error",
-			"step": 3,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-446",
-			"result": "fail",
-			"class": "error",
-			"step": 3,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"result": "pass"
 		},
 		{
 			"id": "OT-447",
@@ -2276,10 +2012,7 @@
 		},
 		{
 			"id": "OT-456",
-			"result": "fail",
-			"class": "behavior",
-			"step": 6,
-			"detail": "step 6 [\"advance\",100]: k <- x: expected [] got [[[\"PENDING\"],[\"DATA\",2]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-457",
@@ -2287,17 +2020,14 @@
 		},
 		{
 			"id": "OT-458",
-			"result": "fail",
-			"class": "behavior",
-			"step": 10,
-			"detail": "step 10 [\"advance\",99]: j <- y: expected [] got [[[\"PENDING\"],[\"DATA\",2]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-459",
 			"result": "fail",
 			"class": "error",
 			"step": 3,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"detail": "restore: not restorable: ~map#0: local-only, built or replaced without a recipe"
 		},
 		{
 			"id": "OT-460",
@@ -2308,21 +2038,21 @@
 			"result": "fail",
 			"class": "error",
 			"step": 3,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"detail": "restore: not restorable: ~map#0: local-only, built or replaced without a recipe"
 		},
 		{
 			"id": "OT-462",
 			"result": "fail",
 			"class": "error",
 			"step": 5,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"detail": "restore: not restorable: ~map#0: local-only, built or replaced without a recipe"
 		},
 		{
 			"id": "OT-463",
 			"result": "fail",
 			"class": "error",
 			"step": 5,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"detail": "restore: not restorable: ~map#0: local-only, built or replaced without a recipe"
 		},
 		{
 			"id": "OT-464",
@@ -2541,7 +2271,7 @@
 			"result": "fail",
 			"class": "error",
 			"step": 5,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"detail": "restore: not restorable: ~map#0: local-only, built or replaced without a recipe"
 		},
 		{
 			"id": "OT-500",
@@ -2559,14 +2289,14 @@
 			"result": "fail",
 			"class": "error",
 			"step": 3,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"detail": "restore: not restorable: ~map#0: local-only, built or replaced without a recipe"
 		},
 		{
 			"id": "OT-503",
 			"result": "fail",
 			"class": "error",
 			"step": 6,
-			"detail": "restore: not restorable: y: its private state is not JSON"
+			"detail": "restore: not restorable: ~map#0: local-only, built or replaced without a recipe"
 		},
 		{
 			"id": "OT-504",
@@ -2804,7 +2534,7 @@
 			"result": "fail",
 			"class": "error",
 			"step": 3,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"detail": "restore: not restorable: ~map#0: local-only, built or replaced without a recipe"
 		},
 		{
 			"id": "OT-538",
@@ -2822,10 +2552,7 @@
 		},
 		{
 			"id": "OT-540",
-			"result": "fail",
-			"class": "behavior",
-			"step": 8,
-			"detail": "step 8 [\"batch\",[[\"invalidate\",\"t\"],[\"complete\",\"t\"]]]: j <- y: expected [[[\"PENDING\"],[\"INVALIDATE\"]],[[\"PENDING\"],[\"COMPLETE\"]]] got [[[\"PENDING\"],[\"INVALIDATE\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-541",
@@ -2864,10 +2591,7 @@
 		},
 		{
 			"id": "OT-546",
-			"result": "fail",
-			"class": "behavior",
-			"step": 8,
-			"detail": "step 8 [\"complete\",\"s\"]: k <- x: expected [[[\"PENDING\"],[\"COMPLETE\"]]] got [[[\"PENDING\"],[\"RESOLVED\"]]]; late <- x: expected [[[\"PENDING\"],[\"COMPLETE\"]]] got [[[\"PENDING\"],[\"RESOLVED\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-547",
@@ -2958,7 +2682,7 @@
 			"result": "fail",
 			"class": "error",
 			"step": 5,
-			"detail": "restore: not restorable: x: its private state is not JSON"
+			"detail": "restore: not restorable: ~map#0: local-only, built or replaced without a recipe"
 		},
 		{
 			"id": "OT-563",
@@ -3814,31 +3538,19 @@
 		},
 		{
 			"id": "OT-705",
-			"result": "fail",
-			"class": "behavior",
-			"step": 4,
-			"detail": "step 4 [\"set\",\"o1\",\"bad\"]: k <- a: expected [[[\"PENDING\"],[\"ERROR\"]]] got [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",null]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-706",
-			"result": "fail",
-			"class": "behavior",
-			"step": 2,
-			"detail": "step 2 [\"set\",\"o1\",\"bad\"]: k <- x: expected [[[\"PENDING\"],[\"ERROR\"]]] got [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",\"t\"],[\"DATA\",\"e\"],[\"DATA\",\"x\"],[\"DATA\",\"t\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-707",
-			"result": "fail",
-			"class": "behavior",
-			"step": 4,
-			"detail": "step 4 [\"batch\",[[\"set\",\"A\",\"a2\"],[\"complete\",\"A\"]]]: k <- x: expected [[[\"PENDING\"],[\"ERROR\"]]] got [[[\"PENDING\"],[\"DATA\",\"a2\"]],[[\"PENDING\"],[\"DATA\",{\"deps\":[\"B\"]}]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-708",
-			"result": "fail",
-			"class": "behavior",
-			"step": 4,
-			"detail": "step 4 [\"set\",\"o\",\"bad\"]: k <- x: expected [[[\"PENDING\"],[\"ERROR\"]]] got [[[\"PENDING\"],[\"RESOLVED\"]],[[\"PENDING\"],[\"DATA\",{\"deps\":[\"A\"]}]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-709",
