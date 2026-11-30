@@ -3,7 +3,7 @@
 	"rootCommit": "59e9454c4a35d4a61cf22169911e8bece53b3942",
 	"tracesSha256": "e4786d556a67c3611abf0a7d4bd8297b780faed3d7a451fd7feead21d9f82f0a",
 	"packageRevision": "graphrefly-ts:0.10.0",
-	"sourceRevision": "3298a5b89b2478ac165527f1d8b05cf4b0fbe328",
+	"sourceRevision": "1dcc3cc05f164a513dedd403badaccc7582fd2e1",
 	"clock": "the runner's own clock (a port of reference/operators/clock.mjs), whose timers the time operators are given and which only advance steps move; vitest fake timers hold any host timer",
 	"baseline": "Phase 0 of graphrefly-ts:D817-KERNEL-REPORT-TS, on the kernel before its re-port: failures are classified, not diagnosed",
 	"ships": [
@@ -24,6 +24,7 @@
 		"takeUntil",
 		"buffer",
 		"valve",
+		"pause",
 		"withLatestFrom",
 		"merge",
 		"zip",
@@ -42,7 +43,6 @@
 		"timeout"
 	],
 	"notShipped": {
-		"pause": "TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)",
 		"retry": "TS has no retry operator (only retry-policy helpers in graph/resilience.ts)",
 		"catchError": "TS has no catchError (it ships rescue, which DS-20 dropped)",
 		"latestAsync": "TS has no latestAsync",
@@ -53,12 +53,10 @@
 	},
 	"summary": {
 		"traces": 708,
-		"pass": 511,
-		"fail": 14,
-		"notRun": 183,
-		"failByClass": {
-			"behavior": 14
-		}
+		"pass": 564,
+		"fail": 0,
+		"notRun": 144,
+		"failByClass": {}
 	},
 	"results": [
 		{
@@ -621,10 +619,7 @@
 		},
 		{
 			"id": "OT-141",
-			"result": "fail",
-			"class": "behavior",
-			"step": 2,
-			"detail": "step 2 [\"set\",\"c\",1]: k <- v: expected [[[\"PENDING\"],[\"RESOLVED\"]]] got [[[\"PENDING\"],[\"DATA\",1]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-142",
@@ -648,10 +643,7 @@
 		},
 		{
 			"id": "OT-147",
-			"result": "fail",
-			"class": "behavior",
-			"step": 2,
-			"detail": "step 2 [\"invalidate\",\"c\"]: k <- v: expected [[[\"PENDING\"],[\"RESOLVED\"]]] got [[[\"PENDING\"],[\"INVALIDATE\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-148",
@@ -671,10 +663,7 @@
 		},
 		{
 			"id": "OT-152",
-			"result": "fail",
-			"class": "behavior",
-			"step": 11,
-			"detail": "step 11 [\"set\",\"c\",true]: k <- v: expected [[[\"PENDING\"],[\"RESOLVED\"]]] got [[[\"PENDING\"],[\"DATA\",4]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-153",
@@ -682,89 +671,59 @@
 		},
 		{
 			"id": "OT-154",
-			"result": "fail",
-			"class": "behavior",
-			"step": 2,
-			"detail": "step 2 [\"batch\",[[\"invalidate\",\"c\"],[\"error\",\"s\",\"bad\"]]]: k <- v: expected [[[\"PENDING\"],[\"ERROR\",\"bad\"]]] got [[[\"PENDING\"],[\"INVALIDATE\"]],[[\"PENDING\"],[\"ERROR\",\"bad\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-155",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-156",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-157",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-158",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-159",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-160",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-161",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-162",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-163",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-164",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-165",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-166",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-167",
-			"result": "fail",
-			"class": "behavior",
-			"step": 6,
-			"detail": "step 6 [\"subscribe\",\"k\",\"v\"]: k <- v: expected [[[\"START\"],[\"DATA\",1]]] got [[[\"START\"],[\"DATA\",2]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-168",
@@ -776,35 +735,23 @@
 		},
 		{
 			"id": "OT-170",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-171",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-172",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-173",
-			"result": "fail",
-			"class": "behavior",
-			"step": 2,
-			"detail": "step 2 [\"set\",\"s\",1]: k <- v: expected [[[\"PENDING\"],[\"RESOLVED\"]]] got [[[\"PENDING\"],[\"DATA\",1]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-174",
-			"result": "fail",
-			"class": "behavior",
-			"step": 3,
-			"detail": "step 3 [\"batch\",[[\"invalidate\",\"c\"],[\"set\",\"c\",true],[\"set\",\"s\",2]]]: k <- v: expected [[[\"PENDING\"],[\"DATA\",2]]] got [[[\"PENDING\"],[\"INVALIDATE\"]],[[\"PENDING\"],[\"DATA\",2]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-175",
@@ -832,69 +779,47 @@
 		},
 		{
 			"id": "OT-181",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-182",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-183",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-184",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-185",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-186",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-187",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-188",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-189",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-190",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-191",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-192",
@@ -902,24 +827,15 @@
 		},
 		{
 			"id": "OT-193",
-			"result": "fail",
-			"class": "behavior",
-			"step": 4,
-			"detail": "step 4 [\"batch\",[[\"invalidate\",\"c\"],[\"error\",\"c\",\"bad\"]]]: k <- v: expected [[[\"PENDING\"],[\"ERROR\",\"bad\"]]] got [[[\"PENDING\"],[\"INVALIDATE\"]],[[\"PENDING\"],[\"ERROR\",\"bad\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-194",
-			"result": "fail",
-			"class": "behavior",
-			"step": 2,
-			"detail": "step 2 [\"invalidate\",\"c\"]: k <- v: expected [[[\"PENDING\"],[\"RESOLVED\"]]] got [[[\"PENDING\"],[\"INVALIDATE\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-195",
-			"result": "fail",
-			"class": "behavior",
-			"step": 4,
-			"detail": "step 4 [\"set\",\"c\",true]: k <- v: expected [[[\"PENDING\"],[\"RESOLVED\"]]] got [[[\"PENDING\"],[\"DATA\",1]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-196",
@@ -927,10 +843,7 @@
 		},
 		{
 			"id": "OT-197",
-			"result": "fail",
-			"class": "behavior",
-			"step": 9,
-			"detail": "step 9 [\"set\",\"c1\",true]: k <- a: expected [[[\"PENDING\"],[\"RESOLVED\"]]] got [[[\"PENDING\"],[\"DATA\",2]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-198",
@@ -938,102 +851,67 @@
 		},
 		{
 			"id": "OT-199",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-200",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-201",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-202",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-203",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-204",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-205",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-206",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-207",
-			"result": "fail",
-			"class": "behavior",
-			"step": 3,
-			"detail": "step 3 [\"invalidate\",\"c2\"]: k <- b: expected [[[\"PENDING\"],[\"RESOLVED\"]]] got [[[\"PENDING\"],[\"INVALIDATE\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-208",
-			"result": "fail",
-			"class": "behavior",
-			"step": 8,
-			"detail": "step 8 [\"batch\",[[\"invalidate\",\"c\"],[\"complete\",\"u\"]]]: k <- lost: expected [[[\"PENDING\"],[\"COMPLETE\"]]] got [[[\"PENDING\"],[\"INVALIDATE\"]],[[\"PENDING\"],[\"COMPLETE\"]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-209",
-			"result": "fail",
-			"class": "behavior",
-			"step": 5,
-			"detail": "step 5 [\"set\",\"c\",true]: k <- v: expected [[[\"PENDING\"],[\"RESOLVED\"]]] got [[[\"PENDING\"],[\"DATA\",2]]]; late <- v: expected [[[\"PENDING\"],[\"RESOLVED\"]]] got [[[\"PENDING\"],[\"DATA\",2]]]"
+			"result": "pass"
 		},
 		{
 			"id": "OT-210",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-211",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-212",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-213",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-214",
-			"result": "not-run",
-			"reason": "operator-not-shipped",
-			"detail": "pause: TS has no pause operator (the R-pause module of graphrefly:D828 is not ported yet)"
+			"result": "pass"
 		},
 		{
 			"id": "OT-215",
