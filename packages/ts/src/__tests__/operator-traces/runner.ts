@@ -4,10 +4,11 @@
  * graphrefly-ts:D191 (6). Test-only: nothing here is exported by the package.
  *
  * The runner builds each trace's nodes on one graph with the TS operators, runs its steps, and
- * compares what each sink received, receiver by receiver. It gives the time operators the timers
- * of a clock it owns (README "A clock it owns"; graphrefly-ts:D194 (4)), which only an `advance`
- * step moves, and a registry for a `restore` step, under which every node of a trace is rebuilt
- * from its op and args. The caller also installs vitest fake timers, so a host timer an operator
+ * compares what each sink received, receiver by receiver. It gives the time operators, and a
+ * retry's or a repeat's delay, the timers of a clock it owns (README "A clock it owns";
+ * graphrefly-ts:D194 (4)), which only an `advance` step moves; latestAsync the jobs it owns, which
+ * only a `resolve` or a `reject` step settles (README "Jobs it owns"); and a registry for a
+ * `restore` step, under which every node of a trace is rebuilt from its op and args. The caller also installs vitest fake timers, so a host timer an operator
  * might still start never fires by itself (see report.trace.ts).
  */
 import { vi } from "vitest";
@@ -35,6 +36,7 @@ import {
 	type GraphRestoreEntry,
 	graph,
 	last,
+	latestAsync,
 	type Message,
 	map,
 	merge,
@@ -205,9 +207,7 @@ const CALLBACK_NAMES: Readonly<Record<string, readonly string[]>> = {
  * (operators/README.md, root 313300e). An operator of TS that has a contract's name and is not
  * listed is named in the report as not the contract's.
  */
-export const NOT_SHIPPED: Readonly<Record<string, string>> = {
-	latestAsync: "TS has no latestAsync",
-};
+export const NOT_SHIPPED: Readonly<Record<string, string>> = {};
 
 /** TS operators that have a contract's name and are not the contract's. */
 export const NOT_THE_CONTRACTS: Readonly<Record<string, string>> = {};
@@ -298,6 +298,17 @@ interface Env {
 	readonly graph: () => Graph;
 	/** The clock whose timers the time operators run on. */
 	readonly clock: ManualClock;
+	/** The jobs latestAsync's `job` started, in start order, each under its node (README). */
+	readonly jobs: TraceJob[];
+}
+
+/** A job the runner owns: only a `resolve` or a `reject` step settles it. */
+interface TraceJob {
+	readonly node: string;
+	readonly input: unknown;
+	settled: boolean;
+	readonly resolve: (v: unknown) => void;
+	readonly reject: (e: unknown) => void;
 }
 
 function stateOf(env: Env, id: string): StateNode<unknown> {
@@ -362,6 +373,29 @@ function handler(args: Readonly<Record<string, unknown>>, env: Env): (e: unknown
 		if (returnsOn !== undefined && same(e, returnsOn[0])) return returnsOn[1];
 		return env.graph().find(args.to as string);
 	}) as (e: unknown) => never;
+}
+
+/**
+ * A latestAsync `f` `job` of node `node`: a promise only a resolve or reject step settles.
+ * `throwsOn` makes f throw in place of starting a job; `into` writes each input a job is started
+ * for to that state, and `aborts` each input whose job's signal was aborted.
+ */
+function job(
+	node: string,
+	args: Readonly<Record<string, unknown>>,
+	env: Env,
+): (v: unknown, signal: AbortSignal) => Promise<unknown> {
+	return (v, signal) => {
+		if ("throwsOn" in args && same(v, args.throwsOn)) throw new TraceCallbackError(v);
+		if (typeof args.into === "string") stateOf(env, args.into).set(v);
+		if (typeof args.aborts === "string") {
+			const aborts = args.aborts;
+			signal.addEventListener("abort", () => stateOf(env, aborts).set(v), { once: true });
+		}
+		return new Promise((resolve, reject) => {
+			env.jobs.push({ node, input: v, settled: false, resolve, reject });
+		});
+	};
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -478,6 +512,9 @@ function operatorFor(node: TraceNode, env: Env): Operator<unknown, unknown> {
 			return timeout(a.ms as number, { timers: env.clock.timers });
 		case "catchError":
 			return catchError(handler(a, env));
+		case "latestAsync":
+			if (a.f !== "job") throw new Refused(`callback ${String(a.f)} for latestAsync`);
+			return latestAsync(job(node.id, a, env));
 		case "derived": {
 			// As the inner of a retry or a repeat: the derived node's function as an operator.
 			const fn = derivedNodeFn(callback(a.f as string, a, env));
@@ -728,7 +765,7 @@ export async function runTrace(trace: Trace): Promise<TraceResult> {
 	}
 
 	let g = graph({ name: "trace", report: () => {} });
-	const env: Env = { graph: () => g, clock: manualClock() };
+	const env: Env = { graph: () => g, clock: manualClock(), jobs: [] };
 	const registry = registryFor(trace, env);
 	const subscriptions = new Map<string, () => void>();
 	let received: Received = [];
@@ -827,7 +864,15 @@ export async function runTrace(trace: Trace): Promise<TraceResult> {
 				// The package's own recipes too: a higher-order operator's inner slots carry one.
 				g = restoreGraph(checkpoint, { registry: { ...defaultRestoreRegistry, ...registry } });
 			} else if (step[0] === "resolve" || step[0] === "reject") {
-				throw new Refused(`step ${step[0]}: no job of this trace was started`);
+				// The oldest unsettled job the node started for that input (README); a job of the
+				// captured graph can still be settled, and nothing it sends is compared.
+				const [, node, input, outcome] = step;
+				const found = env.jobs.find((j) => j.node === node && !j.settled && same(j.input, input));
+				if (found === undefined)
+					throw new Refused(`${step[0]} of ${String(node)} for ${show(input)}: no such job`);
+				found.settled = true;
+				if (step[0] === "resolve") found.resolve(outcome);
+				else found.reject(outcome);
 			} else {
 				request(step);
 			}

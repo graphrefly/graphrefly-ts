@@ -11,6 +11,7 @@
 
 import { graphIdOf } from "../node/kernel.js";
 import type { OperatorHost } from "../node/node.js";
+import { type AsyncJob, latestAsync } from "./async.js";
 import type { GraphCheckpointJson } from "./checkpoint.js";
 import {
 	buffer,
@@ -288,6 +289,10 @@ export const mergeMapRestoreDescriptor = callbackConfig("mergeMap", "project", (
 export const concatMapRestoreDescriptor = callbackConfig("concatMap", "project", (p) =>
 	concatMap(p as ProjectFn),
 );
+/** latestAsync carries its job's definition ref under `config.f` (O-latestAsync@1). */
+export const latestAsyncRestoreDescriptor = callbackConfig("latestAsync", "f", (f) =>
+	latestAsync(f as AsyncJob<unknown, unknown>),
+);
 /** catchError carries its handler's definition ref under `config.handler` (O-catchError@1). */
 export const catchErrorRestoreDescriptor = callbackConfig("catchError", "handler", (h) =>
 	catchError(h as ErrorHandler<unknown>),
@@ -383,6 +388,7 @@ export const operatorRestoreRegistry: Readonly<Record<string, GraphRestoreEntry>
 	concatMap: concatMapRestoreDescriptor,
 	exhaustMap: exhaustMapRestoreDescriptor,
 	catchError: catchErrorRestoreDescriptor,
+	latestAsync: latestAsyncRestoreDescriptor,
 	[INNER_REF]: higherOrderInnerRestoreDescriptor,
 	interval: intervalRestoreDescriptor,
 	fromTimer: fromTimerRestoreDescriptor,

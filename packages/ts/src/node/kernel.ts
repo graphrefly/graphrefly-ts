@@ -70,10 +70,11 @@ function assertPayload(m: readonly unknown[]): void {
 const messageOf = (e: unknown): unknown => (e instanceof Error ? e.message : e);
 
 /**
- * R-failure@5: a throw's ERROR payload is the message of the error thrown, or the thrown value
- * itself; a value that cannot be an ERROR payload gives the empty string.
+ * @internal R-failure@5: a throw's ERROR payload is the message of the error thrown, or the thrown
+ * value itself; a value that cannot be an ERROR payload gives the empty string. latestAsync gives a
+ * failed job's ERROR the same payload (O-latestAsync@1).
  */
-function errorPayloadOf(e: unknown): unknown {
+export function errorPayloadOf(e: unknown): unknown {
 	const payload = messageOf(e);
 	return payload === undefined || typeof payload === "boolean" ? "" : payload;
 }

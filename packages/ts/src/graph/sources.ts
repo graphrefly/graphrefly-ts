@@ -937,6 +937,19 @@ export function interval(ms: number): Operator<never, number> {
 }
 
 /**
+ * @internal The async boundary of an operator that awaits a deferred result (latestAsync,
+ * O-latestAsync@1): `result`, a value or a thenable, settles later, through `ok` or `fail`, never
+ * in the caller's turn. Raw async lives here, in the sources layer (R-no-raw-async).
+ */
+export function settleLater<T>(
+	result: T | PromiseLike<T>,
+	ok: (value: T) => void,
+	fail: (error: unknown) => void,
+): void {
+	void Promise.resolve(result).then(ok, fail);
+}
+
+/**
  * Lift a Promise (or thenable) to a single-value stream: one DATA then COMPLETE, or ERROR on
  * rejection; the late emit is a later wave of its own. Optional `signal` aborts to ERROR.
  *

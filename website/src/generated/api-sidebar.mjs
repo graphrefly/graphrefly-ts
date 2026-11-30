@@ -241,6 +241,10 @@ export const apiSidebar = [
 		"collapsed": true,
 		"items": [
 			{
+				"label": "latestAsync()",
+				"link": "/api/latestasync"
+			},
+			{
 				"label": "withLatestFrom()",
 				"link": "/api/withlatestfrom"
 			},

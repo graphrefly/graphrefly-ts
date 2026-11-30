@@ -1,3 +1,4 @@
+export { type AsyncJob, latestAsync } from "../graph/async.js";
 export {
 	buffer,
 	bufferCount,

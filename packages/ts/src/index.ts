@@ -40,6 +40,7 @@ export {
 	restoreReactiveLog,
 	restoreReactiveMap,
 } from "./data-structures/persistence.js";
+export { type AsyncJob, latestAsync } from "./graph/async.js";
 export {
 	canonicalTopologyBytes,
 	canonicalTopologyJson,
