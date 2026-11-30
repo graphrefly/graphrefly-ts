@@ -1,3 +1,4 @@
+import { hostOfGraph } from "../graph/graph.js";
 import * as graphApi from "../graph/index.js";
 import * as publicApi from "../index.js";
 /**
@@ -62,10 +63,19 @@ describe("C-48: find, describe, observe and retain (R-graph-surface@2)", () => {
 	it("keeps a detached helper's published id stable when it becomes reachable again", () => {
 		const g = graph();
 		const source = g.state(1);
-		const result = g.initNode(debounce<number>(100_000), [source]);
+		// A helper the graph does not index, reachable only while `result` holds it by a rewire. (A
+		// debounce's inner no longer detaches: it is followed by the registered slot
+		// `<id>/inner`, graphrefly-ts:D193 (1).)
+		const held = hostOfGraph(g).node<number>([source], () => {});
+		const result = g.node([source], (ctx) => {
+			if (ctx.state.get() !== undefined) return;
+			ctx.state.set(true);
+			ctx.rewire([source, held]);
+		});
 		const stop = result.subscribe(() => {});
 		const id = g.describe().find((entry) => entry.id.startsWith("~"))!.id;
 		const helper = g.find(id)!;
+		expect(helper).toBe(held);
 		stop();
 		expect(g.describe().some((entry) => entry.id === id)).toBe(false);
 		expect(() => g.state(99, { name: id })).toThrow("claimed by a live helper");

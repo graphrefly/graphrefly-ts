@@ -23,6 +23,15 @@ import {
 	zip,
 } from "./combinators.js";
 import {
+	concatMap,
+	exhaustMap,
+	INNER_REF,
+	mergeMap,
+	type Project,
+	relay,
+	switchMap,
+} from "./higher-order.js";
+import {
 	distinctUntilChanged,
 	filter,
 	first,
@@ -254,6 +263,50 @@ export const concatRestoreDescriptor: GraphRecipeFactory<{ sources: string[] }> 
 		);
 	},
 };
+type ProjectFn = Project<unknown, unknown>;
+
+/** A mergeMap's saved capacity, `config.concurrent`: a positive integer, or null for no bound. */
+function concurrentOf(config: Record<string, GraphCheckpointJson>): number | undefined {
+	const value = config.concurrent;
+	if (value === null || value === undefined) return undefined;
+	if (typeof value !== "number")
+		throw new Error("restoreGraph: 'mergeMap' config.concurrent must be a number or null");
+	return value;
+}
+
+/** The higher-order operators carry their project's definition ref under `config.project`. */
+export const switchMapRestoreDescriptor = callbackConfig("switchMap", "project", (p) =>
+	switchMap(p as ProjectFn),
+);
+export const mergeMapRestoreDescriptor = callbackConfig("mergeMap", "project", (p, config) =>
+	mergeMap(p as ProjectFn, { concurrent: concurrentOf(config) }),
+);
+export const concatMapRestoreDescriptor = callbackConfig("concatMap", "project", (p) =>
+	concatMap(p as ProjectFn),
+);
+export const exhaustMapRestoreDescriptor = callbackConfig("exhaustMap", "project", (p) =>
+	exhaustMap(p as ProjectFn),
+);
+
+/**
+ * A higher-order operator's inner slot `<id>/inner<N>` (graphrefly-ts:D193 (1)): a relay of its one
+ * dependency, the node it follows, or of none when it is free; it takes no configuration. The operator's private state names
+ * the slots it holds, so a restore builds them again without calling project.
+ */
+export const higherOrderInnerRestoreDescriptor: GraphRecipeFactory<undefined> = {
+	ref: INNER_REF,
+	validateConfig(config) {
+		if (config !== undefined)
+			throw new Error(`restoreGraph: '${INNER_REF}' recipe does not accept config`);
+		return undefined;
+	},
+	build(_config, ctx) {
+		if (ctx.host.deps.length > 1)
+			throw new Error(`restoreGraph: '${INNER_REF}' follows one node, or none when it is free`);
+		return { fn: relay };
+	},
+};
+
 export const intervalRestoreDescriptor = numberConfig("interval", "ms", (ms) => interval(ms));
 export const emptyRestoreDescriptor = noConfig("empty", () => empty());
 export const neverRestoreDescriptor = noConfig("never", () => never());
@@ -315,6 +368,11 @@ export const operatorRestoreRegistry: Readonly<Record<string, GraphRestoreEntry>
 	takeUntil: takeUntilRestoreDescriptor,
 	buffer: bufferRestoreDescriptor,
 	bufferCount: bufferCountRestoreDescriptor,
+	switchMap: switchMapRestoreDescriptor,
+	mergeMap: mergeMapRestoreDescriptor,
+	concatMap: concatMapRestoreDescriptor,
+	exhaustMap: exhaustMapRestoreDescriptor,
+	[INNER_REF]: higherOrderInnerRestoreDescriptor,
 	interval: intervalRestoreDescriptor,
 	fromTimer: fromTimerRestoreDescriptor,
 	of: ofRestoreDescriptor,

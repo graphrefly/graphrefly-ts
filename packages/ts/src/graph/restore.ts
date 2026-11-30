@@ -921,7 +921,7 @@ function recipeContext(
 	const ctx: GraphRecipeContext = {
 		graph: out,
 		id,
-		host: hostOfGraph(out, deps),
+		host: hostOfGraph(out, deps, id),
 		make(recipe) {
 			const entry = registryGet(registry, recipe.ref);
 			if (!isFactory(entry))

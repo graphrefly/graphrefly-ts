@@ -24,7 +24,7 @@ import { constructionAcquisitions, type NodeAcquisition } from "../node/owned-ac
  */
 
 import type { Ctx, NodeFn } from "../ctx/types.js";
-import type { Kernel } from "../node/kernel.js";
+import { type Kernel, registeredGraphIdOf } from "../node/kernel.js";
 import {
 	hostOf,
 	hostOfKernel,
@@ -281,7 +281,11 @@ function makeInitNode<TIn, TOut>(
 ): Node<TOut> {
 	checkOperatorInputs(op, deps);
 	const instance = operatorInstance(op, deps);
-	const nodeHost = hostWithDeps(host, deps);
+	// The node's graph id, once its graph has registered it (graphrefly-ts:D193 (1)).
+	let made: Node<TOut> | undefined;
+	const nodeHost = hostWithDeps(host, deps, () =>
+		made === undefined ? undefined : registeredGraphIdOf(made as Node<unknown>),
+	);
 	const body = operatorNodeFn(op, nodeHost);
 	const setup = operatorSetup(op, nodeHost);
 	// D51: stamp the operator's real factory onto the node, so an inner the graph does not index is
@@ -295,7 +299,8 @@ function makeInitNode<TIn, TOut>(
 	};
 	if (acquired !== undefined) constructionAcquisitions.set(merged, acquired);
 	try {
-		return host.node<TOut>([...instance.deps], body, merged);
+		made = host.node<TOut>([...instance.deps], body, merged);
+		return made;
 	} finally {
 		constructionAcquisitions.delete(merged);
 	}
@@ -334,8 +339,8 @@ export function operatorNodeFn<TIn, TOut>(op: Operator<TIn, TOut>, host: Operato
 /** A callback, or a named definition of it that gives its operator a recipe (O-common@2). */
 export type Callback<F extends DefinedFn> = F | Definition<F>;
 
-/** The function of a callback, and its definition's ref when it has one. */
-function callbackParts<F extends DefinedFn>(
+/** @internal The function of a callback, and its definition's ref when it has one. */
+export function callbackParts<F extends DefinedFn>(
 	name: string,
 	cb: Callback<F>,
 ): { fn: F; ref: string | undefined } {

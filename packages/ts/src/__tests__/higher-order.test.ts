@@ -7,17 +7,12 @@ import { renderSnapshot } from "../graph/render.js";
  */
 
 import { describe, expect, it } from "vitest";
-import type { Ctx, Graph, Message, Node } from "../index.js";
+import type { Ctx, Graph, Message } from "../index.js";
 import { concatMap, exhaustMap, graph, mergeMap, repeat, switchMap } from "../index.js";
-import { recordOfNode } from "../node/node.js";
 import { collect } from "./helpers/collect.js";
 
 const data = (m: Message[]) =>
 	m.filter((x) => x[0] === "DATA").map((x) => (x as ["DATA", unknown])[1]);
-const coreOf = (n: Node<unknown>) => recordOfNode(n).kernel;
-
-/** How many nodes a graph's kernel has built (graphrefly-ts:D193: no dispatcher to count). */
-const builtIn = (n: Node<unknown>) => coreOf(n).created;
 
 /** A controllable inner source whose activation + deactivation (cancellation) are observable. */
 function subject(g: Graph) {
@@ -47,51 +42,8 @@ function subject(g: Graph) {
 }
 
 describe("mergeMap (D47 / R-request-order)", () => {
-	it("binds coerced runtime inners to the owning graph (B34b / D22)", () => {
-		const g = graph();
-		const s = g.node<number>([], null);
-		const op = g.initNode(
-			mergeMap((v: number) => [v, v + 1]),
-			[s],
-		);
-
-		const before = builtIn(op);
-		const { msgs } = collect(op);
-		s.set(1);
-
-		expect(builtIn(op)).toBeGreaterThan(before); // the fromAny/fromIter inner, in op's graph
-		expect(data(msgs)).toEqual([1, 2]);
-	});
-
-	it("does not let coercion-time user getters consume the graph core binding (B34b)", () => {
-		const g = graph();
-		const s = g.node<number>([], null);
-		const trapGraph = graph();
-		// Assigned inside the proxy trap, which control-flow narrowing cannot see.
-		let trapNode = null as object | null;
-		const target = {};
-		const thenKey = "th" + "en";
-		Object.defineProperty(target, thenKey, { value: () => undefined });
-		const input = new Proxy(target, {
-			get(target, prop, receiver) {
-				if (prop === thenKey && trapNode === null) trapNode = trapGraph.node<number>([], null);
-				return Reflect.get(target, prop, receiver);
-			},
-		}) as PromiseLike<number>;
-		const op = g.initNode(
-			mergeMap(() => input),
-			[s],
-		);
-
-		collect(op);
-		s.set(1);
-		const inner = op.deps[1];
-
-		expect(trapNode).not.toBeNull();
-		expect(coreOf(trapNode as unknown as Node<unknown>)).not.toBe(coreOf(op));
-		expect(inner).toBeDefined();
-		expect(coreOf(inner as Node<unknown>)).toBe(coreOf(op));
-	});
+	// A project returns a Node (O-common@2, graphrefly-ts:D191 (4)): no result is coerced to one.
+	// d817-operators.higher-order.test.ts holds the ERROR any other result gives (OT-705..OT-708).
 
 	it("keeps all inners live and interleaves their emissions; a completed inner is bounded", () => {
 		const g = graph();
@@ -166,8 +118,10 @@ describe("mergeMap (D47 / R-request-order)", () => {
 	});
 
 	it("rejects non-positive mergeMap concurrency", () => {
-		expect(() => mergeMap((v: number) => v, { concurrent: 0 })).toThrow(RangeError);
-		expect(() => mergeMap((v: number) => v, { concurrent: 1.5 })).toThrow(RangeError);
+		const g = graph();
+		const inner = g.state(0);
+		expect(() => mergeMap((_v: number) => inner, { concurrent: 0 })).toThrow(RangeError);
+		expect(() => mergeMap((_v: number) => inner, { concurrent: 1.5 })).toThrow(RangeError);
 	});
 
 	it("does not re-add a just-completed inner while draining bounded mergeMap queue", () => {
@@ -318,7 +272,7 @@ describe("mergeMap (D47 / R-request-order)", () => {
 		expect(msgs.some((m) => m[0] === "COMPLETE")).toBe(false);
 	});
 
-	it("inner DATA in the same wave before ERROR is forwarded before cleanup (D81)", () => {
+	it("an inner's ERROR ends it without that wave's DATA, and the inner is released (O-mergeMap@1, O-common@2)", () => {
 		const g = graph();
 		const a = subject(g);
 		const s = g.node([], null);
@@ -335,7 +289,7 @@ describe("mergeMap (D47 / R-request-order)", () => {
 			["ERROR", err],
 		]);
 
-		expect(data(msgs)).toEqual([10]);
+		expect(data(msgs)).toEqual([]);
 		expect(msgs.at(-1)).toEqual(["ERROR", err]);
 		expect(a.isDeactivated()).toBe(true);
 		expect(op.deps).toEqual([s]);
@@ -600,12 +554,13 @@ describe("higher-order — describe (D39 / D51): real factory name + LIVE inner 
 
 		s.set(1); // switchMap wires inner `a` as a live dep (deferred rewire drains)
 		const snap = renderSnapshot(g);
-		// sw's live deps now include the inner; the inner is auto-discovered as a REAL snapshot node.
+		// sw's live deps now include its inner slot sw/inner (graphrefly-ts:D193 (1)), a registered
+		// node that follows the node project returned.
 		const innerEdge = snap.edges.find((e) => e.to === "sw" && e.from !== "src");
-		expect(innerEdge).toBeDefined(); // a live edge inner→sw (truthful, not a dangling "?")
+		expect(innerEdge?.from).toBe("sw/inner"); // a live edge inner→sw (truthful, not a dangling "?")
 		const innerNode = snap.nodes.find((dn) => dn.id === innerEdge?.from);
-		expect(innerNode).toBeDefined(); // the inner IS emitted as a node (D51/B38 auto-discovery)
-		expect(innerNode?.deps).toEqual([]); // subject() has no live deps, so it remains a leaf.
+		expect(innerNode).toBeDefined();
+		expect(innerNode?.deps).toHaveLength(1); // the subject it follows
 		expect(snap.nodes.find((dn) => dn.id === "sw")?.deps).toContain("src"); // S still a live dep
 	});
 });

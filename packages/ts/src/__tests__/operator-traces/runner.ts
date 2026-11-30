@@ -22,6 +22,7 @@ import {
 	concat,
 	concatMap,
 	debounce,
+	defaultRestoreRegistry,
 	delay,
 	distinctUntilChanged,
 	exhaustMap,
@@ -727,7 +728,7 @@ export async function runTrace(trace: Trace): Promise<TraceResult> {
 					if (node.op === "derived") throw new Refused("replace of a derived node");
 					const op = operatorFor(node, env);
 					if (op === null) throw new Refused(`replace of ${node.op}`);
-					const host = hostOfGraph(g, deps);
+					const host = hostOfGraph(g, deps, a as string);
 					const setup = operatorSetup(op, host);
 					g.replace(a as string, deps, operatorNodeFn(op, host), {
 						recipe: recipeOf(node),
@@ -755,7 +756,8 @@ export async function runTrace(trace: Trace): Promise<TraceResult> {
 				for (const unsubscribe of subscriptions.values()) unsubscribe();
 				subscriptions.clear();
 				generation++;
-				g = restoreGraph(checkpoint, { registry });
+				// The package's own recipes too: a higher-order operator's inner slots carry one.
+				g = restoreGraph(checkpoint, { registry: { ...defaultRestoreRegistry, ...registry } });
 			} else if (step[0] === "resolve" || step[0] === "reject") {
 				throw new Refused(`step ${step[0]}: no job of this trace was started`);
 			} else {

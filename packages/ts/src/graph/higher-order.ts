@@ -1,92 +1,374 @@
 /**
- * Higher-order operators — switchMap / mergeMap / concatMap / exhaustMap
- * (D47 / R-request-order / CSP-2.7; per-language sugar, D6/D24, never in parity).
+ * Higher-order operators: switchMap, mergeMap, concatMap and exhaustMap (graphrefly-ts:D191 (4)).
  *
- * Each projects every outer value to an INNER source and flattens the inners' emissions. The
- * inner sources are wired as runtime DEPS through the node's own rewire (`ctx.rewire`) — NOT an
- * internal subscribe (D45 bans that; it would create a describe island). A rewire is a request:
- * it runs after the current wave ends (R-request-order), so a fn never changes its own
- * dependencies mid-run. An inner that COMPLETEs is rewired away → the released source
- * deactivates and runs its lifetime cleanup (R-lifetime): that is the cancellation /
- * abortInFlight basis (switchMap drops the superseded inner's WORK, not just its
- * output; mergeMap bounds memory). Built on the bare `node` primitive via the {@link Operator}
- * factory shape + the `g.initNode` funnel (D43), so the real factory name shows in describe.
+ * Written from the active root contracts O-switchMap@1, O-mergeMap@1, O-concatMap@1 and
+ * O-exhaustMap@1 and the common reading O-common@2, following reference/operators/higher-order.mjs
+ * at the pinned root commit. One body in four modes:
  *
- * Lifecycle folding (D47/D81): the manual COMPLETE and ERROR policies — the operator owns completion (emit COMPLETE only when the SOURCE is
- * done AND no inner is live / pending), and observes source/inner ERROR so it can remove every live
- * inner before emitting ERROR. Ending closes the operator's lifetime, which releases every
- * dependency, so each live inner still deactivates and runs its cleanup (R-lifetime).
+ *   outer ──► id ◄── id/inner, id/inner1, ... ◄── (the node each inner follows)
  *
- * Alignment: each run issues REMOVES before ADDS so the per-node FIFO drain keeps the operator's
- * tracked inner list aligned with the live dep order across the intermediate boundary waves (a
- * removed dep is silent — no settle — and applies before any added dep's push-on-subscribe wave).
+ * project(value) returns the inner Node to follow; any other result is the operator's ERROR, as a
+ * throw of project is (O-common@2). The operator keeps each inner it holds at a fixed path of its
+ * graph, `<id>/inner<N>`: a node that relays the followed node's DATA, built the first time and
+ * given the next one to follow by replace (graphrefly-ts:D193 (1)), since the kernel deletes no
+ * node. Its dependencies are its outer and the inner slots it holds: one ctx.rewire, asked for in
+ * the run and made after the wave (R-request-order), so what an inner holds when it is attached
+ * arrives as a wave of its own. No node is released: a slot it no longer holds stays in the graph,
+ * inactive, and is replaced to follow nothing until it is used again, so it keeps no ended or
+ * released inner in the graph's topology or in a checkpoint.
+ *
+ *   switch   holds the inner of the latest outer value. The new selection is applied first: what
+ *            the inner it supersedes delivers in that wave, DATA or ERROR, is not sent; its
+ *            INVALIDATE still retracts. An outer INVALIDATE releases the selection, also one that
+ *            came while the graph was saved. A value that projects to the node it follows
+ *            supersedes nothing.
+ *   merge    holds up to `concurrent` inners; further outer values wait in order, unprojected.
+ *   concat   merge with a capacity of one.
+ *   exhaust  holds one inner and drops the outer values that arrive while it does.
+ *
+ * In a run the held inners' DATA goes out first and the slots of those that ended are freed; then
+ * outer values are admitted. After the outer's COMPLETE the operator ends when it holds no inner,
+ * which also means that no value waits. An ERROR of the outer or of a held inner ends it without
+ * that wave's DATA and without calling project (O-common@2); a switch, in the wave of its selected
+ * inner's ERROR, calls project for the last outer value, since only the result says whether that
+ * inner is superseded.
+ *
+ * Policies: manual COMPLETE (an inner's COMPLETE frees a slot, and the outer's alone ends
+ * nothing), manual ERROR (a superseded inner's ERROR is not the operator's) and manual INVALIDATE
+ * (an outer INVALIDATE releases a switch's selection); every input's INVALIDATE retracts the
+ * output. What a run that throws had sent is dropped by the kernel (R-failure).
+ *
+ * The private state is JSON (the slot ids held, the waiting values, whether the outer completed),
+ * and each slot carries its recipe, so a checkpoint keeps the inners' identities and a restore
+ * builds them again without calling project (R-checkpoint).
  */
 
-import type { Ctx } from "../ctx/types.js";
-import type { Node, OperatorHost } from "../node/node.js";
-import { graphNodeIdOf } from "../node/runtime-accessors.js";
-import { errorPayload } from "../protocol/messages.js";
+import type { Ctx, CtxDep, NodeFn } from "../ctx/types.js";
+import { Node, nodeDefinition, type OperatorHost } from "../node/node.js";
+import { errorPayload, type Message } from "../protocol/messages.js";
 import { eachInputArray } from "./each-input-array.js";
-import { initNode, type Operator } from "./operators.js";
+import { type Graph, graphOfHost } from "./graph.js";
+import { type Callback, callbackParts, initNode, type Operator } from "./operators.js";
 import { fromAsyncIter, fromIter, fromPromise, type NodeInput, of } from "./sources.js";
 
 /**
- * Project an outer value to an inner source (a Node, Promise, (a)sync iterable, or scalar). It is
- * given the host of the operator's graph, in which it builds an inner of its own.
+ * Project an outer value to the inner Node to follow (O-common@2: any other result is the
+ * operator's ERROR). It is given the host of the operator's graph, in which it may build an inner
+ * of its own.
  */
-export type Project<TIn, TOut> = (value: TIn, host: OperatorHost) => NodeInput<TOut>;
+export type Project<TIn, TOut> = (value: TIn, host: OperatorHost) => Node<TOut>;
 
-type Mode = "merge" | "switch" | "concat" | "exhaust";
+type Mode = "switch" | "merge" | "exhaust";
 
 /** Options for {@link mergeMap}. */
 export interface MergeMapOptions {
 	/**
-	 * Maximum number of live inner deps at once. `undefined`/`Infinity` keeps the default
-	 * unbounded mergeMap behavior; finite values queue outer values until an inner COMPLETEs.
+	 * The capacity: how many inners it holds at once, a positive integer. `undefined` or
+	 * `Infinity` is no bound; with one, outer values beyond it wait in order, unprojected, and are
+	 * projected when admitted (O-mergeMap@1).
 	 */
 	readonly concurrent?: number;
 }
 
-/** Per-node bookkeeping (ctx.state): the live inner deps (aligned with deps[1..]) + pending queue. */
-interface MapState<TIn> {
-	inners: Node<unknown>[];
-	queue: TIn[]; // concatMap / bounded mergeMap pending values (lazy projection)
+/** The operator's private state: the inner slots it holds, the waiting outer values, the outer's end. */
+interface HigherOrderState {
+	inners: string[];
+	queue: unknown[];
 	sourceDone: boolean;
 }
 
-function uniqueNodes(nodes: readonly Node<unknown>[]): Node<unknown>[] {
-	const seen = new Set<Node<unknown>>();
-	const out: Node<unknown>[] = [];
-	for (const n of nodes) {
-		if (seen.has(n)) continue;
-		seen.add(n);
-		out.push(n);
-	}
-	return out;
+/** @internal An inner slot's ref in a recipe, and the function it is built with. */
+export const INNER_REF = "higherOrder.inner";
+
+/** @internal An inner slot's function: it sends its one dependency's DATA, array by array. */
+export const relay: NodeFn = (ctx) => {
+	const followed = ctx.deps[0]; // a free slot follows nothing
+	if (followed === undefined) return;
+	for (const w of followed.waves) if (w.length > 0) ctx.down(w.map((v): Message => ["DATA", v]));
+};
+
+/** The slot at position k of the operator node `id`: `<id>/inner`, `<id>/inner1`, ... */
+const slotId = (id: string, k: number): string => `${id}/inner${k === 0 ? "" : k}`;
+
+/** The graph and graph id the operator keeps its inner slots under. */
+function slotsOf(factory: string, host: OperatorHost): { g: Graph; id: string } {
+	const g = graphOfHost(host);
+	const id = host.id?.();
+	if (g === undefined || id === undefined)
+		throw new Error(
+			`${factory}: its node must be registered in a graph, which keeps its inners under its id`,
+		);
+	return { g, id };
+}
+
+/** O-common@2: project's result must be a Node. */
+function nodeOf(factory: string, result: unknown): Node<unknown> {
+	if (!(result instanceof Node))
+		throw new TypeError(`${factory}: project gave ${String(result)}, which is not a Node`);
+	return result;
+}
+
+function capacityOf(factory: string, concurrent: number | undefined): number {
+	if (concurrent === undefined || concurrent === Number.POSITIVE_INFINITY)
+		return Number.POSITIVE_INFINITY;
+	if (!Number.isInteger(concurrent) || concurrent < 1)
+		throw new RangeError(`${factory}: concurrent must be a positive integer or Infinity`);
+	return concurrent;
+}
+
+/** The shared body (reference/operators/higher-order.mjs `operator`). */
+function higherOrder<TIn, TOut>(
+	factory: string,
+	mode: Mode,
+	project: Callback<Project<TIn, TOut>>,
+	bound: number,
+	config: Record<string, number | null> = {},
+): Operator<TIn, TOut> {
+	const { fn: projectFn, ref } = callbackParts(factory, project);
+	const body = (ctx: Ctx, host: OperatorHost): void => {
+		const st = ctx.state.get<HigherOrderState>() ?? { inners: [], queue: [], sourceDone: false };
+		const source = ctx.deps[0] as CtxDep;
+		let inners = st.inners;
+		let queue = st.queue;
+		let changed = false;
+		const values = source.waves.flat() as TIn[];
+		const placed = new Map<string, Node<unknown>>();
+
+		if (ctx.deps.some((d) => d.invalidated)) ctx.down([["INVALIDATE"]]);
+		// A slot it no longer holds is replaced to follow nothing, so that it keeps no hold on an
+		// inner that has ended or been released: the kernel deletes no node, and a slot that kept
+		// following such an inner would keep it in the graph's topology and in a checkpoint.
+		const free = (kept: readonly string[]) => {
+			const gone = st.inners.filter((slot) => !kept.includes(slot) && !placed.has(slot));
+			if (gone.length === 0) return;
+			const { g } = slotsOf(factory, host);
+			for (const slot of gone) g.replace(slot, [], relay, { recipe: { ref: INNER_REF } });
+		};
+		if (source.terminal?.kind === "error") {
+			free([]);
+			ctx.down([["ERROR", source.terminal.error]]);
+			return;
+		}
+
+		// What each held slot follows. A slot given a node in this run is replaced only after the
+		// wave (R-request-order), so this run's placements are read from here.
+		const follows = (slot: string): Node<unknown> | undefined => {
+			const now = placed.get(slot);
+			if (now !== undefined) return now;
+			const node = slotsOf(factory, host).g.find(slot);
+			return node === undefined ? undefined : nodeDefinition(node).deps[0];
+		};
+		const holds = (next: Node<unknown>) => inners.some((slot) => follows(slot) === next);
+		const project = (v: TIn) => nodeOf(factory, projectFn(v, host));
+		const place = (k: number, next: Node<unknown>): string => {
+			const { g, id } = slotsOf(factory, host);
+			const slot = slotId(id, k);
+			const recipe = { ref: INNER_REF };
+			if (g.find(slot) === undefined)
+				g.node([next], relay, { name: slot, factory: "inner", recipe });
+			else g.replace(slot, [next], relay, { recipe });
+			placed.set(slot, next);
+			return slot;
+		};
+
+		// switch: the selection is settled before anything of the held inner is sent.
+		let selected: Node<unknown> | undefined;
+		if (mode === "switch") {
+			// A restored switch's first run (ctx.seed): an outer that holds no value now was
+			// invalidated while the graph was saved, which releases the selection too. The output
+			// stays (R-checkpoint).
+			if (source.invalidated || (ctx.seed !== undefined && !source.has)) {
+				changed = inners.length > 0;
+				inners = [];
+			}
+			if (values.length > 0) {
+				const next = project(values[values.length - 1] as TIn);
+				if (!holds(next)) selected = next;
+			}
+			if (selected !== undefined) inners = [];
+		}
+
+		// The held inners, in the order they were accepted: an ERROR ends the operator, DATA goes
+		// out, and one that ended frees its slot.
+		const held = inners
+			.map((slot) => ctx.deps.find((d) => d.id === slot))
+			.filter((d): d is CtxDep => d !== undefined);
+		const error = held.find((d) => d.terminal?.kind === "error")?.terminal;
+		if (error?.kind === "error") {
+			free([]);
+			ctx.down([["ERROR", error.error]]);
+			return;
+		}
+		for (const d of held)
+			for (const w of d.waves) if (w.length > 0) ctx.down(w.map((v): Message => ["DATA", v]));
+		const ended = new Set(held.filter((d) => d.terminal !== undefined).map((d) => d.id));
+		if (ended.size > 0) {
+			inners = inners.filter((slot) => !ended.has(slot));
+			changed = true;
+		}
+
+		if (selected !== undefined) {
+			inners = [place(0, selected)];
+			changed = true;
+		} else if (mode === "exhaust") {
+			if (inners.length === 0 && values.length > 0) queue = [values[0]];
+		} else if (mode === "merge") {
+			queue = [...queue, ...values];
+		}
+		while (queue.length > 0 && inners.length < bound) {
+			const next = project(queue[0] as TIn);
+			queue = queue.slice(1);
+			if (holds(next)) continue;
+			// The first slot not held. One whose inner ended in this wave is free; replacing it
+			// sends the operator its new value, and the rewire below keeps it in place.
+			const { id } = slotsOf(factory, host);
+			const taken = new Set(inners);
+			let k = 0;
+			while (taken.has(slotId(id, k))) k += 1;
+			inners = [...inners, place(k, next)];
+			changed = true;
+		}
+
+		const sourceDone = st.sourceDone || source.terminal !== undefined;
+		ctx.state.set<HigherOrderState>({ inners, queue, sourceDone });
+		if (changed) {
+			const g = inners.length > 0 ? slotsOf(factory, host).g : undefined;
+			ctx.rewire([
+				host.deps[0] as Node<unknown>,
+				...inners.map((slot) => g?.find(slot) as Node<unknown>),
+			]);
+		}
+		free(inners); // after the rewire, which releases those slots first
+		// A waiting value implies a held inner.
+		if (sourceDone && inners.length === 0) ctx.down([["COMPLETE"]]);
+	};
+	return {
+		factory,
+		inputs: 1,
+		...(ref === undefined ? {} : { recipe: { ref: factory, config: { project: ref, ...config } } }),
+		opts: { complete: "manual", error: "manual", invalidate: "manual" },
+		body,
+	};
 }
 
 /**
- * R-request-order: the operator's dependencies are its source and the inners it holds; one rewire
- * per run gives the node that whole list, so the held inners stay aligned with deps[1..].
+ * switchMap: follow the inner Node that `project` returns for the latest outer value, releasing
+ * the one before it, and send the selected inner's DATA (O-switchMap@1). After the outer's
+ * COMPLETE it ends when the selected inner ends, or at once when none is selected. An inner's
+ * ERROR, the outer's ERROR, a throw from project or a result that is not a Node ends it with ERROR.
+ *
+ * Only the last outer value of a wave is projected, and the new selection is applied first: what
+ * the superseded inner delivers in that wave is not sent, though its INVALIDATE still retracts. An
+ * outer value that projects to the node already followed supersedes nothing. An outer INVALIDATE
+ * retracts the output and releases the selection; the selected inner's INVALIDATE retracts it and
+ * the inner stays attached.
+ *
+ * @param project - Gives the inner Node for an outer value, or a `define()` definition of such a
+ *   function, which gives the operator a recipe (R-checkpoint).
+ * @returns An operator over one outer node.
+ * @category operators
+ * @example
+ * ```ts
+ * import { graph } from "@graphrefly/ts/graph";
+ * import { switchMap } from "@graphrefly/ts/operators";
+ *
+ * const g = graph();
+ * const tabs = { a: g.state("A"), b: g.state("B") };
+ * const tab = g.state<"a" | "b">("a");
+ * const view = g.initNode(switchMap((t: "a" | "b") => tabs[t]), [tab], { name: "view" });
+ * ```
  */
-function rewireToInners(ctx: Ctx, host: OperatorHost, inners: readonly Node<unknown>[]): void {
-	ctx.rewire([host.deps[0] as Node<unknown>, ...uniqueNodes(inners)]);
+export function switchMap<TIn, TOut>(project: Callback<Project<TIn, TOut>>): Operator<TIn, TOut> {
+	return higherOrder("switchMap", "switch", project, 1);
 }
 
-function cleanupAllInners<TIn>(ctx: Ctx, host: OperatorHost, st: MapState<TIn>): void {
-	if (st.inners.length > 0) rewireToInners(ctx, host, []);
-	st.inners = [];
-	st.queue.length = 0;
-	st.sourceDone = true;
-	ctx.state.set(st);
+/**
+ * mergeMap: project every outer value to an inner Node and send the DATA of every inner it holds
+ * (O-mergeMap@1). An outer value that projects to a node it already holds adds no inner and takes
+ * no slot. With a capacity (`concurrent`), outer values beyond it wait in order, unprojected, and
+ * are projected only when admitted. After the outer's COMPLETE it ends when the accepted work is
+ * done. An inner's ERROR, the outer's ERROR, a throw from project or a result that is not a Node
+ * ends it with ERROR; of two inners that end with ERROR in one wave, the one accepted first gives
+ * it.
+ *
+ * In a run it first sends the DATA of the inners it holds and frees the slots of those that ended,
+ * then admits outer values in order. An outer INVALIDATE retracts the output; held inners keep
+ * running and waiting values stay. An inner's INVALIDATE retracts the output and the inner keeps
+ * its slot.
+ *
+ * @param project - Gives the inner Node for an outer value, or a `define()` definition of one.
+ * @param opts - `concurrent`: the capacity, a positive integer; none is no bound.
+ * @returns An operator over one outer node.
+ * @category operators
+ * @example
+ * ```ts
+ * import { graph } from "@graphrefly/ts/graph";
+ * import { mergeMap } from "@graphrefly/ts/operators";
+ *
+ * const g = graph();
+ * const feeds = { a: g.state(1), b: g.state(2) };
+ * const pick = g.state<"a" | "b">("a");
+ * const all = g.initNode(mergeMap((k: "a" | "b") => feeds[k], { concurrent: 2 }), [pick], {
+ *   name: "all",
+ * });
+ * ```
+ */
+export function mergeMap<TIn, TOut>(
+	project: Callback<Project<TIn, TOut>>,
+	opts: MergeMapOptions = {},
+): Operator<TIn, TOut> {
+	const bound = capacityOf("mergeMap", opts.concurrent);
+	return higherOrder("mergeMap", "merge", project, bound, {
+		concurrent: bound === Number.POSITIVE_INFINITY ? null : bound, // JSON has no Infinity
+	});
 }
 
-function firstErrorTerminal(ctx: Ctx): unknown {
-	for (let i = 0; i < ctx.deps.length; i++) {
-		const terminal = ctx.deps[i].terminal;
-		if (terminal?.kind === "error") return terminal?.kind === "error" ? terminal.error : undefined;
-	}
-	return undefined;
+/**
+ * concatMap: hold one inner at a time (O-concatMap@1). It projects an outer value when no inner is
+ * held, and keeps later outer values in order, unprojected, until the held inner ends. After the
+ * outer's COMPLETE it ends when the accepted work is done. An inner's ERROR, the outer's ERROR, a
+ * throw from project or a result that is not a Node ends it with ERROR.
+ *
+ * @param project - Gives the inner Node for an outer value, or a `define()` definition of one.
+ * @returns An operator over one outer node.
+ * @category operators
+ * @example
+ * ```ts
+ * import { graph } from "@graphrefly/ts/graph";
+ * import { concatMap } from "@graphrefly/ts/operators";
+ *
+ * const g = graph();
+ * const jobs = { a: g.state(1), b: g.state(2) };
+ * const next = g.state<"a" | "b">("a");
+ * const inTurn = g.initNode(concatMap((k: "a" | "b") => jobs[k]), [next], { name: "inTurn" });
+ * ```
+ */
+export function concatMap<TIn, TOut>(project: Callback<Project<TIn, TOut>>): Operator<TIn, TOut> {
+	return higherOrder("concatMap", "merge", project, 1);
+}
+
+/**
+ * exhaustMap: project an outer value only when it holds no inner, and ignore outer values that
+ * arrive while one is held (O-exhaustMap@1). After the outer's COMPLETE it ends when the held inner
+ * ends, or at once when none is held. An inner's ERROR, the outer's ERROR, a throw from project or
+ * a result that is not a Node ends it with ERROR.
+ *
+ * @param project - Gives the inner Node for an outer value, or a `define()` definition of one.
+ * @returns An operator over one outer node.
+ * @category operators
+ * @example
+ * ```ts
+ * import { graph } from "@graphrefly/ts/graph";
+ * import { exhaustMap } from "@graphrefly/ts/operators";
+ *
+ * const g = graph();
+ * const runs = { a: g.state(1), b: g.state(2) };
+ * const click = g.state<"a" | "b">("a");
+ * const busy = g.initNode(exhaustMap((k: "a" | "b") => runs[k]), [click], { name: "busy" });
+ * ```
+ */
+export function exhaustMap<TIn, TOut>(project: Callback<Project<TIn, TOut>>): Operator<TIn, TOut> {
+	return higherOrder("exhaustMap", "exhaust", project, 1);
 }
 
 function fromAnyInCtx<T>(host: OperatorHost, input: NodeInput<T>): Node<unknown> {
@@ -119,243 +401,6 @@ function isNode(x: unknown): x is Node {
 
 function isThenable(x: unknown): x is PromiseLike<unknown> {
 	return x != null && typeof (x as PromiseLike<unknown>).then === "function";
-}
-
-function normalizeConcurrent(factory: string, concurrent: number | undefined): number {
-	if (concurrent === undefined || concurrent === Number.POSITIVE_INFINITY) {
-		return Number.POSITIVE_INFINITY;
-	}
-	if (!Number.isInteger(concurrent) || concurrent < 1) {
-		throw new RangeError(`${factory}: concurrent must be a positive integer or Infinity`);
-	}
-	return concurrent;
-}
-
-/**
- * The shared higher-order machinery. The operator depends on the source S at index 0; inner
- * sources occupy indices 1.. (added/removed at runtime via ctx.rewire). The body is
- * SELF-CATCHING (D30) and re-supplies itself on every rewire (the initNode wrap covers only the
- * first run; the re-supplied fn must stay self-catching).
- */
-function mapOperator<TIn, TOut>(
-	factory: string,
-	project: Project<TIn, TOut>,
-	mode: Mode,
-	opts: { concurrent?: number } = {},
-): Operator<TIn, TOut> {
-	const maxConcurrent = normalizeConcurrent(factory, opts.concurrent);
-	const body = (ctx: Ctx, host: OperatorHost): void => {
-		let st: MapState<TIn> | undefined;
-		try {
-			st = (ctx.state.get<MapState<TIn>>() ?? {
-				inners: [],
-				queue: [],
-				sourceDone: false,
-			}) as MapState<TIn>;
-			let inners = st.inners;
-			const queue = st.queue;
-
-			// An inner is found among ctx.deps by its id, not by its place: a rewire asked for in an
-			// earlier run may not have run yet (R-request-order), so the held inners and deps[1..] can
-			// differ for a run.
-			const placeOf = new Map<string, number>();
-			for (let i = 1; i < ctx.deps.length; i++) placeOf.set(ctx.deps[i].id, i);
-			const held = (inner: Node<unknown>) => placeOf.get(graphNodeIdOf(inner));
-
-			// 1. forward the DATA of the inners it holds this wave.
-			for (const inner of uniqueNodes(inners)) {
-				const at = held(inner);
-				if (at !== undefined)
-					eachInputArray(ctx, at, (v, out) => {
-						out.push(["DATA", v]);
-					});
-			}
-
-			// D81: source ERROR / inner ERROR are terminal operator edges. Detach live inners first,
-			// then emit ERROR. Same-wave inner DATA that preceded the terminal is forwarded above.
-			// Do not send COMPLETE/ERROR to those inner sources.
-			const terminalError = firstErrorTerminal(ctx);
-			if (terminalError !== undefined) {
-				cleanupAllInners(ctx, host, st);
-				ctx.down([["ERROR", terminalError]]);
-				return;
-			}
-
-			if (ctx.deps[0].terminal?.kind === "complete") st.sourceDone = true;
-
-			// 2. drop inners that terminated this/any wave (bounding); `inners` aligns with deps[1..].
-			const toRemove: Node<unknown>[] = [];
-			const survivors: Node<unknown>[] = [];
-			for (const inner of inners) {
-				const at = held(inner);
-				if (at !== undefined && ctx.deps[at].terminal?.kind === "complete") toRemove.push(inner);
-				else survivors.push(inner);
-			}
-			inners = survivors;
-
-			// 3. project the source's new value(s) per mode.
-			const toAdd: Node<unknown>[] = [];
-			const make = (v: TIn): Node<unknown> => fromAnyInCtx(host, project(v, host));
-			const isRemovedThisWave = (inner: Node<unknown>): boolean => toRemove.includes(inner);
-			const canTrackInner = (inner: Node<unknown>): boolean =>
-				!inners.includes(inner) && !isRemovedThisWave(inner);
-			const enqueueMerge = (v: TIn) => {
-				if (maxConcurrent === Number.POSITIVE_INFINITY && queue.length === 0) {
-					const inner = make(v);
-					// a projector returning an ALREADY-LIVE Node is already merged: rewire to is
-					// set-idempotent, so double-tracking it in `inners` would desync the
-					// inners[i] <-> deps[i+1] map permanently. Skip the duplicate.
-					if (!canTrackInner(inner)) return;
-					inners.push(inner);
-					toAdd.push(inner);
-					return;
-				}
-				queue.push(v);
-			};
-			const drainMergeQueue = () => {
-				while (queue.length > 0 && inners.length < maxConcurrent) {
-					const inner = make(queue.shift() as TIn);
-					if (!canTrackInner(inner)) continue;
-					inners.push(inner);
-					toAdd.push(inner);
-				}
-			};
-			const sb = (ctx.deps[0].waves.length === 0 ? null : ctx.deps[0].waves.flat()) as
-				| readonly TIn[]
-				| null;
-			if (sb && sb.length > 0) {
-				if (mode === "switch") {
-					// switch to the latest value: cancel every current inner EXCEPT a (re-projected)
-					// already-live one — the dep set is unique, so removing+re-adding the same Node
-					// would needlessly tear down + re-subscribe it. Superseded sources torn down.
-					const inner = make(sb[sb.length - 1]);
-					for (const live of inners) if (live !== inner) toRemove.push(live);
-					if (isRemovedThisWave(inner)) {
-						inners = [];
-					} else {
-						if (!inners.includes(inner)) toAdd.push(inner);
-						inners = [inner];
-					}
-				} else if (mode === "merge") {
-					for (const v of sb) {
-						enqueueMerge(v);
-					}
-				} else if (mode === "concat") {
-					for (const v of sb) queue.push(v); // lazy: project on activation
-				} else {
-					// exhaust: ignore the source while an inner is active.
-					if (inners.length === 0) {
-						const inner = make(sb[0]);
-						if (canTrackInner(inner)) {
-							inners.push(inner);
-							toAdd.push(inner);
-						}
-					}
-				}
-			}
-
-			// 3a. bounded mergeMap: drain queued outer values as inner COMPLETEs free slots.
-			if (mode === "merge" && queue.length > 0) drainMergeQueue();
-
-			// 3b. concat: activate the queue head when the single slot is free.
-			if (mode === "concat" && inners.length === 0 && toAdd.length === 0 && queue.length > 0) {
-				const inner = make(queue.shift() as TIn);
-				if (canTrackInner(inner)) {
-					inners.push(inner);
-					toAdd.push(inner);
-				}
-			}
-
-			ctx.state.set({ inners, queue, sourceDone: st.sourceDone });
-
-			// 4. one rewire to the source and the held inners, when they changed.
-			if (toRemove.length > 0 || toAdd.length > 0) rewireToInners(ctx, host, inners);
-
-			// 5. completion: the SOURCE is done AND nothing is live or pending → COMPLETE (D47 folding;
-			//    a queued/just-added inner keeps it open). If terminal output happens in a wave that
-			//    also queued cleanup rewire, D62 still drains that queue after terminal.
-			if (st.sourceDone && inners.length === 0 && toAdd.length === 0 && queue.length === 0) {
-				ctx.down([["COMPLETE"]]);
-			}
-		} catch (e) {
-			if (st) cleanupAllInners(ctx, host, st);
-			ctx.down([["ERROR", errorPayload(e, "projector threw without a valid error payload")]]); // D30/D81: a throwing projector → cleanup inners, then ERROR
-		}
-	};
-
-	return {
-		factory,
-		body,
-		// D47/D81 folding: the operator owns completion + terminal ERROR cleanup.
-		opts: { complete: "manual", error: "manual" },
-	};
-}
-
-/**
- * switchMap: project each source value to an inner; on a new source value, CANCEL the in-flight
- * inner (its source deactivates — abortInFlight) and switch to the new one. Only the current
- * inner's emissions are forwarded.
- * @param project - project value used by the helper.
- * @returns A `Operator<TIn, TOut>` value.
- * @category operators
- * @example
- * ```ts
- * import { switchMap } from "@graphrefly/ts/operators";
- * ```
- */
-export function switchMap<TIn, TOut>(project: Project<TIn, TOut>): Operator<TIn, TOut> {
-	return mapOperator("switchMap", project, "switch");
-}
-
-/**
- * mergeMap: project each source value to an inner and keep ALL inners live,
- * interleaving their emissions. A completed inner is removed (memory bounding). On source/inner
- * ERROR or projector failure, every live inner is removed before the operator emits ERROR (D81).
- * @param project - project value used by the helper.
- * @param opts - Options that configure the helper.
- * @returns A `Operator<TIn, TOut>` value.
- * @category operators
- * @example
- * ```ts
- * import { mergeMap } from "@graphrefly/ts/operators";
- * ```
- */
-export function mergeMap<TIn, TOut>(
-	project: Project<TIn, TOut>,
-	opts: MergeMapOptions = {},
-): Operator<TIn, TOut> {
-	return mapOperator("mergeMap", project, "merge", opts);
-}
-
-/**
- * concatMap: project each source value to an inner, but run AT MOST ONE inner at a time — queue
- * later source values (lazy projection) and activate the next only when the active inner COMPLETEs.
- * Preserves source order.
- * @param project - project value used by the helper.
- * @returns A `Operator<TIn, TOut>` value.
- * @category operators
- * @example
- * ```ts
- * import { concatMap } from "@graphrefly/ts/operators";
- * ```
- */
-export function concatMap<TIn, TOut>(project: Project<TIn, TOut>): Operator<TIn, TOut> {
-	return mapOperator("concatMap", project, "concat");
-}
-
-/**
- * exhaustMap: while an inner is active, DROP new source values; project the next source value only
- * after the active inner COMPLETEs.
- * @param project - project value used by the helper.
- * @returns A `Operator<TIn, TOut>` value.
- * @category operators
- * @example
- * ```ts
- * import { exhaustMap } from "@graphrefly/ts/operators";
- * ```
- */
-export function exhaustMap<TIn, TOut>(project: Project<TIn, TOut>): Operator<TIn, TOut> {
-	return mapOperator("exhaustMap", project, "exhaust");
 }
 
 /** Per-node bookkeeping for {@link repeat}: the round index + the current live inner. */

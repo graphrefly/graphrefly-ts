@@ -32,6 +32,7 @@ import {
 	isNodeActiveForRelease,
 	isNodeRuntimeQuiescentForRelease,
 	isNodeRuntimeReleased,
+	kernelOfHost,
 	makeNode,
 	Node,
 	type NodeOptions,
@@ -1174,9 +1175,23 @@ export function environmentOfGraph(g: Graph): EnvironmentDrivers {
  * @internal The operator host of a graph (graphrefly-ts:D193 (3), (5)): its environment drivers and
  * a way to build nodes in it, for adapters, restores and helpers that build on a graph.
  */
-export function hostOfGraph(g: Graph, deps: readonly Node<unknown>[] = []): OperatorHost {
+export function hostOfGraph(
+	g: Graph,
+	deps: readonly Node<unknown>[] = [],
+	id?: string,
+): OperatorHost {
 	const host = hostOfKernel((g as unknown as { _core: Kernel })._core);
-	return deps.length === 0 ? host : hostWithDeps(host, deps);
+	if (deps.length === 0 && id === undefined) return host;
+	return hostWithDeps(host, deps, id === undefined ? undefined : () => id);
+}
+
+/**
+ * @internal The graph an operator host builds in, for an operator that keeps inner nodes at fixed
+ * paths of its graph (graphrefly-ts:D193 (1)); undefined for a kernel no graph owns.
+ */
+export function graphOfHost(host: OperatorHost): Graph | undefined {
+	const kernel = kernelOfHost(host);
+	return kernel === undefined ? undefined : graphsByCore.get(kernel);
 }
 
 // R-invocation@3: registered nodes and graph-bound helpers share describe's identity resolver.

@@ -177,9 +177,17 @@ export interface OperatorHost {
 	readonly deps: readonly Node<unknown>[];
 	/** Build a node in this graph: a state with no dependencies and no function, else computed. */
 	node<T>(deps: readonly Node<unknown>[], fn: NodeFn | null, opts?: NodeOptions<T>): Node<T>;
+	/**
+	 * The graph id of the operator's own node, once its graph has registered it; undefined for a
+	 * node its graph does not index. An operator that keeps inner nodes at fixed paths names them
+	 * after it (graphrefly-ts:D193 (1)).
+	 */
+	readonly id?: () => string | undefined;
 }
 
 const hosts = new WeakMap<Kernel, OperatorHost>();
+/** The kernel each host builds in, for the graph layer (graphOfHost). */
+const hostKernels = new WeakMap<OperatorHost, Kernel>();
 
 /** @internal The host of a kernel's graph. */
 export function hostOfKernel(kernel: Kernel): OperatorHost {
@@ -193,19 +201,33 @@ export function hostOfKernel(kernel: Kernel): OperatorHost {
 			node: (deps, fn, opts = {}) => makeNode(kernel, deps, fn, opts),
 		};
 		hosts.set(kernel, host);
+		hostKernels.set(host, kernel);
 	}
 	return host;
 }
 
-/** @internal `host` for a node built over `deps`. */
-export function hostWithDeps(host: OperatorHost, deps: readonly Node<unknown>[]): OperatorHost {
-	return {
+/** @internal `host` for a node built over `deps`, whose graph id `id` gives once it has one. */
+export function hostWithDeps(
+	host: OperatorHost,
+	deps: readonly Node<unknown>[],
+	id?: () => string | undefined,
+): OperatorHost {
+	const out: OperatorHost = {
 		get environment() {
 			return host.environment;
 		},
 		deps: [...deps],
 		node: host.node,
+		...(id === undefined ? {} : { id }),
 	};
+	const kernel = hostKernels.get(host);
+	if (kernel !== undefined) hostKernels.set(out, kernel);
+	return out;
+}
+
+/** @internal The kernel a host builds in. */
+export function kernelOfHost(host: OperatorHost): Kernel | undefined {
+	return hostKernels.get(host);
 }
 
 /** @internal The host of the graph a node belongs to (R-graph-domain@3). */
