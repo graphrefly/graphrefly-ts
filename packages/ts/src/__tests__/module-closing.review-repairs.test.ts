@@ -192,13 +192,17 @@ describe("review of 98b91f0a: managed-cloud late in-flight work", () => {
 });
 
 /**
- * Re-review of 9dd41e88: work that finishes inside the close's in-flight wait still replies and
- * records, since the transport is closed only after that wait; only work that outlives it is cut.
+ * Review of d4f69db4 and the user's choice of 2026-12-01 (graphrefly-ts:D195 (4), "When closing
+ * begins"): every module stops sending when closing begins. Work already running may finish its
+ * store call and record the result; what the store commits that the runtime no longer acts on is
+ * recorded, not dropped.
  */
-describe("re-review of 9dd41e88: work finishing inside the in-flight wait", () => {
-	it("a heartbeat whose store reply lands inside the wait is answered", async () => {
+describe("D195 (4): sends stop when closing begins; committed results are recorded", () => {
+	it("a heartbeat whose store reply lands inside the wait is recorded but not answered", async () => {
 		const store = new HeldStore();
 		const { runtime, transport } = await claimed(store);
+		const facts: { state: string }[] = [];
+		spyWrites(runtime.lifecycle as unknown as Node<{ state: string }>, facts);
 		store.holdHeartbeat = true;
 		transport.onMessage?.({ kind: "heartbeat", messageId: "message:heartbeat:1", ...lease });
 		await settle();
@@ -207,10 +211,11 @@ describe("re-review of 9dd41e88: work finishing inside the in-flight wait", () =
 		await settle();
 		store.heldHeartbeat?.();
 		await disposing;
-		expect(transport.sent.slice(sent).map((m) => m.kind)).toEqual(["accepted"]);
+		expect(transport.sent.slice(sent)).toEqual([]);
+		expect(facts.map((f) => f.state)).toContain("heartbeat-current");
 	});
 
-	it("a cancellation persisted inside the wait is sent, and dispatched is written only with the send", async () => {
+	it("a cancellation persisted once closing began is not sent and not called dispatched", async () => {
 		const store = new HeldStore();
 		const { runtime, transport, cancels } = await claimed(store);
 		const postures: { state: string }[] = [];
@@ -223,24 +228,111 @@ describe("re-review of 9dd41e88: work finishing inside the in-flight wait", () =
 		await settle();
 		store.heldCancel?.();
 		await disposing;
-		expect(transport.sent.slice(sent).map((m) => m.kind)).toEqual(["cancel"]);
-		expect(postures.map((p) => p.state)).toEqual(["persisted-pending", "dispatched-unconfirmed"]);
+		expect(transport.sent.slice(sent)).toEqual([]);
+		expect(postures.map((p) => p.state)).toEqual(["persisted-pending"]);
 	});
 
-	it("a cancellation persisted after the wait's bound sends nothing and writes no dispatched posture", async () => {
-		const store = new HeldStore();
-		const { runtime, transport, cancels } = await claimed(store);
-		const postures: { state: string }[] = [];
-		spyWrites(runtime.cancellations as unknown as Node<{ state: string }>, postures);
-		store.holdCancel = true;
-		cancels.set(cancellation);
+	it("a lease the store claims once closing began is recorded as abandoned; no grant is sent", async () => {
+		class HeldClaim extends HeldStore {
+			holdClaim = false;
+			heldClaim?: () => void;
+			override async claim() {
+				if (this.holdClaim)
+					await new Promise<void>((r) => {
+						this.heldClaim = r;
+					});
+				return super.claim();
+			}
+		}
+		const store = new HeldClaim();
+		const { runtime, transport } = await claimed(store);
+		const issues: { code: string }[] = [];
+		spyWrites(runtime.issues as unknown as Node<{ code: string }>, issues);
+		store.holdClaim = true;
+		transport.onMessage?.({
+			kind: "claim",
+			messageId: "message:claim:2",
+			protocolRevision: MANAGED_CLOUD_POSTGRESQL_PROTOCOL,
+			workerId: "worker:1",
+			sessionEpoch: "epoch:worker:1",
+			environmentRevision: "environment-revision:1",
+			deploymentRevision: "deployment:1",
+			workerRevision: "worker-runtime:1",
+			authAttestationRef: { kind: "attestation", id: "auth:1" },
+		});
 		await settle();
 		const sent = transport.sent.length;
-		await expect(runtime.dispose()).rejects.toMatchObject({ name: "DisposeTimedOutError" });
-		store.heldCancel?.();
+		const disposing = runtime.dispose();
 		await settle();
+		store.heldClaim?.();
+		await disposing;
 		expect(transport.sent.slice(sent)).toEqual([]);
-		expect(postures.map((p) => p.state)).not.toContain("dispatched-unconfirmed");
+		expect(issues.map((i) => i.code)).toEqual(["managed-cloud-lease-abandoned-on-close"]);
+	});
+
+	it("a claim rejection the store commits once closing began is recorded; no reply is sent", async () => {
+		class HeldReject extends HeldStore {
+			heldReject?: () => void;
+			override async rejectClaim(...args: Parameters<Store["rejectClaim"]>) {
+				await new Promise<void>((r) => {
+					this.heldReject = r;
+				});
+				return super.rejectClaim(...args);
+			}
+		}
+		const store = new HeldReject();
+		const g = graph();
+		const inputs = g.node([], null);
+		const admitted = g.node<ToolProviderAdapterRunRequested>([], null);
+		const manifests = g.node<ManagedCloudPostgresqlManifest>([], null);
+		const postures = g.node<ManagedCloudPostgresqlReadiness>([], null);
+		const transport = new Transport();
+		const allow = allowAuthorizationRecheckDriver();
+		const runtime = managedCloudPostgresqlRuntime(g, {
+			inputs: inputs as never,
+			admittedRunRequests: [admitted],
+			manifests: [manifests],
+			readiness: [postures],
+			store,
+			transport,
+			authorizationRecheck: {
+				...allow,
+				async authorizeClaim(request) {
+					return { ...(await allow.authorizeClaim(request)), state: "denied" };
+				},
+			},
+			now: () => 10,
+		});
+		const facts: { state: string }[] = [];
+		spyWrites(runtime.lifecycle as unknown as Node<{ state: string }>, facts);
+		const issues: { code: string }[] = [];
+		spyWrites(runtime.issues as unknown as Node<{ code: string }>, issues);
+		inputs.set(input());
+		manifests.set(manifest());
+		postures.set(readiness());
+		admitted.set(run());
+		await settle();
+		transport.onMessage?.({
+			kind: "claim",
+			messageId: "message:claim:1",
+			protocolRevision: MANAGED_CLOUD_POSTGRESQL_PROTOCOL,
+			workerId: "worker:1",
+			sessionEpoch: "epoch:worker:1",
+			environmentRevision: "environment-revision:1",
+			deploymentRevision: "deployment:1",
+			workerRevision: "worker-runtime:1",
+			authAttestationRef: { kind: "attestation", id: "auth:1" },
+		});
+		await settle();
+		expect(store.heldReject).toBeDefined();
+		const sent = transport.sent.length;
+		const disposing = runtime.dispose();
+		await settle();
+		store.heldReject?.();
+		await disposing;
+		expect(transport.sent.slice(sent)).toEqual([]);
+		expect(facts.map((f) => f.state)).toContain("rejected");
+		expect(issues.length).toBeGreaterThan(0);
 	});
 
 	it("an expire() whose store reply lands inside the wait records the expiry", async () => {

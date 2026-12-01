@@ -1361,13 +1361,28 @@ export function managedCloudPostgresqlRuntime(
 		activeCredentialLifecycle.set(key, Object.freeze(next));
 		publishCredentialLifecycle(fact);
 	};
-	// Work that finishes inside the close's in-flight wait still replies: the transport is closed
-	// only after that wait. Work that outlives the wait sends nothing on the transport the close is
-	// shutting (graphrefly-ts:D195).
+	// Once closing has begun the runtime sends nothing, as every module (graphrefly-ts:D195 (4)):
+	// work still running may finish its store call and record its result, but replies to no one.
 	const transport: Pick<ManagedCloudPostgresqlTransportDriver, "send"> = {
 		send: (workerId, sessionEpoch, message) =>
-			closing.inFlightEnded ? undefined : opts.transport.send(workerId, sessionEpoch, message),
+			closing.closing ? undefined : opts.transport.send(workerId, sessionEpoch, message),
 	};
+	// A lease the store claimed that the runtime will not grant because it is closing.
+	const abandoned = (lease: ManagedCloudPostgresqlLeaseCoordinates, why: string) =>
+		emit(issues, {
+			kind: "issue",
+			code: "managed-cloud-lease-abandoned-on-close",
+			message: `Managed-cloud lease ${lease.leaseId} (run ${lease.runId}, attempt ${lease.attempt}) was abandoned on close: ${why}.`,
+			severity: "warning",
+			subjectId: lease.runId,
+			metadata: {
+				runId: lease.runId,
+				attempt: lease.attempt,
+				leaseId: lease.leaseId,
+				fencingToken: lease.fencingToken,
+				sessionEpoch: lease.sessionEpoch,
+			},
+		} as DataIssue);
 	// Once closing has begun, no new work starts (graphrefly-ts:D195).
 	const runAsync = (work: () => Promise<void>, code: string) =>
 		closing.start(work, (caught) =>
@@ -1511,9 +1526,9 @@ export function managedCloudPostgresqlRuntime(
 							state: "persisted-pending",
 						});
 						pendingCancellations.set(request.cancellationId, request);
-						// Past the close's in-flight wait the cancel is not sent, so it is not called
-						// dispatched; it stays persisted-pending in the store.
-						if (closing.inFlightEnded) return;
+						// Once closing has begun the cancel is not sent, so it is not called dispatched;
+						// it stays persisted-pending in the store.
+						if (closing.closing) return;
 						await transport.send(request.workerId, request.sessionEpoch, {
 							kind: "cancel",
 							messageId: `cancel:${request.cancellationId}`,
@@ -1601,9 +1616,16 @@ export function managedCloudPostgresqlRuntime(
 					return;
 				}
 				result = snapshotStoreResult(await opts.store.claim(message, claimManifest, now()));
-				// Once the dispose has begun, a claim whose reply lands later grants nothing: the
-				// transport and store are being closed and the group released.
-				if (closing.closing) return;
+				// Once closing has begun, a claim whose reply lands later grants nothing; a lease the
+				// store claimed for it is recorded as abandoned (graphrefly-ts:D195 (4)).
+				if (closing.closing) {
+					if (result.accepted && result.lease !== undefined)
+						abandoned(
+							result.lease,
+							"the store claimed it once closing had begun; no grant was sent",
+						);
+					return;
+				}
 				if (result.accepted && result.lease !== undefined) {
 					const lease = snapshotClaimLease(result.lease, message, claimManifest);
 					{
@@ -1628,7 +1650,13 @@ export function managedCloudPostgresqlRuntime(
 								now(),
 							);
 						}
-						if (closing.closing) return;
+						if (closing.closing) {
+							abandoned(
+								lease,
+								"its authorization landed once closing had begun; no grant was sent",
+							);
+							return;
+						}
 						const authorizationValidatedAtMs = authorityNow(now);
 						if (
 							!authorizationMatchesLease(authorization, lease, lease.envelope) ||
@@ -1654,7 +1682,8 @@ export function managedCloudPostgresqlRuntime(
 							const rejected = snapshotStoreResult(
 								await opts.store.rejectClaim(lease, rejectCode, now()),
 							);
-							if (closing.closing) return;
+							// A rejection the store committed is recorded also once closing has begun;
+							// its reply is not sent then (graphrefly-ts:D195 (4)).
 							if (!rejected.accepted) {
 								await rejectMessage(transport, message, rejected.code);
 								issue(rejected.code, "Managed-cloud claim authorization rejection failed.");
@@ -1885,10 +1914,16 @@ export function managedCloudPostgresqlRuntime(
 			if (closing.closing) return Promise.resolve();
 			const work = (async () => {
 				const facts = await opts.store.expire(now());
-				// The store committed these; they are recorded while the close still waits for this
-				// work, and dropped once the wait has ended (the leases are cleared then).
-				if (closing.inFlightEnded) return;
-				for (const fact of facts) emitLifecycle(fact);
+				// The store committed these, so they are recorded while the states are open. Once the
+				// close has cleared its leases a fact can no longer be checked against one; it is then
+				// dropped rather than thrown at the caller.
+				for (const fact of facts) {
+					try {
+						emitLifecycle(fact);
+					} catch (error) {
+						if (!closing.closing) throw error;
+					}
+				}
 			})();
 			closing.track(work);
 			return work;
