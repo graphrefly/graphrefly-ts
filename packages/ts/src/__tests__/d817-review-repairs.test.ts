@@ -491,34 +491,79 @@ describe("review repairs, item 2b: a group's release ends every state member", (
 		expect(() => a.set(2)).toThrow(ENDED);
 	});
 
-	it("one state can belong to two groups: releasing one group ends and unregisters it; the other's release skips it", () => {
-		// GraphTopologyGroup.add checks only that the node is registered, not that another group
-		// lists it. Current behavior pinned here: the first release ends the shared state.
+	it("a node already in another live group is refused by a second add, and nothing changes", () => {
+		// The user's decision of 2026-11-30: a node belongs to at most one topology group.
 		const g = graph();
 		const first = topology.group(g, { name: "first" });
 		const second = topology.group(g, { name: "second" });
-		const shared = first.state(1, { name: "shared" });
-		second.add(shared);
-		const other = second.state(2, { name: "other" });
-		first.release();
-		expect(g.find("shared")).toBeUndefined();
-		expect(() => shared.set(3)).toThrow(ENDED);
-		expect(g.find("other")).toBe(other);
+		const built = first.state(1, { name: "built" });
+		const added = first.add(g.state(2, { name: "added" }));
+		const sum = first.derived([built, added], (x, y) => x! + y!, { name: "sum" });
+		const other = second.state(3, { name: "other" });
+		for (const node of [built, added, sum])
+			expect(() => second.add(node)).toThrow(/already a member of topology group 'first'/);
+		// The node's registration is as it was.
+		expect(g.find("built")).toBe(built);
+		expect(g.find("added")).toBe(added);
+		expect(g.find("sum")).toBe(sum);
+		expect(ids(g)).toEqual(["built", "added", "sum", "other"]);
+		// The second group's members are as they were: its release takes only "other".
 		second.release();
-		expect(g.find("other")).toBeUndefined();
-		expect(() => other.set(3)).toThrow(ENDED);
+		expect(ids(g)).toEqual(["built", "added", "sum"]);
+		expect(() => other.set(5)).toThrow(ENDED);
+		built.set(4);
+		expect(built.cache).toBe(4);
+		// The first group's members are as they were: its release takes all three.
+		first.release();
+		expect(ids(g)).toEqual([]);
+		expect(() => built.set(5)).toThrow(ENDED);
+		expect(() => added.set(5)).toThrow(ENDED);
 	});
 
-	it("a shared state is not released by one group while the other group's node depends on it", () => {
+	it("the refusal names an unnamed group by a stable label", () => {
+		const g = graph();
+		const unnamed = topology.group(g);
+		const s = unnamed.state(1, { name: "s" });
+		expect(() => topology.group(g, { name: "second" }).add(s)).toThrow(
+			/already a member of an unnamed topology group/,
+		);
+		expect(g.find("s")).toBe(s);
+	});
+
+	it("adding a node again to its own group is a no-op that returns it", () => {
+		const g = graph();
+		const group = topology.group(g, { name: "group" });
+		const s = group.state(1, { name: "s" });
+		expect(group.add(s)).toBe(s);
+		group.release();
+		expect(g.find("s")).toBeUndefined();
+		expect(() => s.set(2)).toThrow(ENDED);
+	});
+
+	it("after its group's release a node cannot be added to any group (it is unregistered)", () => {
 		const g = graph();
 		const first = topology.group(g, { name: "first" });
+		const s = first.state(1, { name: "s" });
+		first.release();
 		const second = topology.group(g, { name: "second" });
-		const shared = first.state(1, { name: "shared" });
-		second.add(shared);
-		second.derived([shared], (x) => x! + 1, { name: "dependent" });
-		expect(() => first.release()).toThrow(/'dependent' still depends on 'shared'/);
-		shared.set(4);
-		expect(shared.cache).toBe(4);
+		expect(() => second.add(s)).toThrow(/not a registered graph node/);
+		expect(() => topology.group(g, { name: "third" }).add(s)).toThrow(
+			/not a registered graph node/,
+		);
+	});
+
+	it("a group whose release was refused keeps its nodes: another group still cannot add them", () => {
+		const g = graph();
+		const first = topology.group(g, { name: "first" });
+		const s = first.state(1, { name: "s" });
+		const stop = s.subscribe(() => {});
+		expect(() => first.release()).toThrow(/live subscribers/);
+		expect(() => topology.group(g, { name: "second" }).add(s)).toThrow(
+			/already a member of topology group 'first'/,
+		);
+		stop();
+		first.release();
+		expect(g.find("s")).toBeUndefined();
 	});
 
 	it("after release a holder may subscribe to a computed member; over ended states only it runs once and ends", () => {

@@ -6,7 +6,7 @@ import {
 	prepareConstruction,
 	startConstruction,
 } from "../graph/construction-scope.js";
-import { Graph } from "../graph/graph.js";
+import { Graph, releaseGraphNodes } from "../graph/graph.js";
 import { renderSnapshot } from "../graph/render.js";
 import * as topology from "../graph/topology.js";
 import { checkpointStateOfNode } from "../node/runtime-accessors.js";
@@ -38,9 +38,12 @@ afterEach(() => {
 	for (const g of graphs.splice(0)) {
 		for (const name of ["run", "context", "foreign", "sealed"])
 			for (const lease of constructionOf(g, name)?.roots ?? []) lease.unsubscribe?.();
-		const group = topology.group(g);
-		for (const n of renderSnapshot(g).nodes) group.add(g.find(n.id)!);
-		group.release();
+		// A direct graph release: a node a test's own group still lists (a node belongs to at most
+		// one topology group, the user's decision of 2026-11-30) is not added to a second group.
+		releaseGraphNodes(
+			g,
+			renderSnapshot(g).nodes.map((n) => g.find(n.id)!),
+		);
 	}
 });
 function trackedGraph() {

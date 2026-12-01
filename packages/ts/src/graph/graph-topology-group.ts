@@ -29,7 +29,10 @@ export interface TopologyGroup {
 	readonly released: boolean;
 	/**
 	 * Hand a registered node to the group: the group's release unregisters it and, for a state,
-	 * ends it with COMPLETE.
+	 * ends it with COMPLETE. A node belongs to at most one group (the user's decision of
+	 * 2026-11-30): a node another group lists and has not released is refused, with nothing
+	 * changed, and the error names that group. Adding a node this group already lists is a no-op
+	 * that returns it.
 	 */
 	add<T extends Node<unknown>>(node: T): T;
 	node<T = unknown>(deps?: readonly [], fn?: null, opts?: SugarOpts<T>): StateNode<T>;
@@ -71,13 +74,20 @@ export interface TopologyGroup {
 	 * stays an ordinary, now unregistered, node of the graph. A holder may subscribe to a computed
 	 * member, which runs: over ended states only it ends itself (COMPLETE policy "auto"), and while
 	 * it depends on a node outside the group that has not ended it keeps running. The graph refuses
-	 * a released node as a dependency of a new node and as a retain target.
-	 *
-	 * A node may be added to two groups. Releasing either ends and unregisters it (unless a
-	 * registered node of the other group depends on it, which refuses the release); the other
-	 * group's release then skips it.
+	 * a released node as a dependency of a new node and as a retain target. A node belongs to at
+	 * most one group: once this group has released it, it is unregistered and no group can add it.
 	 */
 	release(opts?: TopologyGroupReleaseOptions): void;
+}
+
+/**
+ * Which group lists each node (graph-layer bookkeeping, not node state): set when a group builds or
+ * adds the node, cleared when that group releases it. A node belongs to at most one group.
+ */
+const groupOfNode = new WeakMap<Node<unknown>, GraphTopologyGroup>();
+
+function groupLabel(group: GraphTopologyGroup): string {
+	return group.name === undefined ? "an unnamed topology group" : `topology group '${group.name}'`;
 }
 
 export class GraphTopologyGroup implements TopologyGroup {
@@ -101,7 +111,14 @@ export class GraphTopologyGroup implements TopologyGroup {
 		const lifecycle = graphRegistrations.get(this._graph);
 		if (lifecycle === undefined) throw new Error("topology.group: graph lifecycle unavailable");
 		lifecycle.assertRegisteredNode(node, `topology group '${this.name ?? "group"}' member`);
-		if (!this._members.includes(node)) this._members.push(node);
+		const owner = groupOfNode.get(node);
+		if (owner === this) return node;
+		if (owner !== undefined)
+			throw new Error(
+				`topology group '${this.name ?? "group"}': the node is already a member of ${groupLabel(owner)}; a node belongs to at most one group`,
+			);
+		groupOfNode.set(node, this);
+		this._members.push(node);
 		return node;
 	}
 
@@ -164,6 +181,8 @@ export class GraphTopologyGroup implements TopologyGroup {
 		lifecycle.releaseNodes([...this._members], {
 			reason: opts.reason ?? this.name,
 		});
+		for (const member of this._members)
+			if (groupOfNode.get(member) === this) groupOfNode.delete(member);
 		this._members.length = 0;
 		this._released = true;
 	}
