@@ -1177,17 +1177,19 @@ describe("phase 4 review repairs", () => {
 			});
 		});
 		await f.ready();
-		const states: string[] = [];
-		f.runtime.lifecycle.subscribe((messages) => {
-			for (const m of messages)
-				if (m[0] === "DATA") states.push((m[1] as CustomerHostedPostgresqlLifecycleFact).state);
-		});
 		f.claim();
 		await tick();
 		const disposing = f.runtime.dispose();
 		sent();
-		await disposing.catch(() => {});
-		expect(states).toContain("claimed");
+		await disposing;
+		// No holder blocked the release; the ended lifecycle state gives its last value.
+		expect(f.g.find("customerHostedPostgresql/lifecycle")).toBeUndefined();
+		const states: string[] = [];
+		f.runtime.lifecycle.subscribe((messages) => {
+			for (const m of messages)
+				if (m[0] === "DATA") states.push((m[1] as CustomerHostedPostgresqlLifecycleFact).state);
+		})();
+		expect(states).toEqual(["claimed"]);
 		expect(f.workerDriver.execute).not.toHaveBeenCalled();
 	});
 

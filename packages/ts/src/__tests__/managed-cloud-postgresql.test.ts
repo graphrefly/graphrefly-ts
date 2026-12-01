@@ -3212,4 +3212,96 @@ describe("phase 4 review repairs", () => {
 		expect(store.calls).toContain("close");
 		expect(g.find("managedCloudPostgresql/issues")).toBeUndefined();
 	});
+
+	it("a transport close that never settles: the dispose still closes the store, then releases", async () => {
+		class HungClose extends Transport {
+			override close(): Promise<void> {
+				return new Promise(() => {});
+			}
+		}
+		const store = new Store();
+		const g = graph();
+		const runtime = managedCloudPostgresqlRuntime(g, {
+			inputs: g.node([], null) as never,
+			admittedRunRequests: [g.node([], null) as never],
+			manifests: [g.node([], null) as never],
+			readiness: [g.node([], null) as never],
+			store,
+			transport: new HungClose(),
+			authorizationRecheck: allowAuthorizationRecheckDriver(),
+			now: () => 10,
+		});
+		await settle();
+		vi.useFakeTimers();
+		try {
+			const disposing = runtime.dispose();
+			await vi.advanceTimersByTimeAsync(10_000);
+			await disposing;
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(store.calls).toContain("close");
+		expect(g.find("managedCloudPostgresql/issues")).toBeUndefined();
+	});
+
+	it("a store operation that never settles: the dispose closes the store before the release", async () => {
+		class HungClaim extends Store {
+			override async claim(): ReturnType<Store["claim"]> {
+				await new Promise<void>(() => {});
+				return super.claim();
+			}
+		}
+		const store = new HungClaim();
+		const { g, runtime } = await claimingRuntime(store);
+		const order: string[] = [];
+		const close = store.close.bind(store);
+		store.close = async () => {
+			order.push(`store.close released=${g.find("managedCloudPostgresql/issues") === undefined}`);
+			return close();
+		};
+		vi.useFakeTimers();
+		try {
+			const disposing = runtime
+				.dispose()
+				.then(() =>
+					order.push(`resolved released=${g.find("managedCloudPostgresql/issues") === undefined}`),
+				);
+			await vi.advanceTimersByTimeAsync(15_000);
+			await disposing;
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(order).toEqual(["store.close released=false", "resolved released=true"]);
+	});
+
+	it("a slow transport close: a heartbeat failure within the pending wait lands before the release", async () => {
+		class SlowHeartbeat extends Store {
+			slow = false;
+			override async heartbeat(
+				input: Parameters<ManagedCloudPostgresqlControlStoreDriver["heartbeat"]>[0],
+			) {
+				if (!this.slow) return super.heartbeat(input);
+				await new Promise((resolve) => setTimeout(resolve, 6_000));
+				throw new TypeError("Control-store late heartbeat failure");
+			}
+		}
+		const store = new SlowHeartbeat();
+		const { runtime, transport, g } = await activeRuntime(store);
+		vi.useFakeTimers();
+		try {
+			store.slow = true;
+			transport.close = () => new Promise<void>((resolve) => setTimeout(resolve, 3_000));
+			transport.onMessage?.({ kind: "heartbeat", messageId: "message:heartbeat:slow", ...lease });
+			await vi.advanceTimersByTimeAsync(0);
+			const disposing = runtime.dispose();
+			await vi.advanceTimersByTimeAsync(20_000);
+			await disposing;
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(g.find("managedCloudPostgresql/issues")).toBeUndefined();
+		expect(
+			collectData<{ message: string }>(runtime.issues).map((issue) => issue.message),
+		).toContain("Control-store late heartbeat failure");
+	});
 });
