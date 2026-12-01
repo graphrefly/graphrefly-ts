@@ -196,6 +196,7 @@ class HeldClaim extends HeldStore {
 	heldClaim?: () => void;
 	patch: Record<string, unknown> = {};
 	dropLifecycle = false;
+	lifecycleState?: string;
 	override async claim(): ReturnType<Store["claim"]> {
 		if (this.holdClaim)
 			await new Promise<void>((r) => {
@@ -206,7 +207,13 @@ class HeldClaim extends HeldStore {
 		if (!this.holdClaim) return result;
 		return {
 			...result,
-			lifecycle: this.dropLifecycle ? undefined : { ...result.lifecycle, leaseId: "lease:2" },
+			lifecycle: this.dropLifecycle
+				? undefined
+				: {
+						...result.lifecycle,
+						leaseId: "lease:2",
+						...(this.lifecycleState === undefined ? {} : { state: this.lifecycleState }),
+					},
 			lease: { ...result.lease, leaseId: "lease:2", ...this.patch },
 		} as unknown as Awaited<ReturnType<Store["claim"]>>;
 	}
@@ -286,11 +293,16 @@ describe("D195 (4): sends stop when closing begins; committed results are record
 		);
 	});
 
-	for (const fault of ["a lease that does not match its claim", "no claimed lifecycle evidence"])
+	for (const fault of [
+		"a lease that does not match its claim",
+		"no claimed lifecycle evidence",
+		"lifecycle evidence that is not a claim",
+	])
 		it(`a claim with ${fault}, landing once closing began, is a driver failure as when open`, async () => {
 			const store = new HeldClaim();
 			if (fault.startsWith("a lease")) store.patch = { workerId: "worker:OTHER" };
-			else store.dropLifecycle = true;
+			else if (fault.startsWith("no")) store.dropLifecycle = true;
+			else store.lifecycleState = "heartbeat-current";
 			const { runtime, transport } = await claimed(store);
 			const issues: { code: string }[] = [];
 			spyWrites(runtime.issues as unknown as Node<{ code: string }>, issues);
@@ -375,7 +387,7 @@ describe("D195 (4): sends stop when closing begins; committed results are record
 			}
 		});
 
-	it("an expire() reply with one bad fact records the valid one, names the bad one and rejects, open or closing", async () => {
+	it("an expire() reply with one bad fact records the valid one, writes one issue for the bad one and rejects, open or closing", async () => {
 		for (const closingFirst of [false, true]) {
 			class BadExpire extends HeldStore {
 				override async expire() {
@@ -405,14 +417,11 @@ describe("D195 (4): sends stop when closing begins; committed results are record
 			await settle();
 			store.heldExpire?.();
 			expect(await expiring, `closing=${closingFirst}`).toBe("rejected");
-			expect(
-				facts.map((f) => f.state),
-				`closing=${closingFirst}`,
-			).toContain("expired");
+			expect(facts.filter((f) => f.state === "expired").length, `closing=${closingFirst}`).toBe(1);
 			expect(
 				issues.map((i) => i.code),
 				`closing=${closingFirst}`,
-			).toContain("managed-cloud-expiry-evidence-invalid");
+			).toEqual(["managed-cloud-expiry-evidence-invalid"]);
 			await (disposing ?? runtime.dispose());
 		}
 	});

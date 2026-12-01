@@ -1933,10 +1933,11 @@ export function managedCloudPostgresqlRuntime(
 			if (closing.closing) return Promise.resolve();
 			const work = (async () => {
 				const facts = await opts.store.expire(now());
-				// The store committed these, so each one that checks out against its lease is recorded,
-				// open or closing, until the close clears its leases (just before its release ends the
-				// writes); after that no fact can be checked and none is written. A fact that does not
-				// check out is named by an issue and rejects the caller, after the others are recorded.
+				// The store committed these, so each one that passes emitLifecycle's checks (its shape, and
+				// for an expired or lost fact its active lease) is recorded, open or closing, until the
+				// close clears its leases (just before its release ends the writes); after that none is
+				// written. Each fact that fails writes one issue and the caller is rejected, after the
+				// others are recorded.
 				if (recordsCleared) return;
 				let invalid: unknown;
 				for (const fact of facts) {
@@ -1946,7 +1947,7 @@ export function managedCloudPostgresqlRuntime(
 						invalid ??= error;
 						issue(
 							"managed-cloud-expiry-evidence-invalid",
-							"Managed-cloud store expiry evidence did not match an active lease.",
+							"Managed-cloud store expiry evidence was invalid or matched no active lease.",
 						);
 					}
 				}
