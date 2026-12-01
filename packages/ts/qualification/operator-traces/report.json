@@ -3,7 +3,7 @@
 	"rootCommit": "59e9454c4a35d4a61cf22169911e8bece53b3942",
 	"tracesSha256": "e4786d556a67c3611abf0a7d4bd8297b780faed3d7a451fd7feead21d9f82f0a",
 	"packageRevision": "graphrefly-ts:0.10.0",
-	"sourceRevision": "5b450ee451760771f798dcb6ca0eef54b589a3fd",
+	"sourceRevision": "00cddc9549ea34418a7c0a3b5aeab0a9aa5f9e31",
 	"clock": "the runner's own clock (a port of reference/operators/clock.mjs), whose timers the time operators are given and which only advance steps move; vitest fake timers hold any host timer",
 	"baseline": "Phase 0 of graphrefly-ts:D817-KERNEL-REPORT-TS, on the kernel before its re-port: failures are classified, not diagnosed",
 	"ships": [
