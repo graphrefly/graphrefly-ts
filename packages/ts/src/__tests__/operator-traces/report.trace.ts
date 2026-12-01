@@ -4,9 +4,11 @@
  * a package"). Run with `pnpm --filter @graphrefly/ts run traces:report`; not part of `pnpm test`.
  *
  * The traces are read from the sibling root checkout (or GRAPHREFLY_ROOT) and must match the pinned
- * digest: a missing or different file fails closed. The time operators run on the runner's own
- * clock, whose timers they are given, so no time passes for them but by an `advance` step; vitest's
- * fake timers are installed per trace too, so a host timer never fires by itself.
+ * digest: a missing or different file fails closed. The time operators, and a retry's or a repeat's
+ * delays, run on the runner's own clock, whose timers they are given (graphrefly-ts:D194 (4)), so no
+ * time passes for them but by an `advance` step. No host timer is installed or faked: a trace during
+ * which anything sets a host timer with a delay fails (class error), so no operator reads time of
+ * its own.
  */
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -48,15 +50,35 @@ const traces = raw
 	.filter((trace) => trace.succeeded_by === undefined);
 
 const results: TraceResult[] = [];
+/** Host timers with a delay set while traces ran; the clock is the runner's, so this stays 0. */
+let hostTimers = 0;
 
 for (const trace of traces) {
 	it(`${trace.id} ${trace.name}`, async () => {
-		vi.useFakeTimers();
+		// A host timer with a delay would be time the runner's clock does not own. One with no delay
+		// is the test framework's own bookkeeping, and anything it delivers is caught by the runner's
+		// check that nothing arrives after the last step.
+		const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+		const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
 		try {
-			results.push(await runTrace(trace));
+			const result = await runTrace(trace);
+			const delays = [...setTimeoutSpy.mock.calls, ...setIntervalSpy.mock.calls]
+				.map((call) => Number(call[1] ?? 0))
+				.filter((ms) => ms > 0);
+			hostTimers += delays.length;
+			results.push(
+				delays.length === 0
+					? result
+					: {
+							id: trace.id,
+							result: "fail",
+							class: "error",
+							detail: `a host timer was set while the trace ran (delays ${delays.join(", ")} ms)`,
+						},
+			);
 		} finally {
-			vi.clearAllTimers();
-			vi.useRealTimers();
+			setTimeoutSpy.mockRestore();
+			setIntervalSpy.mockRestore();
 		}
 	});
 }
@@ -73,9 +95,8 @@ afterAll(() => {
 		packageRevision: __GRAPHREFLY_TS_PACKAGE_REVISION__,
 		sourceRevision: process.env.GRAPHREFLY_TS_SOURCE_REVISION ?? "working tree",
 		clock:
-			"the runner's own clock (a port of reference/operators/clock.mjs), whose timers the time operators are given and which only advance steps move; vitest fake timers hold any host timer",
-		baseline:
-			"Phase 0 of graphrefly-ts:D817-KERNEL-REPORT-TS, on the kernel before its re-port: failures are classified, not diagnosed",
+			"the runner's own clock (a port of reference/operators/clock.mjs): its timers { set, clear } are given to the time operators and to retry's and repeat's delays (graphrefly-ts:D194 (4)), only advance steps move it, and two timers due at once fire in the order they were set; no host timer is faked, and a trace that sets one with a delay fails",
+		hostTimersSet: hostTimers,
 		ships: CONTRACT_OPERATORS.filter((op) => NOT_SHIPPED[op] === undefined),
 		notShipped: NOT_SHIPPED,
 		notTheContracts: NOT_THE_CONTRACTS,

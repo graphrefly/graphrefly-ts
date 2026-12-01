@@ -8,10 +8,9 @@
  * retry's or a repeat's delay, the timers of a clock it owns (README "A clock it owns";
  * graphrefly-ts:D194 (4)), which only an `advance` step moves; latestAsync the jobs it owns, which
  * only a `resolve` or a `reject` step settles (README "Jobs it owns"); and a registry for a
- * `restore` step, under which every node of a trace is rebuilt from its op and args. The caller also installs vitest fake timers, so a host timer an operator
- * might still start never fires by itself (see report.trace.ts).
+ * `restore` step, under which every node of a trace is rebuilt from its op and args. The caller
+ * checks that no host timer is set while a trace runs (see report.trace.ts).
  */
-import { vi } from "vitest";
 import { concatOf } from "../../graph/combinators.js";
 import { derivedNodeFn, hostOfGraph } from "../../graph/graph.js";
 import { type Operator, operatorNodeFn, operatorSetup } from "../../graph/operators.js";
@@ -737,8 +736,8 @@ async function settle(): Promise<void> {
 }
 
 /**
- * Run one trace. The time operators run on the trace's own clock; the caller installs fake timers
- * (vi.useFakeTimers) before and resets after, so no host timer fires by itself either.
+ * Run one trace. The time operators and a retry's or a repeat's delays run on the trace's own
+ * clock, the timers they are given (graphrefly-ts:D194 (4)); no time passes but by an advance step.
  */
 export async function runTrace(trace: Trace): Promise<TraceResult> {
 	const id = trace.id;
@@ -904,10 +903,12 @@ export async function runTrace(trace: Trace): Promise<TraceResult> {
 			};
 		}
 	}
-	// Nothing arrives after the last step: a promise, or a timer due at once.
+	// Nothing arrives after the last step: a promise, a timer of the clock due at once, or anything
+	// one turn of the event loop brings (as the reference run checks).
 	received = [];
 	await settle();
-	vi.advanceTimersByTime(0);
+	env.clock.flush();
+	await new Promise<void>((resolve) => setImmediate(resolve));
 	await settle();
 	if (received.length > 0) {
 		return {

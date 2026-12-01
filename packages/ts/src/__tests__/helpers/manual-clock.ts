@@ -17,6 +17,8 @@ export interface ManualClock {
 	readonly timers: Timers;
 	/** Moves the clock forward by ms and fires what comes due on the way, each at its own time. */
 	advance(ms: number): void;
+	/** Fire the timers already due, without moving the clock: a timer set for 0 ms. */
+	flush(): void;
 	/** Leaves every running timer behind: none fires afterwards (a restore's captured graph). */
 	drop(): void;
 	/** How many timers are running. */
@@ -55,27 +57,33 @@ export function manualClock({ reverse = false }: { reverse?: boolean } = {}): Ma
 		return found;
 	};
 
+	function fireUntil(end: number): void {
+		if (advancing) throw new Error("the clock is advanced from outside a timer, not from one");
+		advancing = true;
+		try {
+			let fired = 0;
+			for (let timer = next(end); timer; timer = next(end)) {
+				fired += 1;
+				if (fired > LIMIT) throw new Error(`more than ${LIMIT} timers fired in one advance`);
+				running.delete(timer.handle);
+				now = timer.at;
+				timer.fn();
+			}
+			now = end;
+		} finally {
+			advancing = false;
+		}
+	}
+
 	return {
 		timers,
 		advance(ms: number): void {
 			if (!Number.isInteger(ms) || ms < 1)
 				throw new RangeError(`a clock advances by a positive integer, not ${ms}`);
-			if (advancing) throw new Error("the clock is advanced from outside a timer, not from one");
-			advancing = true;
-			try {
-				const end = now + ms;
-				let fired = 0;
-				for (let timer = next(end); timer; timer = next(end)) {
-					fired += 1;
-					if (fired > LIMIT) throw new Error(`more than ${LIMIT} timers fired in one advance`);
-					running.delete(timer.handle);
-					now = timer.at;
-					timer.fn();
-				}
-				now = end;
-			} finally {
-				advancing = false;
-			}
+			fireUntil(now + ms);
+		},
+		flush(): void {
+			fireUntil(now);
 		},
 		drop(): void {
 			running.clear();
