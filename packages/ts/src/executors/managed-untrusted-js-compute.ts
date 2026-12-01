@@ -290,6 +290,11 @@ export interface ManagedUntrustedJsComputeRuntimeBundle {
 	 * group. Rejects with `ReleaseRefusedError` when a holder keeps the group (a later call retries
 	 * only the release) and with `DisposeTimedOutError` when a step's bound expired, after writing a
 	 * `dispose-timed-out` issue and a canceled outcome and run status for each attempt still running.
+	 * Each bound is 5 s unless `closeStepBoundMs` names another; it is not stretched to an attempt's
+	 * `cleanupTimeoutMs`. When the kill or destroy bound expires, the remote sandbox may still exist:
+	 * the module writes cleanup `unverifiable` for it, and a kill that settles later is still followed
+	 * by its destroy, but nothing is written after the release, so the provider's own sandbox listing
+	 * is the record of what is left.
 	 */
 	dispose(): Promise<void>;
 }

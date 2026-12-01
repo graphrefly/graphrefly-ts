@@ -191,6 +191,38 @@ describe("review of 98b91f0a: managed-cloud late in-flight work", () => {
 	});
 });
 
+class HeldClaim extends HeldStore {
+	holdClaim = false;
+	heldClaim?: () => void;
+	patch: Record<string, unknown> = {};
+	override async claim(): ReturnType<Store["claim"]> {
+		if (this.holdClaim)
+			await new Promise<void>((r) => {
+				this.heldClaim = r;
+			});
+		const result = await super.claim();
+		// A claim held for the close gets its own lease (lease:2), distinct from the granted one.
+		if (!this.holdClaim) return result;
+		return {
+			...result,
+			lifecycle: { ...result.lifecycle, leaseId: "lease:2" },
+			lease: { ...result.lease, leaseId: "lease:2", ...this.patch },
+		} as unknown as Awaited<ReturnType<Store["claim"]>>;
+	}
+}
+
+const claimMessage = (messageId: string) => ({
+	kind: "claim",
+	messageId,
+	protocolRevision: MANAGED_CLOUD_POSTGRESQL_PROTOCOL,
+	workerId: "worker:1",
+	sessionEpoch: "epoch:worker:1",
+	environmentRevision: "environment-revision:1",
+	deploymentRevision: "deployment:1",
+	workerRevision: "worker-runtime:1",
+	authAttestationRef: { kind: "attestation", id: "auth:1" },
+});
+
 /**
  * Review of d4f69db4 and the user's choice of 2026-12-01 (graphrefly-ts:D195 (4), "When closing
  * begins"): every module stops sending when closing begins. Work already running may finish its
@@ -233,33 +265,12 @@ describe("D195 (4): sends stop when closing begins; committed results are record
 	});
 
 	it("a lease the store claims once closing began is recorded as abandoned; no grant is sent", async () => {
-		class HeldClaim extends HeldStore {
-			holdClaim = false;
-			heldClaim?: () => void;
-			override async claim() {
-				if (this.holdClaim)
-					await new Promise<void>((r) => {
-						this.heldClaim = r;
-					});
-				return super.claim();
-			}
-		}
 		const store = new HeldClaim();
 		const { runtime, transport } = await claimed(store);
 		const issues: { code: string }[] = [];
 		spyWrites(runtime.issues as unknown as Node<{ code: string }>, issues);
 		store.holdClaim = true;
-		transport.onMessage?.({
-			kind: "claim",
-			messageId: "message:claim:2",
-			protocolRevision: MANAGED_CLOUD_POSTGRESQL_PROTOCOL,
-			workerId: "worker:1",
-			sessionEpoch: "epoch:worker:1",
-			environmentRevision: "environment-revision:1",
-			deploymentRevision: "deployment:1",
-			workerRevision: "worker-runtime:1",
-			authAttestationRef: { kind: "attestation", id: "auth:1" },
-		});
+		transport.onMessage?.(claimMessage("message:claim:2"));
 		await settle();
 		const sent = transport.sent.length;
 		const disposing = runtime.dispose();
@@ -268,71 +279,132 @@ describe("D195 (4): sends stop when closing begins; committed results are record
 		await disposing;
 		expect(transport.sent.slice(sent)).toEqual([]);
 		expect(issues.map((i) => i.code)).toEqual(["managed-cloud-lease-abandoned-on-close"]);
+		// It names the lease the store claimed for this claim, not the one granted earlier.
+		expect(issues.map((i) => (i as { metadata?: { leaseId?: string } }).metadata?.leaseId)).toEqual(
+			["lease:2"],
+		);
 	});
 
-	it("a claim rejection the store commits once closing began is recorded; no reply is sent", async () => {
-		class HeldReject extends HeldStore {
-			heldReject?: () => void;
-			override async rejectClaim(...args: Parameters<Store["rejectClaim"]>) {
-				await new Promise<void>((r) => {
-					this.heldReject = r;
-				});
-				return super.rejectClaim(...args);
-			}
-		}
-		const store = new HeldReject();
-		const g = graph();
-		const inputs = g.node([], null);
-		const admitted = g.node<ToolProviderAdapterRunRequested>([], null);
-		const manifests = g.node<ManagedCloudPostgresqlManifest>([], null);
-		const postures = g.node<ManagedCloudPostgresqlReadiness>([], null);
-		const transport = new Transport();
-		const allow = allowAuthorizationRecheckDriver();
-		const runtime = managedCloudPostgresqlRuntime(g, {
-			inputs: inputs as never,
-			admittedRunRequests: [admitted],
-			manifests: [manifests],
-			readiness: [postures],
-			store,
-			transport,
-			authorizationRecheck: {
-				...allow,
-				async authorizeClaim(request) {
-					return { ...(await allow.authorizeClaim(request)), state: "denied" };
-				},
-			},
-			now: () => 10,
-		});
-		const facts: { state: string }[] = [];
-		spyWrites(runtime.lifecycle as unknown as Node<{ state: string }>, facts);
+	it("a claimed lease that does not match its claim, landing once closing began, is a driver failure", async () => {
+		const store = new HeldClaim();
+		store.patch = { workerId: "worker:OTHER" };
+		const { runtime, transport } = await claimed(store);
 		const issues: { code: string }[] = [];
 		spyWrites(runtime.issues as unknown as Node<{ code: string }>, issues);
-		inputs.set(input());
-		manifests.set(manifest());
-		postures.set(readiness());
-		admitted.set(run());
+		store.holdClaim = true;
+		transport.onMessage?.(claimMessage("message:claim:2"));
 		await settle();
-		transport.onMessage?.({
-			kind: "claim",
-			messageId: "message:claim:1",
-			protocolRevision: MANAGED_CLOUD_POSTGRESQL_PROTOCOL,
-			workerId: "worker:1",
-			sessionEpoch: "epoch:worker:1",
-			environmentRevision: "environment-revision:1",
-			deploymentRevision: "deployment:1",
-			workerRevision: "worker-runtime:1",
-			authAttestationRef: { kind: "attestation", id: "auth:1" },
-		});
-		await settle();
-		expect(store.heldReject).toBeDefined();
-		const sent = transport.sent.length;
 		const disposing = runtime.dispose();
 		await settle();
-		store.heldReject?.();
+		store.heldClaim?.();
 		await disposing;
-		expect(transport.sent.slice(sent)).toEqual([]);
-		expect(facts.map((f) => f.state)).toContain("rejected");
-		expect(issues.length).toBeGreaterThan(0);
+		expect(issues.map((i) => i.code)).toEqual(["managed-cloud-worker-driver-failed"]);
+	});
+
+	for (const failed of [false, true])
+		it(`a claim rejection the store ${failed ? "fails" : "commits"} once closing began is recorded; no reply is sent`, async () => {
+			class HeldReject extends HeldStore {
+				heldReject?: () => void;
+				override async rejectClaim(
+					...args: Parameters<Store["rejectClaim"]>
+				): ReturnType<Store["rejectClaim"]> {
+					await new Promise<void>((r) => {
+						this.heldReject = r;
+					});
+					if (failed)
+						return { accepted: false, code: "reject-cas-failed" } as unknown as Awaited<
+							ReturnType<Store["rejectClaim"]>
+						>;
+					return super.rejectClaim(...args);
+				}
+			}
+			const store = new HeldReject();
+			const g = graph();
+			const inputs = g.node([], null);
+			const admitted = g.node<ToolProviderAdapterRunRequested>([], null);
+			const manifests = g.node<ManagedCloudPostgresqlManifest>([], null);
+			const postures = g.node<ManagedCloudPostgresqlReadiness>([], null);
+			const transport = new Transport();
+			const allow = allowAuthorizationRecheckDriver();
+			const runtime = managedCloudPostgresqlRuntime(g, {
+				inputs: inputs as never,
+				admittedRunRequests: [admitted],
+				manifests: [manifests],
+				readiness: [postures],
+				store,
+				transport,
+				authorizationRecheck: {
+					...allow,
+					async authorizeClaim(request) {
+						return { ...(await allow.authorizeClaim(request)), state: "denied" };
+					},
+				},
+				now: () => 10,
+			});
+			const facts: { state: string }[] = [];
+			spyWrites(runtime.lifecycle as unknown as Node<{ state: string }>, facts);
+			const issues: { code: string }[] = [];
+			spyWrites(runtime.issues as unknown as Node<{ code: string }>, issues);
+			inputs.set(input());
+			manifests.set(manifest());
+			postures.set(readiness());
+			admitted.set(run());
+			await settle();
+			transport.onMessage?.(claimMessage("message:claim:1"));
+			await settle();
+			expect(store.heldReject).toBeDefined();
+			const sent = transport.sent.length;
+			const disposing = runtime.dispose();
+			await settle();
+			store.heldReject?.();
+			await disposing;
+			expect(transport.sent.slice(sent)).toEqual([]);
+			if (failed) {
+				// The lease stays claimed and is never granted: it is recorded as abandoned.
+				expect(issues.map((i) => i.code)).toEqual([
+					"managed-cloud-lease-abandoned-on-close",
+					"reject-cas-failed",
+				]);
+			} else {
+				expect(facts.map((f) => f.state)).toContain("rejected");
+				expect(issues.length).toBe(1);
+				expect(issues[0]?.code).not.toBe("managed-cloud-lease-abandoned-on-close");
+			}
+		});
+
+	it("an expire() reply with bad evidence rejects its caller and records no fact, open or closing", async () => {
+		for (const closingFirst of [false, true]) {
+			class BadExpire extends HeldStore {
+				override async expire() {
+					this.log.push("store.expire");
+					await new Promise<void>((r) => {
+						this.heldExpire = r;
+					});
+					return [
+						{ ...lifecycle("expired"), fencingToken: 7 },
+						{ ...lifecycle("expired"), fencingToken: 2 },
+					];
+				}
+			}
+			const store = new BadExpire();
+			const { runtime } = await claimed(store);
+			const facts: { state: string }[] = [];
+			spyWrites(runtime.lifecycle as unknown as Node<{ state: string }>, facts);
+			const expiring = runtime.expire().then(
+				() => "resolved",
+				() => "rejected",
+			);
+			await settle();
+			const disposing = closingFirst ? runtime.dispose() : undefined;
+			await settle();
+			store.heldExpire?.();
+			expect(await expiring, `closing=${closingFirst}`).toBe("rejected");
+			expect(
+				facts.map((f) => f.state),
+				`closing=${closingFirst}`,
+			).not.toContain("expired");
+			await (disposing ?? runtime.dispose());
+		}
 	});
 
 	it("an expire() whose store reply lands inside the wait records the expiry", async () => {

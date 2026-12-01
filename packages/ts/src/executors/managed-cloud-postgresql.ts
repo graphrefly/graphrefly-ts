@@ -1275,6 +1275,8 @@ export function managedCloudPostgresqlRuntime(
 	// The module's own writes end nowhere once its group is released or a holder ended the state
 	// (graphrefly-ts:D193 (8)); a holder's write is still refused by R-terminals.
 	const emit = moduleWrite(group);
+	// Set when the close has cleared the leases its facts are checked against.
+	let recordsCleared = false;
 	const issue = (code: string, message: string) =>
 		emit(issues, { code, message, severity: "error" } as DataIssue);
 	// The shared closing flow (graphrefly-ts:D195): its signal replaces a disposed flag. Running work
@@ -1291,6 +1293,7 @@ export function managedCloudPostgresqlRuntime(
 			{ name: "store.close", run: () => opts.store.close() },
 		],
 		onClosed: () => {
+			recordsCleared = true;
 			activeLeases.clear();
 			activeEnvelopes.clear();
 			activeCredentialLifecycle.clear();
@@ -1298,13 +1301,17 @@ export function managedCloudPostgresqlRuntime(
 			pendingCancellations.clear();
 		},
 	});
-	const emitLifecycle = (raw: ManagedCloudPostgresqlLifecycleFact) => {
-		const fact = snapshotLifecycle(raw);
+	/** A terminal fact must match the active lease it ends. */
+	const checkLifecycle = (fact: ManagedCloudPostgresqlLifecycleFact) => {
 		if (["expired", "lost"].includes(fact.state)) {
 			const active = activeLeases.get(leaseKey(fact as ManagedCloudPostgresqlLeaseCoordinates));
 			if (active === undefined) throw new TypeError("Terminal lifecycle has no active lease.");
 			assertTerminalLifecycle(fact, active);
 		}
+	};
+	const emitLifecycle = (raw: ManagedCloudPostgresqlLifecycleFact) => {
+		const fact = snapshotLifecycle(raw);
+		checkLifecycle(fact);
 		emit(lifecycle, fact);
 		emit(audit, {
 			id: `managed-cloud-postgresql-audit:${fact.runId ?? "session"}:${fact.attempt ?? 0}:${fact.state}:${fact.occurredAtMs}`,
@@ -1619,11 +1626,15 @@ export function managedCloudPostgresqlRuntime(
 				// Once closing has begun, a claim whose reply lands later grants nothing; a lease the
 				// store claimed for it is recorded as abandoned (graphrefly-ts:D195 (4)).
 				if (closing.closing) {
-					if (result.accepted && result.lease !== undefined)
+					// The lease is checked as it is while open: one that does not match the claim is a
+					// driver failure, not an abandoned lease.
+					if (result.accepted) {
+						if (result.lease === undefined) throw new TypeError("Accepted claim requires a lease.");
 						abandoned(
-							result.lease,
+							snapshotClaimLease(result.lease, message, claimManifest),
 							"the store claimed it once closing had begun; no grant was sent",
 						);
+					}
 					return;
 				}
 				if (result.accepted && result.lease !== undefined) {
@@ -1685,6 +1696,11 @@ export function managedCloudPostgresqlRuntime(
 							// A rejection the store committed is recorded also once closing has begun;
 							// its reply is not sent then (graphrefly-ts:D195 (4)).
 							if (!rejected.accepted) {
+								if (closing.closing)
+									abandoned(
+										lease,
+										"its rejection failed once closing had begun; no grant was sent",
+									);
 								await rejectMessage(transport, message, rejected.code);
 								issue(rejected.code, "Managed-cloud claim authorization rejection failed.");
 								return;
@@ -1913,17 +1929,14 @@ export function managedCloudPostgresqlRuntime(
 		expire() {
 			if (closing.closing) return Promise.resolve();
 			const work = (async () => {
-				const facts = await opts.store.expire(now());
-				// The store committed these, so they are recorded while the states are open. Once the
-				// close has cleared its leases a fact can no longer be checked against one; it is then
-				// dropped rather than thrown at the caller.
-				for (const fact of facts) {
-					try {
-						emitLifecycle(fact);
-					} catch (error) {
-						if (!closing.closing) throw error;
-					}
-				}
+				const facts = (await opts.store.expire(now())).map(snapshotLifecycle);
+				// The store committed these, so they are recorded, also once closing has begun, until
+				// the close clears its leases (just before its release ends the writes); after that no
+				// fact can be checked against a lease and none is written. Every fact is checked before
+				// any is recorded, open or closing, so bad evidence rejects the caller and records none.
+				if (recordsCleared) return;
+				for (const fact of facts) checkLifecycle(fact);
+				for (const fact of facts) emitLifecycle(fact);
 			})();
 			closing.track(work);
 			return work;
