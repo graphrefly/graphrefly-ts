@@ -3,9 +3,9 @@
 	"rootCommit": "59e9454c4a35d4a61cf22169911e8bece53b3942",
 	"tracesSha256": "e4786d556a67c3611abf0a7d4bd8297b780faed3d7a451fd7feead21d9f82f0a",
 	"packageRevision": "graphrefly-ts:0.10.0",
-	"sourceRevision": "93a26592b945c911f1264e261b54ebb8247c0406",
-	"clock": "the runner's own clock (a port of reference/operators/clock.mjs), whose timers the time operators are given and which only advance steps move; vitest fake timers hold any host timer",
-	"baseline": "Phase 0 of graphrefly-ts:D817-KERNEL-REPORT-TS, on the kernel before its re-port: failures are classified, not diagnosed",
+	"sourceRevision": "cfb6704033aa2cb29790f857a4f4cd0b6c20be4a",
+	"clock": "the runner's own clock (a port of reference/operators/clock.mjs): its timers { set, clear } are given to the time operators and to retry's and repeat's delays (graphrefly-ts:D194 (4)), only advance steps move it, and two timers due at once fire in the order they were set; no host timer is faked, and a trace that sets one with a delay fails",
+	"hostTimersSet": 0,
 	"ships": [
 		"map",
 		"tap",
