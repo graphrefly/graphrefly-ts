@@ -3305,3 +3305,49 @@ describe("phase 4 review repairs", () => {
 		).toContain("Control-store late heartbeat failure");
 	});
 });
+
+/**
+ * graphrefly-ts:D817-KERNEL-REPORT-TS, review of 49cdea6d: a dispose() reached from inside the
+ * dispose's own unsubscribes (an input's lifetime cleanup) joins the one dispose; it does not start
+ * a second one.
+ */
+describe("phase 4 review repairs, re-entrant dispose", () => {
+	it("a dispose called from an input's lifetime cleanup joins the one dispose", async () => {
+		const log: string[] = [];
+		const g = graph();
+		let runtime: { dispose(): Promise<void> } | undefined;
+		const inner: Promise<void>[] = [];
+		const inputs = g.producer(() => {}, {
+			name: "inputs",
+			setup: () => () => {
+				if (runtime !== undefined) inner.push(runtime.dispose());
+			},
+		});
+		runtime = managedCloudPostgresqlRuntime(g, {
+			inputs: inputs as never,
+			admittedRunRequests: [g.node([], null, { name: "admitted" }) as never],
+			manifests: [g.node([], null, { name: "manifests" }) as never],
+			readiness: [g.node([], null, { name: "readiness" }) as never],
+			store: {
+				compatibility: MANAGED_CLOUD_POSTGRESQL_CONTROL_STORE,
+				schemaRevision: MANAGED_CLOUD_POSTGRESQL_SCHEMA_REVISION,
+				close() {
+					log.push("store.close");
+				},
+			} as never,
+			transport: {
+				protocolRevision: MANAGED_CLOUD_POSTGRESQL_PROTOCOL,
+				start: () => Promise.resolve(),
+				send() {},
+				close() {
+					log.push("transport.close");
+				},
+			} as never,
+			authorizationRecheck: { compatibility: MANAGED_CLOUD_POSTGRESQL_COMPATIBILITY } as never,
+		});
+		await runtime.dispose();
+		await Promise.all(inner);
+		expect(inner.length).toBe(1);
+		expect(log).toEqual(["transport.close", "store.close"]);
+	});
+});

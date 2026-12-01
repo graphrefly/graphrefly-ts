@@ -28,7 +28,7 @@ import { pause } from "../graph/gate.js";
 import { type Graph, graph, releaseGraphNodes } from "../graph/graph.js";
 import { mergeMap, switchMap } from "../graph/higher-order.js";
 import { observeTopology } from "../graph/inspect.js";
-import { define, last, map, reduce, restoreRegistry, scan, take } from "../graph/operators.js";
+import { define, map, reduce, restoreRegistry, scan, take } from "../graph/operators.js";
 import { pausable } from "../graph/pause.js";
 import { catchError, retry } from "../graph/recover.js";
 import { defaultRestoreRegistry, restoreGraph } from "../graph/restore.js";
