@@ -5,446 +5,48 @@ import {
 	executeManagedCloudPostgresqlClaimWithAuthorizedAttemptCredential,
 	MANAGED_CLOUD_POSTGRESQL_COMPATIBILITY,
 	MANAGED_CLOUD_POSTGRESQL_CONTROL_STORE,
-	MANAGED_CLOUD_POSTGRESQL_DEPLOYMENT_PROFILE,
 	MANAGED_CLOUD_POSTGRESQL_PROTOCOL,
 	MANAGED_CLOUD_POSTGRESQL_SCHEMA_REVISION,
 	type ManagedCloudPostgresqlAttemptCredentialDriver,
 	type ManagedCloudPostgresqlAuthorizationRecheckDriver,
-	type ManagedCloudPostgresqlAuthorizationRecheckResult,
-	type ManagedCloudPostgresqlControlMessage,
 	type ManagedCloudPostgresqlControlStoreDriver,
 	type ManagedCloudPostgresqlCredentialLifecycleFact,
-	type ManagedCloudPostgresqlLeaseCoordinates,
 	type ManagedCloudPostgresqlLifecycleFact,
 	type ManagedCloudPostgresqlManifest,
 	type ManagedCloudPostgresqlReadiness,
 	type ManagedCloudPostgresqlSqlClient,
 	type ManagedCloudPostgresqlStoreResult,
-	type ManagedCloudPostgresqlTransportDriver,
 	type ManagedCloudPostgresqlWorkerMessage,
 	managedCloudPostgresqlManifest,
 	managedCloudPostgresqlReadiness,
 	managedCloudPostgresqlRuntime,
 	postgresql16ManagedCloudControlStore,
 } from "../executors/managed-cloud-postgresql.js";
-import { postgresqlToolProviderInputFromIntent } from "../executors/postgresql-tool-provider.js";
 import { graphTopology } from "../graph/blueprint.js";
 import { graph } from "../graph/graph.js";
 import { compoundTupleKey } from "../identity.js";
 import type { ExecutorOutcome, ToolProviderAdapterRunRequested } from "../orchestration/index.js";
-import { collectData } from "./helpers/collect.js";
+import { collectData, stopCollecting } from "./helpers/collect.js";
+import {
+	admissionEnvelope,
+	admissionSourceRefs,
+	allowAuthorizationRecheckDriver,
+	authorizationRecheck,
+	canonicalAdmissionProposalId,
+	credentialFact,
+	credentialLifecycleSequence,
+	input,
+	lease,
+	leaseCoordinatesPatch,
+	lifecycle,
+	manifest,
+	readiness,
+	readyCredentialDriver,
+	run,
+	Store,
+	Transport,
+} from "./helpers/managed-cloud-fixtures.js";
 
-const manifest = (
-	patch: Partial<ManagedCloudPostgresqlManifest> = {},
-): ManagedCloudPostgresqlManifest =>
-	managedCloudPostgresqlManifest({
-		kind: "managed-cloud-postgresql-manifest",
-		manifestId: "manifest:cloud:pg",
-		revision: "revision:1",
-		fingerprint: "fingerprint:cloud:pg:1",
-		compatibilityRevision: MANAGED_CLOUD_POSTGRESQL_COMPATIBILITY,
-		controlStoreCompatibility: MANAGED_CLOUD_POSTGRESQL_CONTROL_STORE,
-		controlStoreSchemaRevision: MANAGED_CLOUD_POSTGRESQL_SCHEMA_REVISION,
-		workerProtocolRevision: MANAGED_CLOUD_POSTGRESQL_PROTOCOL,
-		recipeRevision: "postgresql-read-only-query-v1",
-		queuePolicyRevision: "queue:fifo:1",
-		leasePolicyRevision: "lease:1",
-		credentialBindingRevision: "credential-binding:1",
-		deploymentRevision: "deployment:1",
-		deploymentProfile: MANAGED_CLOUD_POSTGRESQL_DEPLOYMENT_PROFILE,
-		workerRevision: "worker-runtime:1",
-		leaseDurationMs: 1000,
-		heartbeatDurationMs: 500,
-		attestationRefs: [{ kind: "attestation", id: "attestation:cloud:1" }],
-		...patch,
-	});
-const readiness = (
-	patch: Partial<ManagedCloudPostgresqlReadiness> = {},
-): ManagedCloudPostgresqlReadiness =>
-	managedCloudPostgresqlReadiness({
-		kind: "managed-cloud-postgresql-readiness",
-		manifestFingerprint: "fingerprint:cloud:pg:1",
-		state: "ready",
-		observedAtMs: 1,
-		expiresAtMs: 1000,
-		deploymentProfile: MANAGED_CLOUD_POSTGRESQL_DEPLOYMENT_PROFILE,
-		controlStoreReachable: true,
-		schemaVerified: true,
-		transportReady: true,
-		workerPoolReady: true,
-		quotaReady: true,
-		artifactResolverReady: true,
-		credentialResolverReady: true,
-		attestationRefs: [{ kind: "attestation", id: "attestation:ready:1" }],
-		...patch,
-	});
-const canonicalAdmissionProposalId = compoundTupleKey("tool-provider-run-admission-proposal", [
-	"candidate:run:1",
-]);
-const run = (): ToolProviderAdapterRunRequested => ({
-	kind: "tool-provider-adapter-run-requested",
-	runId: "run:1",
-	adapterInputId: input().adapterInputId,
-	requestId: "request:1",
-	operationId: "operation:1",
-	routeId: "route:1",
-	providerId: "postgresql",
-	executorId: "executor:pg",
-	profileId: "profile:pg",
-	attempt: 1,
-	reason: "manual",
-	sourceRefs: [
-		{ kind: "tool-provider-run-admission-proposal", id: canonicalAdmissionProposalId },
-		{ kind: "tool-provider-run-admission", id: "admission:1" },
-		{ kind: "tool-provider-run-admission-decision", id: "admission-decision:1" },
-	],
-	metadata: {
-		principalId: "principal:1",
-		principalSessionRevision: "principal-session:1",
-		tenantId: "tenant:1",
-		workspaceId: "workspace:1",
-		resourceKind: "managed-postgresql-connection",
-		resourceId: "connection:1",
-		resourceRevision: "connection-revision:1",
-		policyRevision: "policy:1",
-		modelRevision: "model:1",
-		admissionId: "admission:1",
-		proposalId: canonicalAdmissionProposalId,
-		decisionId: "admission-decision:1",
-		executionEnvironmentId: "environment:managed",
-		executionEnvironmentRevision: "environment-revision:1",
-		executionEnvironmentLocality: "managed-cloud",
-		executionEnvironmentBindingKind: "remote-session",
-		executionSessionEpoch: "epoch:admission:1",
-		executionManifestFingerprint: "fingerprint:cloud:pg:1",
-	},
-});
-const input = () =>
-	postgresqlToolProviderInputFromIntent(
-		{
-			contractVersion: "1",
-			intentId: "intent:1",
-			idempotencyKey: "idem:1",
-			source: { id: "source:1", revision: "r:1" },
-			sourceProfile: { id: "source-profile:1", revision: "r:1" },
-			queryPlan: { id: "plan:1", revision: "r:1" },
-			executorProfile: { id: "profile-ref:1", revision: "r:1" },
-			schemaRef: "schema:1",
-		},
-		{
-			requestId: "request:1",
-			operationId: "operation:1",
-			effectRunId: "effect:1",
-			routeId: "route:1",
-			executorId: "executor:pg",
-			profileId: "profile:pg",
-		},
-	);
-const lease = {
-	runId: "run:1",
-	attempt: 1,
-	environmentRevision: "environment-revision:1",
-	manifestFingerprint: "fingerprint:cloud:pg:1",
-	leaseId: "lease:1",
-	fencingToken: 1,
-	workerId: "worker:1",
-	sessionEpoch: "epoch:worker:1",
-	deploymentRevision: "deployment:1",
-	workerRevision: "worker-runtime:1",
-} as const;
-const exactAuthorityCoordinates = {
-	principalId: "principal:1",
-	principalSessionRevision: "principal-session:1",
-	tenantId: "tenant:1",
-	workspaceId: "workspace:1",
-	resourceKind: "managed-postgresql-connection",
-	resourceId: "connection:1",
-	resourceRevision: "connection-revision:1",
-	policyRevision: "policy:1",
-	modelRevision: "model:1",
-} as const;
-const admissionEnvelope = {
-	...exactAuthorityCoordinates,
-	admissionId: "admission:1",
-	admissionProposalId: canonicalAdmissionProposalId,
-	admissionDecisionId: "admission-decision:1",
-} as const;
-const admissionSourceRefs = [
-	{ kind: "tool-provider-run-admission-proposal", id: canonicalAdmissionProposalId },
-	{ kind: "tool-provider-run-admission", id: "admission:1" },
-	{ kind: "tool-provider-run-admission-decision", id: "admission-decision:1" },
-] as const;
-const lifecycle = (
-	state: ManagedCloudPostgresqlLifecycleFact["state"],
-): ManagedCloudPostgresqlLifecycleFact => ({
-	kind: "managed-cloud-postgresql-lifecycle-fact",
-	state,
-	runId: "run:1",
-	attempt: 1,
-	leaseId: "lease:1",
-	fencingToken: 1,
-	workerId: "worker:1",
-	sessionEpoch: "epoch:worker:1",
-	environmentRevision: "environment-revision:1",
-	manifestFingerprint: "fingerprint:cloud:pg:1",
-	deploymentRevision: "deployment:1",
-	workerRevision: "worker-runtime:1",
-	occurredAtMs: 10,
-});
-const credentialFact = (
-	state: ManagedCloudPostgresqlCredentialLifecycleFact["state"],
-	patch: Partial<ManagedCloudPostgresqlCredentialLifecycleFact> = {},
-): ManagedCloudPostgresqlCredentialLifecycleFact => ({
-	kind: "managed-cloud-postgresql-credential-lifecycle-fact",
-	state,
-	...lease,
-	credentialBindingRevision: "credential-binding:1",
-	occurredAtMs: 20,
-	...(["issued", "injected", "revoking"].includes(state) ? { expiresAtMs: 1010 } : {}),
-	evidenceRefs: [{ kind: "evidence", id: `managed-cloud-attempt-${state}` }],
-	issueRefs: [],
-	...patch,
-});
-const credentialLifecycleSequence = () => [
-	credentialFact("issue-requested"),
-	credentialFact("issued"),
-	credentialFact("injected"),
-	credentialFact("revoking"),
-	credentialFact("revoked"),
-];
-const readyCredentialDriver = (
-	onPrepare?: (
-		context: Parameters<
-			ManagedCloudPostgresqlAttemptCredentialDriver["prepareAttemptCredential"]
-		>[0],
-	) => void,
-	onCleanup?: () => void,
-): ManagedCloudPostgresqlAttemptCredentialDriver => ({
-	compatibility: MANAGED_CLOUD_POSTGRESQL_COMPATIBILITY,
-	async prepareAttemptCredential(context) {
-		onPrepare?.(context);
-		return { ready: true, lifecycle: credentialLifecycleSequence().slice(0, 3) };
-	},
-	async cleanupAttemptCredential() {
-		onCleanup?.();
-		return { lifecycle: credentialLifecycleSequence() };
-	},
-});
-const authorizationRecheck = (
-	stage: ManagedCloudPostgresqlAuthorizationRecheckResult["stage"],
-	patch: Partial<ManagedCloudPostgresqlAuthorizationRecheckResult> = {},
-): ManagedCloudPostgresqlAuthorizationRecheckResult => ({
-	kind: "managed-cloud-postgresql-authorization-recheck-result",
-	stage,
-	state: "allowed",
-	runId: "run:1",
-	attempt: 1,
-	environmentRevision: "environment-revision:1",
-	manifestFingerprint: "fingerprint:cloud:pg:1",
-	leaseId: "lease:1",
-	fencingToken: 1,
-	workerId: "worker:1",
-	sessionEpoch: "epoch:worker:1",
-	deploymentRevision: "deployment:1",
-	workerRevision: "worker-runtime:1",
-	requestId: "request:1",
-	operationId: "operation:1",
-	routeId: "route:1",
-	executorId: "executor:pg",
-	profileId: "profile:pg",
-	adapterInputId: input().adapterInputId,
-	...admissionEnvelope,
-	decisionRef: `authorization-decision:${stage}:1`,
-	authorizationRevisionRef: "authorization-revision:31",
-	authorizationExpiresAtMs: 10_100,
-	grantGeneration: 11,
-	grantHighWater: 31,
-	observedAtMs: 10,
-	issueRefs: [],
-	auditRefs: [{ kind: "audit", id: `authorization-audit:${stage}:1` }],
-	...(stage === "credential-issuance" ? { credentialBindingRevision: "credential-binding:1" } : {}),
-	...patch,
-});
-const allowAuthorizationRecheckDriver = (): ManagedCloudPostgresqlAuthorizationRecheckDriver => ({
-	compatibility: MANAGED_CLOUD_POSTGRESQL_COMPATIBILITY,
-	async authorizeClaim(request) {
-		return authorizationRecheck("claim", leaseCoordinatesPatch(request.lease));
-	},
-	async authorizeCredentialIssuance(context) {
-		return authorizationRecheck("credential-issuance", {
-			...leaseCoordinatesPatch(context),
-			credentialBindingRevision: context.credentialBindingRevision,
-		});
-	},
-});
-const leaseCoordinatesPatch = (
-	value: ManagedCloudPostgresqlLeaseCoordinates,
-): Pick<
-	ManagedCloudPostgresqlAuthorizationRecheckResult,
-	| "runId"
-	| "attempt"
-	| "environmentRevision"
-	| "manifestFingerprint"
-	| "leaseId"
-	| "fencingToken"
-	| "workerId"
-	| "sessionEpoch"
-	| "deploymentRevision"
-	| "workerRevision"
-> => ({
-	runId: value.runId,
-	attempt: value.attempt,
-	environmentRevision: value.environmentRevision,
-	manifestFingerprint: value.manifestFingerprint,
-	leaseId: value.leaseId,
-	fencingToken: value.fencingToken,
-	workerId: value.workerId,
-	sessionEpoch: value.sessionEpoch,
-	deploymentRevision: value.deploymentRevision,
-	workerRevision: value.workerRevision,
-});
-
-class Store implements ManagedCloudPostgresqlControlStoreDriver {
-	readonly compatibility = MANAGED_CLOUD_POSTGRESQL_CONTROL_STORE;
-	readonly schemaRevision = MANAGED_CLOUD_POSTGRESQL_SCHEMA_REVISION;
-	calls: string[] = [];
-	envelope?: Parameters<ManagedCloudPostgresqlControlStoreDriver["admit"]>[0];
-	async admit(
-		envelope: Parameters<ManagedCloudPostgresqlControlStoreDriver["admit"]>[0],
-		_nowMs?: number,
-	) {
-		this.calls.push("admit");
-		this.envelope = envelope;
-		return { accepted: true, code: "admitted", lifecycle: lifecycle("queued") };
-	}
-	async claim() {
-		this.calls.push("claim");
-		return {
-			accepted: true,
-			code: "claimed",
-			lifecycle: lifecycle("claimed"),
-			lease: {
-				...lease,
-				envelope: this.envelope!,
-				leaseExpiresAtMs: 1010,
-				heartbeatExpiresAtMs: 510,
-			},
-		};
-	}
-	async rejectClaim(lease: NonNullable<ManagedCloudPostgresqlStoreResult["lease"]>, code: string) {
-		this.calls.push(`reject-claim:${code}`);
-		const {
-			envelope: _envelope,
-			heartbeatExpiresAtMs: _heartbeat,
-			leaseExpiresAtMs: _lease,
-			...coordinates
-		} = lease;
-		return {
-			accepted: true,
-			code,
-			lifecycle: { ...lifecycle("rejected"), ...coordinates, code },
-		};
-	}
-	async heartbeat(input: Parameters<ManagedCloudPostgresqlControlStoreDriver["heartbeat"]>[0]) {
-		this.calls.push(`heartbeat:${input.fencingToken}`);
-		return input.fencingToken === 1
-			? { accepted: true, code: "renewed", lifecycle: lifecycle("heartbeat-current") }
-			: { accepted: false, code: "stale-fence" };
-	}
-	async persistCancellation() {
-		this.calls.push("persist-cancel");
-		return { accepted: true, code: "cancel-persisted", lifecycle: lifecycle("cancel-pending") };
-	}
-	async acknowledgeCancellation() {
-		this.calls.push("cancel-ack");
-		return { accepted: true, code: "cancel-ack", lifecycle: lifecycle("cancel-acknowledged") };
-	}
-	async settle(
-		input: Parameters<ManagedCloudPostgresqlControlStoreDriver["settle"]>[0],
-	): Promise<ManagedCloudPostgresqlStoreResult> {
-		this.calls.push(`settle:${input.settlementId}`);
-		const base = {
-			outcomeId: "outcome:1",
-			executorId: "executor:pg",
-			profileId: "profile:pg",
-			requestId: "request:1",
-			operationId: "operation:1",
-			routeId: "route:1",
-			attempt: 1,
-			inputId: this.envelope!.adapterInputId,
-			inputKind: "tool-call" as const,
-			metadata: {
-				runId: input.runId,
-				sessionEpoch: input.sessionEpoch,
-				fencingToken: input.fencingToken,
-				issueRefs: input.issueRefs,
-			},
-			evidenceRefs: input.outcomeRefs,
-		};
-		const failureError = {
-			kind: "issue" as const,
-			code: "managed-cloud-worker-failure",
-			message: "Managed-cloud worker reported failure.",
-			severity: "error" as const,
-			sourceRefs: input.issueRefs,
-		};
-		const outcome: ExecutorOutcome =
-			input.outcome === "succeeded"
-				? {
-						...base,
-						kind: "result",
-						result: {
-							kind: "managed-cloud-result-refs",
-							value: { outcomeRefs: input.outcomeRefs },
-						},
-					}
-				: input.outcome === "failed"
-					? {
-							...base,
-							kind: "failure",
-							// TODO(review-2.21): the runtime accepts `error.sourceRefs` on a failure
-							// envelope (snapshotOutcome), but ExecutorOutcome's error type (DataIssue)
-							// has no sourceRefs, so the object is built outside the literal.
-							error: failureError,
-							retryable: false,
-						}
-					: { ...base, kind: "canceled", reason: "admitted-managed-cloud-cancellation" };
-		return {
-			accepted: true,
-			code: "settled",
-			lifecycle: lifecycle("settled"),
-			outcome,
-		};
-	}
-	async expire() {
-		this.calls.push("expire");
-		return [{ ...lifecycle("expired"), fencingToken: 2 }];
-	}
-	async disconnect() {
-		this.calls.push("disconnect");
-		return [{ ...lifecycle("lost"), fencingToken: 2 }];
-	}
-	async close() {
-		this.calls.push("close");
-	}
-}
-class Transport implements ManagedCloudPostgresqlTransportDriver {
-	readonly protocolRevision = MANAGED_CLOUD_POSTGRESQL_PROTOCOL;
-	sent: ManagedCloudPostgresqlControlMessage[] = [];
-	onMessage?: (message: unknown) => void;
-	onDisconnect?: (workerId: string, epoch: string) => void;
-	async start(
-		onMessage: (message: unknown) => void,
-		onDisconnect: (workerId: string, epoch: string) => void,
-	) {
-		this.onMessage = onMessage;
-		this.onDisconnect = onDisconnect;
-	}
-	async send(_workerId: string, _epoch: string, message: ManagedCloudPostgresqlControlMessage) {
-		this.sent.push(message);
-	}
-	async close() {}
-}
 const settle = async () => {
 	await Promise.resolve();
 	await Promise.resolve();
@@ -577,6 +179,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 		expect(
 			JSON.stringify({ envelopes, facts, sent: transport.sent, topology: graphTopology(g) }),
 		).not.toMatch(/connectionString|password|secret-value|socketHandle/);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -643,6 +246,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 		expect(transport.sent).not.toContainEqual(expect.objectContaining({ kind: "claim-granted" }));
 		expect(facts.map((fact) => fact.state)).toEqual(["queued", "rejected"]);
 		expect(issues).toContainEqual(expect.objectContaining({ code: "authorization-revoked" }));
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -697,6 +301,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 		);
 		expect(transport.sent).not.toContainEqual(expect.objectContaining({ kind: "claim-granted" }));
 		expect(issues).toContainEqual(expect.objectContaining({ code: "authorization-unavailable" }));
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -736,6 +341,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 		expect(issues).toContainEqual(
 			expect.objectContaining({ code: "managed-cloud-admission-not-ready" }),
 		);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -759,6 +365,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 			expect.objectContaining({ kind: "rejected", code: "stale-fence" }),
 		);
 		expect(issues).toContainEqual(expect.objectContaining({ code: "stale-fence" }));
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -876,6 +483,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 			"revoking",
 			"revoked",
 		]);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -920,7 +528,9 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 		expect(terminalIssues).toContainEqual(
 			expect.objectContaining({ code: "credential-cleanup-not-terminal" }),
 		);
+		stopCollecting();
 		await runtime.dispose();
+		stopCollecting();
 		await missingTerminal.runtime.dispose();
 	});
 
@@ -1015,6 +625,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 				operation: "settle",
 			}),
 		);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -1061,6 +672,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 				code: "credential-lifecycle-settling",
 			}),
 		);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -1107,6 +719,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 				code: "settlement-in-progress",
 			}),
 		);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -1136,6 +749,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 		expect(transport.sent).toContainEqual(
 			expect.objectContaining({ kind: "rejected", code: "credential-lifecycle-required" }),
 		);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -1167,6 +781,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 		expect(issues).toContainEqual(
 			expect.objectContaining({ code: "stale-or-duplicate-settlement" }),
 		);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -1233,6 +848,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 		await settle();
 		expect(states.at(-1)?.state).toBe("acknowledged");
 		expect(outcomes).toHaveLength(0);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -1255,7 +871,9 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 		await settle();
 		expect(outcomes, JSON.stringify(settlementIssues)).toHaveLength(1);
 		expect(facts.map((f) => f.state)).toContain("settled");
+		stopCollecting();
 		await runtime.dispose();
+		stopCollecting();
 		await runtime.dispose();
 		expect(store.calls.filter((c) => c === "close")).toHaveLength(1);
 	});
@@ -1266,12 +884,14 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 		disconnected.transport.onDisconnect?.("worker:1", "epoch:worker:1");
 		await settle();
 		expect(disconnectedFacts.at(-1)).toMatchObject({ state: "lost", fencingToken: 2 });
+		stopCollecting();
 		await disconnected.runtime.dispose();
 
 		const expired = await activeRuntime();
 		const expiredFacts = collectData(expired.runtime.lifecycle);
 		await expired.runtime.expire();
 		expect(expiredFacts.at(-1)).toMatchObject({ state: "expired", fencingToken: 2 });
+		stopCollecting();
 		await expired.runtime.dispose();
 	});
 
@@ -1638,6 +1258,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 				operation: "settle",
 			}),
 		);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -1976,6 +1597,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 			issueRefs: [{ id: "managed-cloud-workload-execution-failed" }],
 		});
 		expect(workloadFailure.credentialLifecycle?.at(-1)).toMatchObject({ state: "revoked" });
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -2025,6 +1647,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 			issueRefs: [{ id: "authority-clock-regressed-before-workload" }],
 		});
 		expect(settlement.credentialLifecycle?.at(-1)).toMatchObject({ state: "revoked" });
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -2156,6 +1779,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 		expect(transport.sent).toContainEqual(
 			expect.objectContaining({ kind: "accepted", operation: "settle" }),
 		);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -2297,6 +1921,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 		expect(issues).toContainEqual(
 			expect.objectContaining({ code: "managed-cloud-envelope-invalid" }),
 		);
+		stopCollecting();
 		await runtime.dispose();
 
 		const uncertain = await activeRuntime();
@@ -2350,6 +1975,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 			credentialLifecycle: [{ state: "issue-requested" }, { state: "cleanup-unverifiable" }],
 		});
 		expect(uncertainOutcomes.at(-1)?.kind).toBe("failure");
+		stopCollecting();
 		await uncertain.runtime.dispose();
 	});
 
@@ -2390,6 +2016,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 			expect(issues).toContainEqual(
 				expect.objectContaining({ code: "managed-cloud-admission-not-ready" }),
 			);
+			stopCollecting();
 			await runtime.dispose();
 		}
 	});
@@ -2431,7 +2058,8 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 			expect.objectContaining({ code: "managed-cloud-worker-driver-failed" }),
 		);
 		const unsubscribe = runtime.outcomes.subscribe(() => {});
-		await runtime.dispose();
+		stopCollecting();
+		await expect(runtime.dispose()).rejects.toMatchObject({ name: "ReleaseRefusedError" });
 		expect(g.find("managedCloudPostgresql/outcomes")).toBeDefined();
 		unsubscribe();
 		unsubscribeIssues();
@@ -2700,6 +2328,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 		expect(issues).toContainEqual(
 			expect.objectContaining({ code: "managed-cloud-settlement-reconciliation-required" }),
 		);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -2912,6 +2541,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 		transport.onDisconnect?.("worker:1", "epoch:worker:1");
 		await settle();
 		expect(facts.at(-1)).toMatchObject({ state: "lost", runId: "run:3", fencingToken: 2 });
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -2942,6 +2572,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 			if (expected === "failure")
 				expect(outcomes.at(-1)).toMatchObject({ error: { sourceRefs: [{ id: `issue:${wire}` }] } });
 			expect(JSON.stringify(outcomes)).not.toMatch(/endpoint|authToken|signedUrl/);
+			stopCollecting();
 			await runtime.dispose();
 		}
 	});
@@ -3059,9 +2690,10 @@ describe("phase 4 review repairs", () => {
 		const { runtime, transport } = await claimingRuntime(store);
 		const seen = await unhandled(async () => {
 			vi.useFakeTimers();
-			const disposing = runtime.dispose();
+			const disposing = runtime.dispose().catch((error: unknown) => error);
 			await vi.advanceTimersByTimeAsync(5_001);
-			await disposing;
+			// The claim's wait ran past its bound (graphrefly-ts:D195 (2)).
+			expect(await disposing).toMatchObject({ name: "DisposeTimedOutError" });
 			vi.useRealTimers();
 			const before = transport.sent.length;
 			store.reply();
@@ -3147,9 +2779,15 @@ describe("phase 4 review repairs", () => {
 		const store = new Store();
 		const { g, runtime } = await claimingRuntime(store);
 		const hold = runtime.issues.subscribe(() => {});
-		await Promise.all([runtime.dispose(), runtime.dispose()]);
+		// Both callers are told the release was refused (graphrefly-ts:D195 (3)).
+		const refused = await Promise.allSettled([runtime.dispose(), runtime.dispose()]);
+		expect(refused.map((r) => (r.status === "rejected" ? r.reason.name : r.status))).toEqual([
+			"ReleaseRefusedError",
+			"ReleaseRefusedError",
+		]);
 		expect(g.find("managedCloudPostgresql/issues")).toBeDefined();
 		hold();
+		stopCollecting();
 		await runtime.dispose();
 		expect(g.find("managedCloudPostgresql/issues")).toBeUndefined();
 		expect(store.calls.filter((call) => call === "close")).toEqual(["close"]);
@@ -3176,8 +2814,9 @@ describe("phase 4 review repairs", () => {
 		vi.useFakeTimers();
 		try {
 			const ended: string[] = [];
-			const first = runtime.dispose().then(() => ended.push("first"));
-			const second = runtime.dispose().then(() => ended.push("second"));
+			// Each caller is told the transport close timed out (graphrefly-ts:D195 (2)).
+			const first = runtime.dispose().catch(() => ended.push("first"));
+			const second = runtime.dispose().catch(() => ended.push("second"));
 			await vi.advanceTimersByTimeAsync(4_000);
 			expect(ended).toEqual([]);
 			await vi.advanceTimersByTimeAsync(1_100);
@@ -3234,9 +2873,12 @@ describe("phase 4 review repairs", () => {
 		await settle();
 		vi.useFakeTimers();
 		try {
-			const disposing = runtime.dispose();
+			const disposing = runtime.dispose().catch((error: unknown) => error);
 			await vi.advanceTimersByTimeAsync(10_000);
-			await disposing;
+			expect(await disposing).toMatchObject({
+				name: "DisposeTimedOutError",
+				timedOutSteps: ["transport.close"],
+			});
 		} finally {
 			vi.useRealTimers();
 		}
@@ -3263,15 +2905,15 @@ describe("phase 4 review repairs", () => {
 		try {
 			const disposing = runtime
 				.dispose()
-				.then(() =>
-					order.push(`resolved released=${g.find("managedCloudPostgresql/issues") === undefined}`),
+				.catch(() =>
+					order.push(`rejected released=${g.find("managedCloudPostgresql/issues") === undefined}`),
 				);
 			await vi.advanceTimersByTimeAsync(15_000);
 			await disposing;
 		} finally {
 			vi.useRealTimers();
 		}
-		expect(order).toEqual(["store.close released=false", "resolved released=true"]);
+		expect(order).toEqual(["store.close released=false", "rejected released=true"]);
 	});
 
 	it("a slow transport close: a heartbeat failure within the pending wait lands before the release", async () => {
@@ -3293,9 +2935,14 @@ describe("phase 4 review repairs", () => {
 			transport.close = () => new Promise<void>((resolve) => setTimeout(resolve, 3_000));
 			transport.onMessage?.({ kind: "heartbeat", messageId: "message:heartbeat:slow", ...lease });
 			await vi.advanceTimersByTimeAsync(0);
-			const disposing = runtime.dispose();
+			const disposing = runtime.dispose().catch((error: unknown) => error);
 			await vi.advanceTimersByTimeAsync(20_000);
-			await disposing;
+			// The heartbeat outlasts the in-flight bound; its failure still lands while the transport
+			// closes, before the release (graphrefly-ts:D195 (2)).
+			expect(await disposing).toMatchObject({
+				name: "DisposeTimedOutError",
+				timedOutSteps: ["in-flight work"],
+			});
 		} finally {
 			vi.useRealTimers();
 		}
@@ -3345,6 +2992,7 @@ describe("phase 4 review repairs, re-entrant dispose", () => {
 			} as never,
 			authorizationRecheck: { compatibility: MANAGED_CLOUD_POSTGRESQL_COMPATIBILITY } as never,
 		});
+		stopCollecting();
 		await runtime.dispose();
 		await Promise.all(inner);
 		expect(inner.length).toBe(1);
@@ -3410,6 +3058,7 @@ describe("phase 4 review repairs, re-entrant dispose", () => {
 		const before = store.calls.length;
 		const disposing = runtime.dispose();
 		admitted.set(run());
+		stopCollecting();
 		await disposing;
 		await settle();
 		expect(store.calls.slice(before).filter((c) => c.startsWith("admit"))).toEqual([]);
@@ -3445,6 +3094,7 @@ describe("phase 4 review repairs, re-entrant dispose", () => {
 		manifests.set(manifest());
 		postures.set(readiness());
 		await settle();
+		stopCollecting();
 		await runtime.dispose();
 		const before = store.calls.length;
 		admitted.set(run());

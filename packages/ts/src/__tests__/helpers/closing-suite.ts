@@ -1,0 +1,340 @@
+/**
+ * Test-only: the shared closing suite of graphrefly-ts:EXECUTOR-LIFECYCLE-AFTER-RELEASE-TS. One
+ * set of situations runs against every module through a harness each module's test file gives.
+ * A module that cannot take a situation names the reason (`notApplicable`), and the suite checks
+ * that every situation is either taken or named.
+ */
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { DataIssue } from "../../data/index.js";
+import type { Graph } from "../../graph/graph.js";
+import type { Node } from "../../node/node.js";
+
+export const SITUATIONS = [
+	"dispose twice",
+	"concurrent dispose",
+	"re-entrant dispose",
+	"throwing unsubscribe",
+	"hung transport",
+	"hung store",
+	"reply after close",
+	"refused release then retry",
+	"dispose inside a batch",
+	"expired bound",
+	"internal write after a holder ended a state",
+] as const;
+export type Situation = (typeof SITUATIONS)[number];
+
+/** An input the suite hands a module in place of its first subscribed input. */
+export interface SuiteInput {
+	subscribe(sink: (msgs: unknown) => void): () => void;
+}
+
+export interface BuildOptions {
+	/** Replaces the input the module subscribes to first. */
+	readonly firstInput?: SuiteInput | Node<unknown>;
+	/** Makes one external close never settle. */
+	readonly hang?: "transport" | "store";
+}
+
+/** A piece of the module's work waiting on an external reply. */
+export interface InFlight {
+	/** Delivers the reply the work waits on. */
+	reply(): void;
+}
+
+export interface Built {
+	readonly g: Graph;
+	dispose(): Promise<void> | void;
+	/** A member of the module's group: present in `g.find(memberId)` until the group is released. */
+	readonly memberId: string;
+	readonly member: Node<unknown>;
+	/** Every issue the module wrote, in order (a spy on its issue state's writes). */
+	readonly issues: DataIssue[];
+	/** Every external call the module made (store, transport, driver, close), in order. */
+	readonly calls: string[];
+	/** The calls that close an external resource; a close runs each once. */
+	closeCalls(): string[];
+	/** Writes a later input of the module that would start work (an admitted run, a message). */
+	lateInput?(): void;
+	/** Starts work waiting on an external reply (claim, prepare, settle, run). */
+	inFlight?(): Promise<InFlight>;
+	/** What the module wrote to mark running work canceled (an outcome, a run status). */
+	canceledMarks?(): unknown[];
+	/** Has the module write one internal issue (an invalid message, a refused input). */
+	provokeIssue?(): Promise<void> | void;
+	/** The module's issue state, to end it as a holder would. */
+	readonly issueState?: { complete(): void };
+}
+
+export interface ClosingHarness {
+	readonly module: string;
+	build(opts?: BuildOptions): Promise<Built> | Built;
+	/** Each situation the module cannot take, with the reason. */
+	readonly notApplicable: Partial<Record<Situation, string>>;
+	/** Whether dispose() is synchronous (the execution gate): its results are thrown, not rejected. */
+	readonly sync?: boolean;
+	/** The step a hung transport or store is named by in the timed-out issue. */
+	readonly hangStep?: Partial<Record<"transport" | "store", string>>;
+}
+
+/** Spy on a state's writes: every value the module sets is recorded before it lands. */
+export function spyWrites<T>(node: Node<T>, into: T[]): void {
+	const target = node as unknown as { set(value: T): void };
+	const set = target.set.bind(target);
+	target.set = (value: T) => {
+		into.push(value);
+		set(value);
+	};
+}
+
+const settle = async (turns = 5) => {
+	for (let k = 0; k < turns; k += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+};
+
+/** Unhandled rejections seen while `run` runs and for a few turns after. */
+async function unhandled(run: () => Promise<void>): Promise<unknown[]> {
+	const seen: unknown[] = [];
+	const listener = (reason: unknown) => seen.push(reason);
+	process.on("unhandledRejection", listener);
+	try {
+		await run();
+		vi.useRealTimers();
+		await settle();
+	} finally {
+		process.off("unhandledRejection", listener);
+	}
+	return seen;
+}
+
+async function disposeResult(built: Built): Promise<unknown> {
+	try {
+		await built.dispose();
+		return "resolved";
+	} catch (error) {
+		return error;
+	}
+}
+
+const released = (built: Built) => built.g.find(built.memberId) === undefined;
+
+/** Advances fake time in small slices so chained timers fire. */
+async function advance(ms: number): Promise<void> {
+	for (let left = ms; left > 0; left -= 500) await vi.advanceTimersByTimeAsync(Math.min(500, left));
+}
+
+/** Runs the shared closing suite against one module. */
+export function closingSuite(harness: ClosingHarness): void {
+	const take = (situation: Situation) =>
+		harness.notApplicable[situation] === undefined ? it : it.skip;
+	describe(`shared closing flow: ${harness.module}`, () => {
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		it("takes every situation or names why it cannot", () => {
+			for (const situation of SITUATIONS) {
+				const reason = harness.notApplicable[situation];
+				if (reason !== undefined) expect(reason.length).toBeGreaterThan(10);
+			}
+		});
+
+		take("dispose twice")(
+			"dispose twice: both resolve, the close runs once, the group is released",
+			async () => {
+				const built = await harness.build();
+				await built.dispose();
+				const closes = built.closeCalls().length;
+				await built.dispose();
+				expect(released(built)).toBe(true);
+				expect(built.closeCalls().length).toBe(closes);
+			},
+		);
+
+		take("concurrent dispose")(
+			"concurrent dispose: every caller awaits the one close and its release",
+			async () => {
+				const built = await harness.build();
+				const ended: string[] = [];
+				const first = Promise.resolve(built.dispose()).then(() => {
+					ended.push(`first released=${released(built)}`);
+				});
+				const second = Promise.resolve(built.dispose()).then(() => {
+					ended.push(`second released=${released(built)}`);
+				});
+				await Promise.all([first, second]);
+				expect(ended.sort()).toEqual(["first released=true", "second released=true"]);
+				expect(built.closeCalls().length).toBe(new Set(built.closeCalls()).size);
+			},
+		);
+
+		take("re-entrant dispose")(
+			"re-entrant dispose: a dispose() from the module's own unsubscribe joins the one close",
+			async () => {
+				let builtRef: Built | undefined;
+				const inner: Array<Promise<void> | void> = [];
+				let subscribed = 0;
+				const firstInput: SuiteInput = {
+					subscribe() {
+						subscribed += 1;
+						return () => {
+							if (builtRef !== undefined) inner.push(builtRef.dispose());
+						};
+					},
+				};
+				const built = await harness.build({ firstInput });
+				builtRef = built;
+				expect(subscribed).toBe(1);
+				const outer = built.dispose();
+				await outer;
+				await Promise.all(inner);
+				expect(inner.length).toBe(1);
+				expect(released(built)).toBe(true);
+				expect(built.closeCalls().length).toBe(new Set(built.closeCalls()).size);
+			},
+		);
+
+		take("throwing unsubscribe")(
+			"throwing unsubscribe: the inputs after it are stopped and no later input starts work",
+			async () => {
+				const firstInput: SuiteInput = {
+					subscribe() {
+						return () => {
+							throw new Error("unsubscribe failure");
+						};
+					},
+				};
+				const built = await harness.build({ firstInput });
+				const seen = await unhandled(async () => {
+					expect(await disposeResult(built)).toBe("resolved");
+					const before = built.calls.length;
+					built.lateInput?.();
+					await settle();
+					expect(built.calls.slice(before)).toEqual([]);
+				});
+				expect(seen).toEqual([]);
+				expect(released(built)).toBe(true);
+				expect(built.issues.map((issue) => issue.code)).toContain("dispose-step-failed");
+			},
+		);
+
+		for (const hang of ["transport", "store"] as const) {
+			const situation: Situation = hang === "transport" ? "hung transport" : "hung store";
+			take(situation)(
+				`${situation}: the close goes on past its bound, writes the timed-out issue, releases and rejects`,
+				async () => {
+					const built = await harness.build({ hang });
+					vi.useFakeTimers();
+					const result = disposeResult(built);
+					await advance(30_000);
+					const error = (await result) as { name?: string; timedOutSteps?: string[] };
+					vi.useRealTimers();
+					const step = harness.hangStep?.[hang] ?? `${hang}.close`;
+					expect(error).toMatchObject({ name: "DisposeTimedOutError" });
+					expect(error.timedOutSteps).toEqual([step]);
+					expect(released(built)).toBe(true);
+					const timedOut = built.issues.filter((issue) => issue.code === "dispose-timed-out");
+					expect(timedOut.map((issue) => issue.message)).toEqual([expect.stringContaining(step)]);
+					if (hang === "transport")
+						expect(built.closeCalls().some((call) => call.startsWith("store"))).toBe(
+							harness.notApplicable["hung store"] === undefined,
+						);
+				},
+			);
+		}
+
+		take("reply after close")(
+			"reply after close: a reply that lands once closing began starts nothing and writes nothing",
+			async () => {
+				const built = await harness.build();
+				const work = await built.inFlight!();
+				const seen = await unhandled(async () => {
+					const disposing = disposeResult(built);
+					await settle();
+					const before = built.calls.length;
+					work.reply();
+					await settle();
+					const after = built.calls
+						.slice(before)
+						.filter((call) => !built.closeCalls().includes(call));
+					expect(after).toEqual([]);
+					await disposing;
+				});
+				expect(seen).toEqual([]);
+				expect(released(built)).toBe(true);
+			},
+		);
+
+		take("refused release then retry")(
+			"refused release then retry: dispose rejects with ReleaseRefusedError; a later dispose only releases",
+			async () => {
+				const built = await harness.build();
+				const hold = built.member.subscribe(() => {});
+				const refused = (await disposeResult(built)) as { name?: string };
+				expect(refused).toMatchObject({ name: "ReleaseRefusedError" });
+				expect(released(built)).toBe(false);
+				const closes = built.closeCalls().length;
+				const calls = built.calls.length;
+				const again = (await disposeResult(built)) as { name?: string };
+				expect(again).toMatchObject({ name: "ReleaseRefusedError" });
+				hold();
+				expect(await disposeResult(built)).toBe("resolved");
+				expect(released(built)).toBe(true);
+				expect(built.closeCalls().length).toBe(closes);
+				expect(built.calls.length).toBe(calls);
+			},
+		);
+
+		take("dispose inside a batch")(
+			"dispose inside a batch: a same-batch input starts nothing; the close releases after the batch",
+			async () => {
+				const built = await harness.build();
+				const before = built.calls.length;
+				let disposing: Promise<unknown> | undefined;
+				built.g.batch(() => {
+					built.lateInput?.();
+					disposing = disposeResult(built);
+				});
+				expect(await disposing).toBe("resolved");
+				await settle();
+				const after = built.calls
+					.slice(before)
+					.filter((call) => !built.closeCalls().includes(call));
+				expect(after).toEqual([]);
+				expect(released(built)).toBe(true);
+			},
+		);
+
+		take("expired bound")(
+			"expired bound: in-flight work past its bound leaves an issue and a canceled mark, then rejects",
+			async () => {
+				const built = await harness.build();
+				await built.inFlight!();
+				vi.useFakeTimers();
+				const result = disposeResult(built);
+				await advance(60_000);
+				const error = (await result) as { name?: string; timedOutSteps?: string[] };
+				vi.useRealTimers();
+				expect(error).toMatchObject({ name: "DisposeTimedOutError" });
+				expect(error.timedOutSteps?.[0]).toBe("in-flight work");
+				expect(released(built)).toBe(true);
+				expect(built.issues.map((issue) => issue.code)).toContain("dispose-timed-out");
+				if (built.canceledMarks !== undefined)
+					expect(built.canceledMarks().length).toBeGreaterThan(0);
+			},
+		);
+
+		take("internal write after a holder ended a state")(
+			"a holder ended the issue state: the module's next internal issue is dropped, nothing throws",
+			async () => {
+				const built = await harness.build();
+				const seen = await unhandled(async () => {
+					built.issueState!.complete();
+					await built.provokeIssue!();
+					await settle();
+				});
+				expect(seen).toEqual([]);
+				expect(await disposeResult(built)).toBe("resolved");
+			},
+		);
+	});
+}

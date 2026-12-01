@@ -1,10 +1,11 @@
 /** Concrete PostgreSQL-backed managed-cloud PostgreSQL control-plane binding (D605). */
 import type { DataIssue } from "../data/index.js";
 import type { Graph } from "../graph/graph.js";
+import { moduleWrite } from "../graph/module-closing.js";
 import { moduleName } from "../graph/module-naming.js";
 import * as topology from "../graph/topology.js";
 import { canonicalTupleKey, parseCanonicalTupleKey } from "../identity.js";
-import type { Node, StateNode } from "../node/node.js";
+import type { Node } from "../node/node.js";
 import type {
 	AgentRuntimeAuditRecord,
 	ExecutorOutcome,
@@ -13,6 +14,7 @@ import type {
 	ToolProviderAdapterRunRequested,
 	ToolProviderAdapterRunStatus,
 } from "../orchestration/index.js";
+import { moduleClosing } from "./module-closing.js";
 import {
 	type PostgresqlQueryToolArguments,
 	postgresqlQueryToolArgumentsFromIntent,
@@ -1053,6 +1055,11 @@ export interface ManagedCloudPostgresqlRuntimeOptions {
 	readonly transport: ManagedCloudPostgresqlTransportDriver;
 	readonly authorizationRecheck: ManagedCloudPostgresqlAuthorizationRecheckDriver;
 	readonly now?: () => number;
+	/**
+	 * The bound of each step of `dispose()` (the in-flight wait, transport.close, store.close), in
+	 * milliseconds; 5 s when absent (graphrefly-ts:D195 (1)).
+	 */
+	readonly closeStepBoundMs?: number;
 }
 
 export interface ManagedCloudPostgresqlRuntimeBundle {
@@ -1066,6 +1073,12 @@ export interface ManagedCloudPostgresqlRuntimeBundle {
 	readonly audit: Node<AgentRuntimeAuditRecord>;
 	expire(): Promise<void>;
 	redeliverPendingCancellations(): Promise<void>;
+	/**
+	 * Closes the runtime through the shared closing flow (graphrefly-ts:D195): stops its inputs,
+	 * waits for in-flight work, closes the transport, then the store, each step bounded, and
+	 * releases its group. Rejects with `ReleaseRefusedError` when a holder keeps the group (a later
+	 * call retries only the release) and with `DisposeTimedOutError` when a step's bound expired.
+	 */
 	dispose(): Promise<void>;
 }
 
@@ -1259,19 +1272,31 @@ export function managedCloudPostgresqlRuntime(
 	>();
 	const settlingLeases = new Map<string, symbol>();
 	const pendingCancellations = new Map<string, ManagedCloudPostgresqlCancellationRequested>();
-	let disposed = false;
-	let disposing: Promise<void> | undefined;
-	const pending = new Set<Promise<unknown>>();
-	const unsubscribes: Array<() => void> = [];
-	// Once the dispose has released the group, its states have ended (graphrefly-ts:D193 (8)): work
-	// that ends after it (a store or transport reply past the dispose's wait) writes nothing, rather
-	// than throwing into a promise no one awaits.
-	const emit = <T>(node: StateNode<T>, value: NoInfer<T>) => {
-		if (group.released) return;
-		node.set(value as Exclude<T, (...args: never[]) => unknown>);
-	};
+	// The module's own writes end nowhere once its group is released or a holder ended the state
+	// (graphrefly-ts:D193 (8)); a holder's write is still refused by R-terminals.
+	const emit = moduleWrite(group);
 	const issue = (code: string, message: string) =>
 		emit(issues, { code, message, severity: "error" } as DataIssue);
+	// The shared closing flow (graphrefly-ts:D195): its signal replaces a disposed flag. Running work
+	// here is message handling whose late replies the signal drops; there is no local run to mark
+	// canceled when a bound expires, so the timed-out issue is the record.
+	const closing = moduleClosing({
+		name,
+		release: () => group.release({ reason: `${name}:dispose` }),
+		issue,
+		stepBoundMs: opts.closeStepBoundMs,
+		resources: () => [
+			{ name: "transport.close", run: () => opts.transport.close() },
+			{ name: "store.close", run: () => opts.store.close() },
+		],
+		onClosed: () => {
+			activeLeases.clear();
+			activeEnvelopes.clear();
+			activeCredentialLifecycle.clear();
+			settlingLeases.clear();
+			pendingCancellations.clear();
+		},
+	});
 	const emitLifecycle = (raw: ManagedCloudPostgresqlLifecycleFact) => {
 		const fact = snapshotLifecycle(raw);
 		if (["expired", "lost"].includes(fact.state)) {
@@ -1335,23 +1360,17 @@ export function managedCloudPostgresqlRuntime(
 		activeCredentialLifecycle.set(key, Object.freeze(next));
 		publishCredentialLifecycle(fact);
 	};
-	const track = (work: Promise<unknown>) => {
-		pending.add(work);
-		void work.finally(() => pending.delete(work));
-	};
+	// Once closing has begun, no new work starts (graphrefly-ts:D195).
 	const runAsync = (work: () => Promise<void>, code: string) =>
-		track(
-			work().catch((caught) =>
-				issue(
-					code,
-					caught instanceof TypeError &&
-						/^(Control-store|Invalid managed-cloud)/.test(caught.message)
-						? caught.message
-						: "Managed-cloud runtime-private operation failed.",
-				),
+		closing.start(work, (caught) =>
+			issue(
+				code,
+				caught instanceof TypeError && /^(Control-store|Invalid managed-cloud)/.test(caught.message)
+					? caught.message
+					: "Managed-cloud runtime-private operation failed.",
 			),
 		);
-	unsubscribes.push(
+	closing.input(
 		opts.inputs.subscribe((incoming) => {
 			for (const m of incoming) {
 				if (m[0] === "DATA") {
@@ -1362,7 +1381,7 @@ export function managedCloudPostgresqlRuntime(
 		}),
 	);
 	for (const node of opts.manifests)
-		unsubscribes.push(
+		closing.input(
 			node.subscribe((incoming) => {
 				for (const m of incoming) {
 					if (m[0] === "DATA") {
@@ -1376,7 +1395,7 @@ export function managedCloudPostgresqlRuntime(
 			}),
 		);
 	for (const node of opts.readiness)
-		unsubscribes.push(
+		closing.input(
 			node.subscribe((incoming) => {
 				for (const m of incoming) {
 					if (m[0] === "DATA") {
@@ -1390,7 +1409,7 @@ export function managedCloudPostgresqlRuntime(
 			}),
 		);
 	for (const node of opts.admittedRunRequests)
-		unsubscribes.push(
+		closing.input(
 			node.subscribe((incoming) => {
 				for (const m of incoming) {
 					if (m[0] !== "DATA") {
@@ -1443,7 +1462,7 @@ export function managedCloudPostgresqlRuntime(
 			}),
 		);
 	for (const node of opts.cancellationRequests ?? [])
-		unsubscribes.push(
+		closing.input(
 			node.subscribe((incoming) => {
 				for (const m of incoming) {
 					if (m[0] !== "DATA") {
@@ -1502,7 +1521,7 @@ export function managedCloudPostgresqlRuntime(
 			}),
 		);
 	const onMessage = (raw: unknown) => {
-		if (disposed) return;
+		if (closing.closing) return;
 		const message = snapshotWorkerMessage(raw);
 		if (message === undefined) {
 			issue("managed-cloud-envelope-invalid", "Managed-cloud worker envelope is invalid.");
@@ -1573,7 +1592,7 @@ export function managedCloudPostgresqlRuntime(
 				result = snapshotStoreResult(await opts.store.claim(message, claimManifest, now()));
 				// Once the dispose has begun, a claim whose reply lands later grants nothing: the
 				// transport and store are being closed and the group released.
-				if (disposed) return;
+				if (closing.closing) return;
 				if (result.accepted && result.lease !== undefined) {
 					const lease = snapshotClaimLease(result.lease, message, claimManifest);
 					{
@@ -1598,7 +1617,7 @@ export function managedCloudPostgresqlRuntime(
 								now(),
 							);
 						}
-						if (disposed) return;
+						if (closing.closing) return;
 						const authorizationValidatedAtMs = authorityNow(now);
 						if (
 							!authorizationMatchesLease(authorization, lease, lease.envelope) ||
@@ -1624,7 +1643,7 @@ export function managedCloudPostgresqlRuntime(
 							const rejected = snapshotStoreResult(
 								await opts.store.rejectClaim(lease, rejectCode, now()),
 							);
-							if (disposed) return;
+							if (closing.closing) return;
 							if (!rejected.accepted) {
 								await rejectMessage(opts.transport, message, rejected.code);
 								issue(rejected.code, "Managed-cloud claim authorization rejection failed.");
@@ -1828,7 +1847,7 @@ export function managedCloudPostgresqlRuntime(
 	};
 	const onDisconnect = (workerId: string, sessionEpoch: string) =>
 		runAsync(async () => {
-			if (disposed) return;
+			if (closing.closing) return;
 			assertSafe(workerId, "workerId");
 			assertSafe(sessionEpoch, "sessionEpoch");
 			for (const fact of await opts.store.disconnect(workerId, sessionEpoch, now())) {
@@ -1849,10 +1868,13 @@ export function managedCloudPostgresqlRuntime(
 		cancellations,
 		issues,
 		audit,
+		// Once closing has begun neither makes a store or transport call.
 		async expire() {
+			if (closing.closing) return;
 			for (const fact of await opts.store.expire(now())) emitLifecycle(fact);
 		},
 		async redeliverPendingCancellations() {
+			if (closing.closing) return;
 			for (const request of pendingCancellations.values()) {
 				const current = activeLeases.get(leaseKey(request));
 				if (
@@ -1874,65 +1896,8 @@ export function managedCloudPostgresqlRuntime(
 				});
 			}
 		},
-		// Every caller awaits the one dispose's work, each of its steps bounded by 5 s, then the
-		// release, which is attempted whatever the work did (graphrefly-ts:D193 (8)); a release a
-		// holder refused is retried, alone, by a later dispose.
-		async dispose() {
-			disposed = true;
-			if (disposing === undefined) {
-				// The memo is set before any unsubscribe runs, so a dispose() reached from one (an
-				// input's lifetime cleanup) joins this dispose; the unsubscribes still run before
-				// dispose() returns, so no input reaches the runtime once its dispose has begun.
-				let begin!: () => void;
-				const begun = new Promise<void>((resolve) => {
-					begin = resolve;
-				});
-				disposing = begun
-					.then(async () => {
-						await disposeStep(() => opts.transport.close());
-						await disposeStep(() => Promise.allSettled([...pending]));
-						await disposeStep(() => opts.store.close());
-						activeLeases.clear();
-						activeEnvelopes.clear();
-						activeCredentialLifecycle.clear();
-						settlingLeases.clear();
-						pendingCancellations.clear();
-					})
-					.catch(() => undefined);
-				try {
-					// Each unsubscribe on its own: one that throws leaves no later input subscribed.
-					for (const unsubscribe of unsubscribes) {
-						try {
-							unsubscribe();
-						} catch {}
-					}
-				} finally {
-					begin();
-				}
-			}
-			await disposing;
-			try {
-				group.release({ reason: `${name}:dispose` });
-			} catch {}
-		},
+		dispose: () => closing.dispose(),
 	};
-}
-
-/** One step of a dispose, ended at 5 s if it has not ended by then; its failure is swallowed. */
-async function disposeStep(step: () => unknown): Promise<void> {
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	try {
-		await Promise.race([
-			Promise.resolve()
-				.then(step)
-				.catch(() => undefined),
-			new Promise<void>((resolve) => {
-				timer = setTimeout(resolve, 5_000);
-			}),
-		]);
-	} finally {
-		clearTimeout(timer);
-	}
 }
 
 function admittedEnvelope(

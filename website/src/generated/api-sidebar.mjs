@@ -119,6 +119,18 @@ export const apiSidebar = [
 				"link": "/api/observetopology"
 			},
 			{
+				"label": "ModuleCloseError",
+				"link": "/api/modulecloseerror"
+			},
+			{
+				"label": "ReleaseRefusedError",
+				"link": "/api/releaserefusederror"
+			},
+			{
+				"label": "DisposeTimedOutError",
+				"link": "/api/disposetimedouterror"
+			},
+			{
 				"label": "pauseControl()",
 				"link": "/api/pausecontrol"
 			},

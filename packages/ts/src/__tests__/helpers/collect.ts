@@ -30,10 +30,25 @@ export function collect(node: Subscribable): Collected {
 /** Subscribe now and record the DATA values the node delivers, in order. */
 export function collectData<T = unknown>(node: Node<T> | Subscribable): T[] {
 	const values: T[] = [];
-	node.subscribe((incoming) => {
-		for (const m of incoming) if (m[0] === "DATA") values.push(m[1] as T);
-	});
+	collectors.add(
+		node.subscribe((incoming) => {
+			for (const m of incoming) if (m[0] === "DATA") values.push(m[1] as T);
+		}),
+	);
 	return values;
+}
+
+const collectors = new Set<() => void>();
+
+/**
+ * Stop every `collectData` subscription made so far; the arrays keep what they recorded. A module
+ * whose outputs a test still holds refuses its release (graphrefly-ts:D195 (3)), so a test stops
+ * its collectors before it disposes the module.
+ */
+export function stopCollecting(): void {
+	const stops = [...collectors];
+	collectors.clear();
+	for (const stop of stops) stop();
 }
 
 /**

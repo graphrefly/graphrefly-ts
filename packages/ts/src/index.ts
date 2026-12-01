@@ -243,6 +243,12 @@ export type {
 	TopologyStream,
 } from "./graph/inspect.js";
 export { graphProfile, observeTopology } from "./graph/inspect.js";
+export {
+	DisposeTimedOutError,
+	MODULE_CLOSE_ISSUE,
+	ModuleCloseError,
+	ReleaseRefusedError,
+} from "./graph/module-closing.js";
 export { operatorRestoreRegistry } from "./graph/operator-restore.js";
 export {
 	type Callback,

@@ -1043,19 +1043,23 @@ describe("re-review repairs", () => {
 			authorizationRecheck: { compatibility: MANAGED_CLOUD_POSTGRESQL_COMPATIBILITY } as never,
 		});
 		const seen = await unhandled(async () => {
-			// The dispose waits on the pending start at most 5 s, then releases the group.
+			// The dispose waits on the pending start at most 5 s, then releases the group and
+			// reports the expired bound (graphrefly-ts:D195 (2)).
 			vi.useFakeTimers();
-			const disposing = runtime.dispose();
+			const disposing = runtime.dispose().catch((error: unknown) => error);
 			await vi.advanceTimersByTimeAsync(5_001);
-			await disposing;
+			expect(await disposing).toMatchObject({ name: "DisposeTimedOutError" });
 			vi.useRealTimers();
 			expect(ids(g).some((id) => id.endsWith("/issues"))).toBe(false);
 			failStart(new TypeError("Control-store late failure"));
 		});
 		expect(seen).toEqual([]);
-		// The release ended the issues state; the late failure wrote nothing to it.
+		// The release ended the issues state; the late failure wrote nothing to it: its last value is
+		// the timed-out issue the close wrote before the release.
 		const issues = record(runtime.issues as Node<unknown>);
-		expect(datas(issues)).toEqual([]);
+		expect(datas(issues)).toEqual([
+			expect.objectContaining({ code: "dispose-timed-out" }),
+		]);
 		expect(flat(issues).at(-1)?.[0]).toBe("COMPLETE");
 	});
 
