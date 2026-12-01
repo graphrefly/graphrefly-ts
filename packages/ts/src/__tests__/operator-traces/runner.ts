@@ -226,40 +226,82 @@ function arityOk(arity: Arity, n: number): boolean {
 	return n === arity;
 }
 
-/** Refuse a trace the runner cannot take as written (README "A runner refuses"). */
-export function checkTrace(trace: Trace): void {
-	const ids = new Set<string>();
-	for (const node of trace.nodes) {
-		for (const key of Object.keys(node)) {
-			if (!["id", "state", "op", "deps", "args"].includes(key)) {
-				throw new Refused(`node ${node.id}: key ${key}`);
-			}
-		}
-		ids.add(node.id);
-		if (node.op === undefined) continue;
-		const spec = TABLE[node.op];
-		if (spec === undefined) throw new Refused(`node ${node.id}: op ${node.op}`);
-		if (!arityOk(spec.deps, node.deps?.length ?? 0)) {
-			throw new Refused(`node ${node.id}: ${node.deps?.length ?? 0} dependencies for ${node.op}`);
-		}
-		const args = node.args ?? {};
-		const allowed = new Set([...spec.args, ...(spec.optional ?? [])]);
-		for (const cb of spec.callbacks ?? [])
-			for (const o of CALLBACK_OPTIONS[cb] ?? []) allowed.add(o);
-		for (const key of Object.keys(args)) {
-			if (!allowed.has(key)) throw new Refused(`node ${node.id}: option ${key} for ${node.op}`);
-		}
-		for (const key of spec.args) {
-			if (!(key in args)) throw new Refused(`node ${node.id}: missing ${key} for ${node.op}`);
-		}
-		for (const cb of spec.callbacks ?? []) {
-			const name = args[cb];
-			if (name === undefined) continue;
-			if (!(CALLBACK_NAMES[cb] ?? []).includes(name as string)) {
-				throw new Refused(`node ${node.id}: callback ${String(name)} for ${cb}`);
-			}
+/**
+ * The operators that cannot be a retry's or a repeat's inner: those that do not build one node
+ * (the reference runner's INNER_REFUSED at the pinned root commit).
+ */
+const INNER_REFUSED = new Set([
+	"retry",
+	"repeat",
+	"catchError",
+	"switchMap",
+	"mergeMap",
+	"concatMap",
+	"exhaustMap",
+	"arrays",
+	"empty",
+	"once",
+]);
+
+/** Refuse a node the runner cannot take as written: its keys, op, dependencies and args. */
+function checkNode(node: TraceNode): void {
+	for (const key of Object.keys(node)) {
+		if (!["id", "state", "op", "deps", "args"].includes(key)) {
+			throw new Refused(`node ${node.id}: key ${key}`);
 		}
 	}
+	if (node.op === undefined) return;
+	const spec = TABLE[node.op];
+	if (spec === undefined) throw new Refused(`node ${node.id}: op ${node.op}`);
+	if (!arityOk(spec.deps, node.deps?.length ?? 0)) {
+		throw new Refused(`node ${node.id}: ${node.deps?.length ?? 0} dependencies for ${node.op}`);
+	}
+	const args = node.args ?? {};
+	const allowed = new Set([...spec.args, ...(spec.optional ?? [])]);
+	for (const cb of spec.callbacks ?? []) for (const o of CALLBACK_OPTIONS[cb] ?? []) allowed.add(o);
+	for (const key of Object.keys(args)) {
+		if (!allowed.has(key)) throw new Refused(`node ${node.id}: option ${key} for ${node.op}`);
+	}
+	for (const key of spec.args) {
+		if (!(key in args)) throw new Refused(`node ${node.id}: missing ${key} for ${node.op}`);
+	}
+	for (const cb of spec.callbacks ?? []) {
+		const name = args[cb];
+		if (name === undefined) continue;
+		if (!(CALLBACK_NAMES[cb] ?? []).includes(name as string)) {
+			throw new Refused(`node ${node.id}: callback ${String(name)} for ${cb}`);
+		}
+	}
+	// The inner of a retry or a repeat is checked as a node is, over the retry's or repeat's
+	// dependencies (graphrefly finding F20; the reference runner's innerOf at the pinned commit).
+	if (node.op === "retry" || node.op === "repeat") {
+		const of = args.of as Record<string, unknown> | undefined;
+		if (
+			of === undefined ||
+			of === null ||
+			typeof of !== "object" ||
+			typeof of.op !== "string" ||
+			TABLE[of.op] === undefined ||
+			INNER_REFUSED.has(of.op)
+		) {
+			throw new Refused(`node ${node.id}: its inner under of is an operator of one node`);
+		}
+		for (const key of Object.keys(of)) {
+			if (!["op", "args"].includes(key))
+				throw new Refused(`node ${node.id}: key ${key} of its inner`);
+		}
+		checkNode({
+			id: `${node.id}/inner`,
+			op: of.op,
+			...(node.deps === undefined ? {} : { deps: node.deps }),
+			...(of.args === undefined ? {} : { args: of.args as Readonly<Record<string, unknown>> }),
+		});
+	}
+}
+
+/** Refuse a trace the runner cannot take as written (README "A runner refuses"). */
+export function checkTrace(trace: Trace): void {
+	for (const node of trace.nodes) checkNode(node);
 	const subscribed = new Set<string>();
 	const walk = (steps: readonly Step[], inBatch: boolean) => {
 		for (const step of steps) {
