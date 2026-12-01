@@ -3415,4 +3415,40 @@ describe("phase 4 review repairs, re-entrant dispose", () => {
 		expect(store.calls.slice(before).filter((c) => c.startsWith("admit"))).toEqual([]);
 		expect(envelopes).toEqual([]);
 	});
+	it("an input whose unsubscribe throws does not leave the inputs after it subscribed", async () => {
+		const g = graph();
+		let sink: ((msgs: unknown) => void) | undefined;
+		const inputs = {
+			subscribe(s: (msgs: unknown) => void) {
+				sink = s;
+				return () => {
+					throw new Error("unsubscribe failure");
+				};
+			},
+		};
+		const admitted = g.node<ToolProviderAdapterRunRequested>([], null);
+		const manifests = g.node<ManagedCloudPostgresqlManifest>([], null);
+		const postures = g.node<ManagedCloudPostgresqlReadiness>([], null);
+		const store = new Store();
+		const transport = new Transport();
+		const runtime = managedCloudPostgresqlRuntime(g, {
+			inputs: inputs as never,
+			admittedRunRequests: [admitted],
+			manifests: [manifests],
+			readiness: [postures],
+			store,
+			transport,
+			authorizationRecheck: allowAuthorizationRecheckDriver(),
+			now: () => 10,
+		});
+		sink?.([["DATA", input()]]);
+		manifests.set(manifest());
+		postures.set(readiness());
+		await settle();
+		await runtime.dispose();
+		const before = store.calls.length;
+		admitted.set(run());
+		await settle();
+		expect(store.calls.slice(before)).toEqual([]);
+	});
 });

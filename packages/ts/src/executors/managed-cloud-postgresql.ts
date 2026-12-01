@@ -1900,9 +1900,12 @@ export function managedCloudPostgresqlRuntime(
 					})
 					.catch(() => undefined);
 				try {
-					for (const unsubscribe of unsubscribes) unsubscribe();
-				} catch {
-					// An unsubscribe that throws ends the unsubscribing; the steps still run.
+					// Each unsubscribe on its own: one that throws leaves no later input subscribed.
+					for (const unsubscribe of unsubscribes) {
+						try {
+							unsubscribe();
+						} catch {}
+					}
 				} finally {
 					begin();
 				}
