@@ -69,6 +69,11 @@ export interface ModuleClosing {
 	readonly signal: AbortSignal;
 	/** True once closing has begun. */
 	readonly closing: boolean;
+	/**
+	 * True once the in-flight wait has ended, by its work settling or by its bound: from here the
+	 * close shuts the external resources, so work that outlives the wait sends nothing more.
+	 */
+	readonly inFlightEnded: boolean;
 	/** Registers an input's unsubscribe; an input added once closing has begun stops at once. */
 	input(unsubscribe: () => void): void;
 	/**
@@ -97,6 +102,7 @@ export function moduleClosing(opts: ModuleClosingOptions): ModuleClosing {
 	const pending = new Set<Promise<unknown>>();
 	let close: Promise<void> | undefined;
 	let closed = false;
+	let inFlightEnded = false;
 	const issue = (code: string, message: string) => {
 		try {
 			opts.issue(code, message);
@@ -147,8 +153,13 @@ export function moduleClosing(opts: ModuleClosingOptions): ModuleClosing {
 				opts.onExpired?.(step);
 			} catch {}
 		};
-		if (!(await bounded(IN_FLIGHT_STEP, settlePending, opts.inFlightBoundMs?.() ?? stepBoundMs)))
-			expire(IN_FLIGHT_STEP);
+		const settled = await bounded(
+			IN_FLIGHT_STEP,
+			settlePending,
+			opts.inFlightBoundMs?.() ?? stepBoundMs,
+		);
+		inFlightEnded = true;
+		if (!settled) expire(IN_FLIGHT_STEP);
 		let steps: readonly ModuleCloseStep[] = [];
 		try {
 			steps = opts.resources?.() ?? [];
@@ -174,6 +185,9 @@ export function moduleClosing(opts: ModuleClosingOptions): ModuleClosing {
 		},
 		get closing() {
 			return state.closing;
+		},
+		get inFlightEnded() {
+			return inFlightEnded;
 		},
 		input(unsubscribe) {
 			state.input(unsubscribe, () => stepFailed(INPUT_STEP));

@@ -52,7 +52,11 @@ export interface Built {
 	readonly issues: DataIssue[];
 	/** Every external call the module made (store, transport, driver, close), in order. */
 	readonly calls: string[];
-	/** The calls that close an external resource; a close runs each once. */
+	/**
+	 * The calls the close itself makes to shut an external resource; a close runs each once. The
+	 * suite does not count these as late work, so a harness names only the close's own calls: a call
+	 * of the same kind that other work makes (a worker stop by a late reply) is tagged apart.
+	 */
 	closeCalls(): string[];
 	/** Writes a later input of the module that would start work (an admitted run, a message). */
 	lateInput?(): void;

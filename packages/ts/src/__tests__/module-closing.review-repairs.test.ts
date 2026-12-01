@@ -12,7 +12,9 @@ import {
 	managedCloudPostgresqlRuntime,
 } from "../executors/managed-cloud-postgresql.js";
 import { graph } from "../graph/graph.js";
+import type { Node } from "../node/node.js";
 import type { ToolProviderAdapterRunRequested } from "../orchestration/index.js";
+import { spyWrites } from "./helpers/closing-suite.js";
 import {
 	allowAuthorizationRecheckDriver,
 	input,
@@ -30,10 +32,19 @@ const settle = async () => {
 };
 
 class HeldStore extends Store {
+	holdCancel = false;
+	heldCancel?: () => void;
 	holdHeartbeat = false;
 	heldHeartbeat?: () => void;
 	heldExpire?: () => void;
 	log: string[] = [];
+	override async persistCancellation() {
+		if (this.holdCancel)
+			await new Promise<void>((r) => {
+				this.heldCancel = r;
+			});
+		return super.persistCancellation();
+	}
 	override async heartbeat(i: Parameters<Store["heartbeat"]>[0]) {
 		if (this.holdHeartbeat)
 			await new Promise<void>((r) => {
@@ -61,6 +72,7 @@ async function claimed(store: HeldStore) {
 	const admitted = g.node<ToolProviderAdapterRunRequested>([], null);
 	const manifests = g.node<ManagedCloudPostgresqlManifest>([], null);
 	const postures = g.node<ManagedCloudPostgresqlReadiness>([], null);
+	const cancels = g.node<unknown>([], null);
 	const transport = new Transport();
 	transport.close = async () => {
 		store.log.push("transport.close");
@@ -70,6 +82,7 @@ async function claimed(store: HeldStore) {
 		admittedRunRequests: [admitted],
 		manifests: [manifests],
 		readiness: [postures],
+		cancellationRequests: [cancels as never],
 		store,
 		transport,
 		authorizationRecheck: allowAuthorizationRecheckDriver(),
@@ -93,8 +106,14 @@ async function claimed(store: HeldStore) {
 		authAttestationRef: { kind: "attestation", id: "auth:1" },
 	});
 	await settle();
-	return { g, runtime, transport };
+	return { g, runtime, transport, cancels };
 }
+
+const cancellation = {
+	kind: "managed-cloud-postgresql-cancellation-requested",
+	cancellationId: "cancel:1",
+	...lease,
+};
 
 describe("review of 98b91f0a: managed-cloud late in-flight work", () => {
 	it("a heartbeat whose store reply lands after its bound sends nothing on the closed transport", async () => {
@@ -156,13 +175,86 @@ describe("review of 98b91f0a: managed-cloud late in-flight work", () => {
 		]);
 	});
 
-	it("redeliverPendingCancellations() once closing has begun sends nothing", async () => {
+	it("redeliverPendingCancellations() sends a pending cancel before closing, and nothing once closing has begun", async () => {
 		const store = new HeldStore();
-		const { runtime, transport } = await claimed(store);
+		const { runtime, transport, cancels } = await claimed(store);
+		cancels.set(cancellation);
+		await settle();
+		let sent = transport.sent.length;
+		await runtime.redeliverPendingCancellations();
+		expect(transport.sent.slice(sent).map((m) => m.kind)).toEqual(["cancel"]);
+		sent = transport.sent.length;
 		const disposing = runtime.dispose();
-		const sent = transport.sent.length;
 		await runtime.redeliverPendingCancellations();
 		expect(transport.sent.slice(sent)).toEqual([]);
 		await disposing;
+	});
+});
+
+/**
+ * Re-review of 9dd41e88: work that finishes inside the close's in-flight wait still replies and
+ * records, since the transport is closed only after that wait; only work that outlives it is cut.
+ */
+describe("re-review of 9dd41e88: work finishing inside the in-flight wait", () => {
+	it("a heartbeat whose store reply lands inside the wait is answered", async () => {
+		const store = new HeldStore();
+		const { runtime, transport } = await claimed(store);
+		store.holdHeartbeat = true;
+		transport.onMessage?.({ kind: "heartbeat", messageId: "message:heartbeat:1", ...lease });
+		await settle();
+		const sent = transport.sent.length;
+		const disposing = runtime.dispose();
+		await settle();
+		store.heldHeartbeat?.();
+		await disposing;
+		expect(transport.sent.slice(sent).map((m) => m.kind)).toEqual(["accepted"]);
+	});
+
+	it("a cancellation persisted inside the wait is sent, and dispatched is written only with the send", async () => {
+		const store = new HeldStore();
+		const { runtime, transport, cancels } = await claimed(store);
+		const postures: { state: string }[] = [];
+		spyWrites(runtime.cancellations as unknown as Node<{ state: string }>, postures);
+		store.holdCancel = true;
+		cancels.set(cancellation);
+		await settle();
+		const sent = transport.sent.length;
+		const disposing = runtime.dispose();
+		await settle();
+		store.heldCancel?.();
+		await disposing;
+		expect(transport.sent.slice(sent).map((m) => m.kind)).toEqual(["cancel"]);
+		expect(postures.map((p) => p.state)).toEqual(["persisted-pending", "dispatched-unconfirmed"]);
+	});
+
+	it("a cancellation persisted after the wait's bound sends nothing and writes no dispatched posture", async () => {
+		const store = new HeldStore();
+		const { runtime, transport, cancels } = await claimed(store);
+		const postures: { state: string }[] = [];
+		spyWrites(runtime.cancellations as unknown as Node<{ state: string }>, postures);
+		store.holdCancel = true;
+		cancels.set(cancellation);
+		await settle();
+		const sent = transport.sent.length;
+		await expect(runtime.dispose()).rejects.toMatchObject({ name: "DisposeTimedOutError" });
+		store.heldCancel?.();
+		await settle();
+		expect(transport.sent.slice(sent)).toEqual([]);
+		expect(postures.map((p) => p.state)).not.toContain("dispatched-unconfirmed");
+	});
+
+	it("an expire() whose store reply lands inside the wait records the expiry", async () => {
+		const store = new HeldStore();
+		const { runtime } = await claimed(store);
+		const facts: { state: string }[] = [];
+		spyWrites(runtime.lifecycle as unknown as Node<{ state: string }>, facts);
+		const expiring = runtime.expire();
+		await settle();
+		const disposing = runtime.dispose();
+		await settle();
+		store.heldExpire?.();
+		await expiring;
+		await disposing;
+		expect(facts.map((f) => f.state)).toContain("expired");
 	});
 });

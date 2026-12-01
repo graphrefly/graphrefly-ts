@@ -169,6 +169,10 @@ function fixture(opts: BuildOptions = {}) {
 			if (opts.hang === "transport") return never();
 		},
 	};
+	// The close stops the worker only after transport.close: a worker call before it is the late
+	// work's own and is tagged, so the suite's close-call filter does not hide it.
+	const workerCall = (call: string) =>
+		calls.includes("transport.close") ? `worker.${call}` : `worker.${call}:before-close`;
 	const workerDriver: CustomerHostedPostgresqlWorkerDriver = {
 		execute: async () => {
 			calls.push("driver.execute");
@@ -176,13 +180,13 @@ function fixture(opts: BuildOptions = {}) {
 			return { outcome: "succeeded", outcomeRefs: [{ kind: "artifact", id: "r" }], issueRefs: [] };
 		},
 		stop: () => {
-			calls.push("worker.stop");
+			calls.push(workerCall("stop"));
 		},
 		kill: () => {
-			calls.push("worker.kill");
+			calls.push(workerCall("kill"));
 		},
 		close: () => {
-			calls.push("worker.close");
+			calls.push(workerCall("close"));
 		},
 	};
 	const runtime = customerHostedPostgresqlRuntime(g, {
@@ -229,7 +233,8 @@ function fixture(opts: BuildOptions = {}) {
 	};
 }
 
-const closeCall = (call: string) => call.endsWith(".close") || call.startsWith("worker.");
+const closeCall = (call: string) =>
+	call.endsWith(".close") || call === "worker.stop" || call === "worker.kill";
 
 async function build(opts: BuildOptions = {}): Promise<Built> {
 	const f = fixture(opts);

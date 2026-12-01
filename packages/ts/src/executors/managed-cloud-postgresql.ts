@@ -1361,11 +1361,12 @@ export function managedCloudPostgresqlRuntime(
 		activeCredentialLifecycle.set(key, Object.freeze(next));
 		publishCredentialLifecycle(fact);
 	};
-	// Once closing has begun the runtime sends nothing more: work still in flight finishes its store
-	// call but sends no reply on a transport the close is shutting (graphrefly-ts:D195).
+	// Work that finishes inside the close's in-flight wait still replies: the transport is closed
+	// only after that wait. Work that outlives the wait sends nothing on the transport the close is
+	// shutting (graphrefly-ts:D195).
 	const transport: Pick<ManagedCloudPostgresqlTransportDriver, "send"> = {
 		send: (workerId, sessionEpoch, message) =>
-			closing.closing ? undefined : opts.transport.send(workerId, sessionEpoch, message),
+			closing.inFlightEnded ? undefined : opts.transport.send(workerId, sessionEpoch, message),
 	};
 	// Once closing has begun, no new work starts (graphrefly-ts:D195).
 	const runAsync = (work: () => Promise<void>, code: string) =>
@@ -1510,6 +1511,9 @@ export function managedCloudPostgresqlRuntime(
 							state: "persisted-pending",
 						});
 						pendingCancellations.set(request.cancellationId, request);
+						// Past the close's in-flight wait the cancel is not sent, so it is not called
+						// dispatched; it stays persisted-pending in the store.
+						if (closing.inFlightEnded) return;
 						await transport.send(request.workerId, request.sessionEpoch, {
 							kind: "cancel",
 							messageId: `cancel:${request.cancellationId}`,
@@ -1881,7 +1885,9 @@ export function managedCloudPostgresqlRuntime(
 			if (closing.closing) return Promise.resolve();
 			const work = (async () => {
 				const facts = await opts.store.expire(now());
-				if (closing.closing) return;
+				// The store committed these; they are recorded while the close still waits for this
+				// work, and dropped once the wait has ended (the leases are cleared then).
+				if (closing.inFlightEnded) return;
 				for (const fact of facts) emitLifecycle(fact);
 			})();
 			closing.track(work);
