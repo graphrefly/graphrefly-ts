@@ -1,3 +1,4 @@
+import { releaseTopologyGroupEnding } from "../graph/graph-topology-group.js";
 import { moduleName } from "../graph/module-naming.js";
 import * as topologyModule from "../graph/topology.js";
 import { assertLocalName } from "../node/naming.js";
@@ -718,6 +719,10 @@ type WireBridgeProtobufOutboundEvent = Extract<
  *
  * This helper owns no transport/session/retry policy and does not add wireBridge core options.
  * Malformed bytes become graph-visible issue/invalid facts, never local protocol terminals.
+ * `release()` ends `inboundBytes` with COMPLETE as part of the release: afterwards a write to it is
+ * refused because the node has ended ("this node has ended (R-terminals)"), and a subscriber gets
+ * its last value and the COMPLETE. A refused release (for example while a holder still subscribes
+ * to one of the bundle's nodes) ends nothing.
  * @param graph - Graph that owns the created nodes or projector.
  * @param bridge - bridge value used by the helper.
  * @param opts - Options that configure the helper.
@@ -938,7 +943,11 @@ export function wireBridgeProtobuf(
 			if (released) return;
 			stopInbound?.();
 			try {
-				topology.release({ reason: `${name}.wireBridgeProtobuf.release` });
+				// The release ends inboundBytes with COMPLETE in the same step (the user's decision of
+				// 2026-11-30): a later write is refused as "this node has ended" (R-terminals).
+				releaseTopologyGroupEnding(topology, [inboundBytes], {
+					reason: `${name}.wireBridgeProtobuf.release`,
+				});
 				released = true;
 			} catch (error) {
 				// A blocked release keeps the lane feeding the bridge, so release can be retried.

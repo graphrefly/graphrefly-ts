@@ -1,3 +1,4 @@
+import { releaseTopologyGroupEnding } from "../graph-topology-group.js";
 import { moduleName } from "../module-naming.js";
 import * as topology from "../topology.js";
 /**
@@ -80,9 +81,18 @@ export interface ReactiveView<C, S> {
 	readonly delta: Node<C>;
 	/** Derived SNAPSHOT quiet node: a write to `request` materializes the current view. */
 	readonly snapshot: Node<S>;
-	/** REQUEST state the view snapshot declares as a dependency, minted per view instance. */
+	/**
+	 * REQUEST state the view snapshot declares as a dependency, minted per view instance.
+	 * {@link ReactiveView.dispose} ends it with COMPLETE, so a later write is refused because the
+	 * node has ended (R-terminals).
+	 */
 	readonly request: Node<true>;
-	/** Release memoized/light-view resources owned by the parent collection. */
+	/**
+	 * Release memoized/light-view resources owned by the parent collection. The release ends
+	 * `request` with COMPLETE in the same step: afterwards a write to it is refused because the node
+	 * has ended ("this node has ended (R-terminals)"), and a subscriber gets its last value and the
+	 * COMPLETE. A refused release (a view node still held) ends nothing.
+	 */
 	dispose(): void;
 }
 
@@ -215,7 +225,9 @@ export function lightReactiveView<C, S>(
 		request,
 		dispose(): void {
 			if (disposed) return;
-			group.release({ reason: factory });
+			// The release ends `request` with COMPLETE in the same step (the user's decision of
+			// 2026-11-30): a later write is refused as "this node has ended" (R-terminals).
+			releaseTopologyGroupEnding(group, [request], { reason: factory });
 			disposed = true;
 			onDispose?.();
 		},

@@ -40,6 +40,7 @@ import {
 	setGraphNodeIdResolver,
 	setNodeOwner,
 	setOperatorHostFinder,
+	terminalOfNode,
 } from "../node/node.js";
 import { constructionAcquisitions, type NodeAcquisition } from "../node/owned-acquisition.js";
 import type { NodeDefinition, NodeSeed, ReplaceOptions } from "../node/types.js";
@@ -361,9 +362,18 @@ export class Graph {
 	 * active dependents inside the group upward: dependencies have no cycles, so the walk ends at
 	 * an active member with no active member depending on it, and that member is held from outside,
 	 * which the count refused. When no member is active nothing outside holds the group.
+	 *
+	 * `end` (the user's decision of 2026-11-30): state members a module ends with COMPLETE as part
+	 * of this release, after every refusal above and before the bookkeeping and the node-released
+	 * events, so no write lands between the release and the end and a refused release ends nothing.
+	 * A member already ended is left as it is. The COMPLETE is an ordinary host input to the state:
+	 * a later write is refused by its terminal (R-terminals), not by a released state.
 	 */
 	// biome-ignore lint/correctness/noUnusedPrivateClassMembers: accessed through the checked internal runtime host.
-	private _releaseNodes(nodes: readonly Node<unknown>[], _opts: { reason?: string } = {}): void {
+	private _releaseNodes(
+		nodes: readonly Node<unknown>[],
+		opts: { reason?: string; end?: readonly Node<unknown>[] } = {},
+	): void {
 		const entries: Entry[] = [];
 		// The nodes an operator made for itself go with it.
 		const group = new Set(nodes);
@@ -378,6 +388,12 @@ export class Graph {
 			const entry = this._entries.get(node);
 			if (entry !== undefined) entries.push(entry);
 		}
+		const end = opts.end ?? [];
+		for (const node of end)
+			if (!(node instanceof StateNode) || !this._entries.has(node) || !group.has(node))
+				throw new Error(
+					"graph: cannot release node group; a node to end is not a registered state member",
+				);
 		if (entries.length === 0) return;
 		const releaseIds = new Map(entries.map((entry) => [entry.node, entry.id] as const));
 		const releasedIds = new Set(releaseIds.values());
@@ -408,6 +424,11 @@ export class Graph {
 				`graph: cannot release node group; '${held.id}' still has live subscribers (D124)`,
 			);
 		}
+		// Every refusal is behind: end the inputs the module names, in this release (R-terminals). The
+		// members are inactive and the kernel is between waves, so each COMPLETE runs here, reaches no
+		// subscriber and no function, and only marks the state ended.
+		for (const node of end)
+			if (terminalOfNode(node) === undefined) (node as StateNode<unknown>).complete();
 		const releasedEvents =
 			this._topologyObservers.size === 0
 				? []
@@ -1292,7 +1313,10 @@ interface GraphRuntimeHost {
 	_assertRegisteredNode(node: Node<unknown>, label: string): void;
 	_assertAvailableId(id: string): void;
 	_assertDepsLocal(deps: readonly Node<unknown>[], label: string): void;
-	_releaseNodes(nodes: readonly Node<unknown>[], opts?: { reason?: string }): void;
+	_releaseNodes(
+		nodes: readonly Node<unknown>[],
+		opts?: { reason?: string; end?: readonly Node<unknown>[] },
+	): void;
 	_entries: Map<Node<unknown>, Entry>;
 	_mounts: MountedGraph[];
 	_profile: WeakMap<Node<unknown>, NodeInvocationStat> | undefined;
@@ -1416,7 +1440,10 @@ class GraphRegistration implements GraphLifecycleRegistrar {
 		};
 	}
 
-	releaseNodes(nodes: readonly Node<unknown>[], opts?: { reason?: string }): void {
+	releaseNodes(
+		nodes: readonly Node<unknown>[],
+		opts?: { reason?: string; end?: readonly Node<unknown>[] },
+	): void {
 		this.host._releaseNodes(nodes, opts);
 	}
 	assertModuleBuild(ids: readonly string[], deps: readonly Node<unknown>[], label: string): void {

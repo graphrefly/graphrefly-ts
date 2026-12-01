@@ -236,6 +236,10 @@ export interface WireBridgeProtobufStatus {
 }
 
 export interface WireBridgeProtobufBundle {
+	/**
+	 * State input for inbound canonical bytes. `release()` ends it with COMPLETE in the same step,
+	 * so a later write is refused because the node has ended (R-terminals).
+	 */
 	readonly inboundBytes: Node<Uint8Array>;
 	readonly outboundBytes: Node<Uint8Array>;
 	readonly issues: Node<WireBridgeProtobufIssue>;

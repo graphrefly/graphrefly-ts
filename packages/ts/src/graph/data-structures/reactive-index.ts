@@ -69,6 +69,8 @@ export interface ReactiveIndex<K, V = unknown> {
 	/**
 	 * D121 light range view over the primary axis. `delta` forwards parent index mutations, and
 	 * `snapshot` is a quiet node that materializes the current range when `request` is written.
+
+	 * `dispose()` ends the view's `request` (COMPLETE): a later write is refused as ended.
 	 */
 	range(start: K, end: K): ReactiveView<IndexChange<K, V>, readonly V[]>;
 	/** Ordered rows (fresh copy). Sync non-reactive read (cold-start peek). */
@@ -296,6 +298,9 @@ function assertCheckpointableIndexRows(rows: readonly IndexRow<unknown, unknown>
 /**
  * Create a reactive dual-key index (D54/D60) in `graph`. DELTA + lazy SNAPSHOT + REQUEST via
  * {@link collectionCore}; this layer adds the sorted backend + Z reverse-lookup surface.
+ * A `range` view's `dispose()` ends its `request` with COMPLETE in the same release: afterwards a
+ * write to that `request` is refused because the node has ended ("this node has ended
+ * (R-terminals)"), and a subscriber gets its last value and the COMPLETE.
  * @param graph - The graph that builds the index's nodes.
  * @param options - Optional name, capacity policy, and view memo policy.
  * @returns A `ReactiveIndex<K, V>` value.

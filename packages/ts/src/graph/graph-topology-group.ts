@@ -56,7 +56,9 @@ export interface TopologyGroup {
 	 * seed dependencies. The inner slots a member operator keeps for itself go with it. A member's
 	 * handle holds no released state: it stays an ordinary, now unregistered, node of the graph,
 	 * which a holder may subscribe to and write; the graph refuses it as a dependency of a new node
-	 * and as a retain target.
+	 * and as a retain target. A module whose callers write an input through its handle ends that
+	 * input with COMPLETE in the same release (wireBridgeProtobuf's inboundBytes, a collection
+	 * view's request), so a write to it after the release is refused because it has ended.
 	 */
 	release(opts?: TopologyGroupReleaseOptions): void;
 }
@@ -139,11 +141,20 @@ export class GraphTopologyGroup implements TopologyGroup {
 	}
 
 	release(opts: TopologyGroupReleaseOptions = {}): void {
+		this.releaseEnding([], opts);
+	}
+
+	/**
+	 * @internal {@link release}, ending the state members `end` with COMPLETE in the same release
+	 * (see {@link releaseTopologyGroupEnding}).
+	 */
+	releaseEnding(end: readonly Node<unknown>[], opts: TopologyGroupReleaseOptions = {}): void {
 		if (this._released) return;
 		const lifecycle = graphRegistrations.get(this._graph);
 		if (lifecycle === undefined) throw new Error("topology.group: graph lifecycle unavailable");
 		lifecycle.releaseNodes([...this._members], {
 			reason: opts.reason ?? this.name,
+			end,
 		});
 		this._members.length = 0;
 		this._released = true;
@@ -154,4 +165,22 @@ export class GraphTopologyGroup implements TopologyGroup {
 			throw new Error(`topology group '${this.name ?? "group"}' has been released (D152)`);
 		}
 	}
+}
+
+/**
+ * @internal The user's decision of 2026-11-30: a module whose input its callers write through the
+ * input's StateNode handle releases its group with this, so the release ends that input with
+ * COMPLETE in the same release operation: after every refusal (a refused release ends nothing) and
+ * before the node-released events (no write lands between the release and the end). A later write
+ * is refused by the input's own terminal (R-terminals: "this node has ended"); no released state
+ * is added anywhere. An input already ended is left as it is.
+ */
+export function releaseTopologyGroupEnding(
+	group: TopologyGroup,
+	end: readonly Node<unknown>[],
+	opts: TopologyGroupReleaseOptions = {},
+): void {
+	if (!(group instanceof GraphTopologyGroup))
+		throw new Error("topology.group: releaseTopologyGroupEnding needs a graph topology group");
+	group.releaseEnding(end, opts);
 }

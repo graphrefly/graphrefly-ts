@@ -3,13 +3,18 @@
  * (D192) at 1395343f. Each test reproduces one finding; each failed on 1395343f before its fix.
  */
 import { describe, expect, it } from "vitest";
+import { type WireBridgeProtobufData, wireBridge, wireBridgeProtobuf } from "../adapters/index.js";
 import type { Ctx } from "../ctx/types.js";
 import { markRequestFirstRun, requestWrites } from "../ctx/types.js";
 import { concat, sample, zip } from "../graph/combinators.js";
 import { prepareConstruction } from "../graph/construction-scope.js";
+import { reactiveIndex } from "../graph/data-structures/reactive-index.js";
+import { reactiveLog } from "../graph/data-structures/reactive-log.js";
+import { reactiveMap } from "../graph/data-structures/reactive-map.js";
 import { pause } from "../graph/gate.js";
 import { type Graph, graph } from "../graph/graph.js";
 import { mergeMap, switchMap } from "../graph/higher-order.js";
+import { observeTopology } from "../graph/inspect.js";
 import { define, last, map, reduce, restoreRegistry, scan, take } from "../graph/operators.js";
 import { pausable } from "../graph/pause.js";
 import { catchError, retry } from "../graph/recover.js";
@@ -21,6 +26,7 @@ import { attachMessageBusCommandSource } from "../messaging/internal.js";
 import { type Node, StateNode } from "../node/node.js";
 import { processBundle } from "../orchestration/process.js";
 import type { Message } from "../protocol/messages.js";
+import { asState } from "./helpers/as-state.js";
 import { manualClock } from "./helpers/manual-clock.js";
 
 type Msgs = readonly Message[];
@@ -270,6 +276,129 @@ describe("review follow-up: a released module refuses the write it can check", (
 		process.release();
 		expect(() => process.dispatch({ id: "late", type: "run", payload: {} })).toThrow(/released/);
 	});
+});
+
+describe("review repairs, item 2: a released module's inputs refuse later writes", () => {
+	// The user's decision of 2026-11-30: when its group's release succeeds, the module ends the input
+	// with COMPLETE in the same release operation, so a later write is refused by the input's own
+	// terminal (R-terminals), not by a released state; a refused release ends nothing.
+	const ENDED = /this node has ended \(R-terminals\)/;
+	const bytes = new Uint8Array([0xff, 0xff]);
+	const protobufBundle = (g: Graph) =>
+		wireBridgeProtobuf(
+			g,
+			wireBridge<WireBridgeProtobufData, WireBridgeProtobufData>(g, {
+				name: "bridge",
+				sessionId: "s1",
+			}),
+			{ name: "bridge/protobuf" },
+		);
+
+	it("wireBridgeProtobuf: after release inboundBytes.set throws; a subscriber sees the last value and COMPLETE", () => {
+		const g = graph();
+		const protobuf = protobufBundle(g);
+		const input = asState(protobuf.inboundBytes);
+		const seen: Msgs[] = [];
+		const stopHolder = input.subscribe((msgs) => seen.push(msgs));
+		input.set(bytes);
+		expect(() => protobuf.release()).toThrow(/live subscribers/);
+		// A refused release ends nothing: the input still takes a write.
+		input.set(bytes);
+		stopHolder();
+		const holderSeen = seen.length;
+		protobuf.release();
+		// The holder that left before the release is sent nothing by it.
+		expect(seen).toHaveLength(holderSeen);
+		expect(() => input.set(bytes)).toThrow(ENDED);
+		expect(() => input.set(bytes)).not.toThrow(/released/);
+		const after = record(input);
+		expect(flat(after)).toEqual([["START"], ["DATA", bytes], ["COMPLETE"]]);
+	});
+
+	it("wireBridgeProtobuf: no write lands between the release and the end", () => {
+		const g = graph();
+		const protobuf = protobufBundle(g);
+		const input = asState(protobuf.inboundBytes);
+		const writes: string[] = [];
+		const stop = observeTopology(g).subscribe((event) => {
+			if (event.kind !== "node-released" || event.path !== "bridge/protobuf/inboundBytes") return;
+			try {
+				input.set(bytes);
+				writes.push("written");
+			} catch (error) {
+				writes.push(String(error));
+			}
+		});
+		protobuf.release();
+		stop();
+		expect(writes).toHaveLength(1);
+		expect(writes[0]).toMatch(ENDED);
+	});
+
+	const views = [
+		{
+			name: "reactiveMap.select",
+			make: (g: Graph) => reactiveMap<string, number>(g).select((v) => v > 0),
+		},
+		{ name: "reactiveLog.page", make: (g: Graph) => reactiveLog<number>(g).page(0, 2) },
+		{
+			name: "reactiveIndex.range",
+			make: (g: Graph) => reactiveIndex<string, number>(g).range("a", "z"),
+		},
+	] as const;
+
+	for (const { name, make } of views) {
+		it(`${name}: after dispose request.set throws; a subscriber sees the last value and COMPLETE`, () => {
+			const g = graph();
+			const view = make(g);
+			const request = asState(view.request);
+			request.set(true);
+			const seen: Msgs[] = [];
+			const stopHolder = request.subscribe((msgs) => seen.push(msgs));
+			expect(() => view.dispose()).toThrow(/live subscribers/);
+			// A refused release ends nothing: the request still takes a write.
+			request.set(true);
+			stopHolder();
+			const holderSeen = seen.length;
+			view.dispose();
+			expect(seen).toHaveLength(holderSeen);
+			expect(() => request.set(true)).toThrow(ENDED);
+			const after = record(request);
+			expect(flat(after)).toEqual([["START"], ["DATA", true], ["COMPLETE"]]);
+		});
+
+		it(`${name}: a request the caller already ended is left as it is by the release`, () => {
+			const g = graph();
+			const view = make(g);
+			const request = asState(view.request);
+			request.complete();
+			view.dispose();
+			expect(() => request.set(true)).toThrow(ENDED);
+			expect(flat(record(request))).toEqual([["START"], ["COMPLETE"]]);
+		});
+
+		it(`${name}: no write lands between the release and the end`, () => {
+			const g = graph();
+			const view = make(g);
+			const request = asState(view.request);
+			const requestId = g.describe().find((d) => g.find(d.id) === request)?.id;
+			expect(requestId).toBeDefined();
+			const writes: string[] = [];
+			const stop = observeTopology(g).subscribe((event) => {
+				if (event.kind !== "node-released" || event.path !== requestId) return;
+				try {
+					request.set(true);
+					writes.push("written");
+				} catch (error) {
+					writes.push(String(error));
+				}
+			});
+			view.dispose();
+			stop();
+			expect(writes).toHaveLength(1);
+			expect(writes[0]).toMatch(ENDED);
+		});
+	}
 });
 
 describe("review finding 5: a fixed slot id never takes over a node the operator did not make", () => {

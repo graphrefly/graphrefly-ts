@@ -74,6 +74,8 @@ export interface ReactiveLog<T> {
 	/**
 	 * D121 light page view: `delta` forwards parent log mutations, and `snapshot` is a quiet node served through `request`
 	 * that materializes the current page on demand.
+
+	 * `dispose()` ends the view's `request` (COMPLETE): a later write is refused as ended.
 	 */
 	page(offset: number, limit: number): ReactiveView<LogChange<T>, readonly T[]>;
 	/**
@@ -156,6 +158,9 @@ function rejectUndefined<T>(value: T, ctx: string): void {
 /**
  * Create an append-only reactive log (D54/D60) in `graph`. DELTA + lazy SNAPSHOT + REQUEST via
  * {@link collectionCore}; this layer adds the typed append surface + incremental view/scan.
+ * A `page` view's `dispose()` ends its `request` with COMPLETE in the same release: afterwards a
+ * write to that `request` is refused because the node has ended ("this node has ended
+ * (R-terminals)"), and a subscriber gets its last value and the COMPLETE.
  * @param graph - The graph that builds the log's nodes.
  * @param initial - Optional initial log contents.
  * @param options - Optional name, ring-buffer cap, and view memo policy.

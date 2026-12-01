@@ -38,7 +38,14 @@ export interface GraphLifecycleRegistrar extends GraphRestoreRegistrar {
 	/** Run `run`, observing the failures this graph reports meanwhile (graphrefly-ts:D181). */
 	observeFailures<R>(observer: (source: string, error: unknown) => void, run: () => R): R;
 	readIncoming(nodes: ReadonlySet<Node<unknown>>): Pick<RenderSnapshot, "edges">;
-	releaseNodes(nodes: readonly Node<unknown>[], opts?: { reason?: string }): void;
+	/**
+	 * Release a node group (D122/D152). `end`: state members ended with COMPLETE in the same release,
+	 * after every refusal and before the node-released events (the user's decision of 2026-11-30).
+	 */
+	releaseNodes(
+		nodes: readonly Node<unknown>[],
+		opts?: { reason?: string; end?: readonly Node<unknown>[] },
+	): void;
 	assertAvailableName(name: string): void;
 	/**
 	 * Refuse, before a module builds anything, ids it will register that are taken or retired, and

@@ -107,6 +107,8 @@ export interface ReactiveMap<K, V> {
 	/**
 	 * D121 light selected-map view. `delta` forwards parent map mutations, and `snapshot` is a pull
 	 * node that materializes the currently matching live entries on demand.
+
+	 * `dispose()` ends the view's `request` (COMPLETE): a later write is refused as ended.
 	 */
 	select(
 		predicate: (value: V, key: K) => boolean,
@@ -310,6 +312,9 @@ class MapBackend<K, V> {
 /**
  * Create a reactive map (D54/D60) in `graph`. DELTA stream of {@link MapChange} + lazy pull
  * SNAPSHOT (a `ReadonlyMap`) + request; this layer adds the typed map surface.
+ * A `select` view's `dispose()` ends its `request` with COMPLETE in the same release: afterwards a
+ * write to that `request` is refused because the node has ended ("this node has ended
+ * (R-terminals)"), and a subscriber gets its last value and the COMPLETE.
  * @param graph - The graph that builds the map's nodes.
  * @param options - Optional name, LRU/TTL/retention policies, view memo policy, and clock.
  * @returns A `ReactiveMap<K, V>` value.

@@ -867,10 +867,12 @@ describe("D498 wireBridgeProtobuf focused helper", () => {
 			from: "bridge/protobuf/inboundDecoded",
 			to: "bridge/inbound",
 		});
-		// graphrefly-ts:D193 (1), 2026-11-30: the released handle takes the write, which no longer
-		// reaches the bridge.
+		// The user's decision of 2026-11-30: the release ends inboundBytes with COMPLETE, so a later
+		// write is refused by its terminal (R-terminals) and never reaches the bridge.
 		const before = dataMessages(inbound).length;
-		asState(protobuf.inboundBytes).set(canonicalInboundBytes());
+		expect(() => asState(protobuf.inboundBytes).set(canonicalInboundBytes())).toThrow(
+			/this node has ended \(R-terminals\)/,
+		);
 		expect(dataMessages(inbound)).toHaveLength(before);
 
 		bridge.inbound.set(
