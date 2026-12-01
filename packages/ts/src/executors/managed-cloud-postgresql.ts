@@ -1879,21 +1879,34 @@ export function managedCloudPostgresqlRuntime(
 		// holder refused is retried, alone, by a later dispose.
 		async dispose() {
 			disposed = true;
-			// The memo is set before any unsubscribe runs, so a dispose() reached from one (an input's
-			// lifetime cleanup) joins this dispose rather than starting a second.
-			disposing ??= Promise.resolve()
-				.then(async () => {
+			if (disposing === undefined) {
+				// The memo is set before any unsubscribe runs, so a dispose() reached from one (an
+				// input's lifetime cleanup) joins this dispose; the unsubscribes still run before
+				// dispose() returns, so no input reaches the runtime once its dispose has begun.
+				let begin!: () => void;
+				const begun = new Promise<void>((resolve) => {
+					begin = resolve;
+				});
+				disposing = begun
+					.then(async () => {
+						await disposeStep(() => opts.transport.close());
+						await disposeStep(() => Promise.allSettled([...pending]));
+						await disposeStep(() => opts.store.close());
+						activeLeases.clear();
+						activeEnvelopes.clear();
+						activeCredentialLifecycle.clear();
+						settlingLeases.clear();
+						pendingCancellations.clear();
+					})
+					.catch(() => undefined);
+				try {
 					for (const unsubscribe of unsubscribes) unsubscribe();
-					await disposeStep(() => opts.transport.close());
-					await disposeStep(() => Promise.allSettled([...pending]));
-					await disposeStep(() => opts.store.close());
-					activeLeases.clear();
-					activeEnvelopes.clear();
-					activeCredentialLifecycle.clear();
-					settlingLeases.clear();
-					pendingCancellations.clear();
-				})
-				.catch(() => undefined);
+				} catch {
+					// An unsubscribe that throws ends the unsubscribing; the steps still run.
+				} finally {
+					begin();
+				}
+			}
 			await disposing;
 			try {
 				group.release({ reason: `${name}:dispose` });

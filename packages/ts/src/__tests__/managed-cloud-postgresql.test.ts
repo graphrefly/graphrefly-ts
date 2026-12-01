@@ -3350,4 +3350,69 @@ describe("phase 4 review repairs, re-entrant dispose", () => {
 		expect(inner.length).toBe(1);
 		expect(log).toEqual(["transport.close", "store.close"]);
 	});
+
+	it("dispose() has stopped every input before it returns: an input's cleanup ran first", async () => {
+		const log: string[] = [];
+		const g = graph();
+		const inputs = g.producer(() => {}, {
+			name: "inputs",
+			setup: () => () => {
+				log.push("inputs cleanup");
+			},
+		});
+		const runtime = managedCloudPostgresqlRuntime(g, {
+			inputs: inputs as never,
+			admittedRunRequests: [g.node([], null, { name: "admitted" }) as never],
+			manifests: [g.node([], null, { name: "manifests" }) as never],
+			readiness: [g.node([], null, { name: "readiness" }) as never],
+			store: {
+				compatibility: MANAGED_CLOUD_POSTGRESQL_CONTROL_STORE,
+				schemaRevision: MANAGED_CLOUD_POSTGRESQL_SCHEMA_REVISION,
+				close() {},
+			} as never,
+			transport: {
+				protocolRevision: MANAGED_CLOUD_POSTGRESQL_PROTOCOL,
+				start: () => Promise.resolve(),
+				send() {},
+				close() {},
+			} as never,
+			authorizationRecheck: { compatibility: MANAGED_CLOUD_POSTGRESQL_COMPATIBILITY } as never,
+		});
+		const disposing = runtime.dispose();
+		log.push("dispose returned");
+		await disposing;
+		expect(log).toEqual(["inputs cleanup", "dispose returned"]);
+	});
+
+	it("an admitted run set right after dispose() reaches no store and admits nothing", async () => {
+		const g = graph();
+		const inputs = g.node([], null);
+		const admitted = g.node<ToolProviderAdapterRunRequested>([], null);
+		const manifests = g.node<ManagedCloudPostgresqlManifest>([], null);
+		const postures = g.node<ManagedCloudPostgresqlReadiness>([], null);
+		const store = new Store();
+		const transport = new Transport();
+		const runtime = managedCloudPostgresqlRuntime(g, {
+			inputs: inputs as never,
+			admittedRunRequests: [admitted],
+			manifests: [manifests],
+			readiness: [postures],
+			store,
+			transport,
+			authorizationRecheck: allowAuthorizationRecheckDriver(),
+			now: () => 10,
+		});
+		const envelopes = collectData(runtime.admittedEnvelopes);
+		inputs.set(input());
+		manifests.set(manifest());
+		postures.set(readiness());
+		await settle();
+		const before = store.calls.length;
+		const disposing = runtime.dispose();
+		admitted.set(run());
+		await disposing;
+		await settle();
+		expect(store.calls.slice(before).filter((c) => c.startsWith("admit"))).toEqual([]);
+		expect(envelopes).toEqual([]);
+	});
 });
