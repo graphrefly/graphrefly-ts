@@ -2,10 +2,23 @@
  * graphrefly-ts:D817-KERNEL-REPORT-TS phase 3: repairs of the independent before-merge review
  * (D192) at 1395343f. Each test reproduces one finding; each failed on 1395343f before its fix.
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { type WireBridgeProtobufData, wireBridge, wireBridgeProtobuf } from "../adapters/index.js";
 import type { Ctx } from "../ctx/types.js";
 import { markRequestFirstRun, requestWrites } from "../ctx/types.js";
+import {
+	CUSTOMER_HOSTED_POSTGRESQL_CONTROL_STORE,
+	CUSTOMER_HOSTED_POSTGRESQL_PROTOCOL,
+	CUSTOMER_HOSTED_POSTGRESQL_SCHEMA_REVISION,
+	customerHostedPostgresqlRuntime,
+} from "../executors/customer-hosted-postgresql.js";
+import {
+	MANAGED_CLOUD_POSTGRESQL_COMPATIBILITY,
+	MANAGED_CLOUD_POSTGRESQL_CONTROL_STORE,
+	MANAGED_CLOUD_POSTGRESQL_PROTOCOL,
+	MANAGED_CLOUD_POSTGRESQL_SCHEMA_REVISION,
+	managedCloudPostgresqlRuntime,
+} from "../executors/managed-cloud-postgresql.js";
 import { concat, sample, zip } from "../graph/combinators.js";
 import { prepareConstruction } from "../graph/construction-scope.js";
 import { reactiveIndex } from "../graph/data-structures/reactive-index.js";
@@ -977,6 +990,240 @@ describe("review finding 14: a project that throws mid-admission changes no slot
 		expect(errors(seen)).toHaveLength(1);
 		const slot = g.find("mm/inner");
 		expect(slot === undefined || g.definition(slot).deps.length === 0).toBe(true);
+	});
+});
+
+/**
+ * Repairs of the re-review at a4921b4e. Each test failed on a4921b4e before its fix (the module
+ * tests by an unhandled rejection from a late write to a state the release ended), except the
+ * holder's write, which pins that dropping a module's late writes leaves a holder's write refused.
+ * The local-container module's test is in local-container-postgresql.test.ts, with its fixtures.
+ */
+describe("re-review repairs", () => {
+	const ENDED = /this node has ended \(R-terminals\)/;
+	/** Unhandled rejections seen while `run` runs and for a few turns after it. */
+	const unhandled = async (run: () => Promise<void>): Promise<unknown[]> => {
+		const seen: unknown[] = [];
+		const listener = (reason: unknown) => seen.push(reason);
+		process.on("unhandledRejection", listener);
+		try {
+			await run();
+			for (let k = 0; k < 3; k += 1) await new Promise((r) => setTimeout(r, 5));
+		} finally {
+			process.off("unhandledRejection", listener);
+		}
+		return seen;
+	};
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it("managed-cloud: work that ends after the dispose's release drops its write", async () => {
+		const g = graph();
+		let failStart: (error: unknown) => void = () => {};
+		const runtime = managedCloudPostgresqlRuntime(g, {
+			inputs: g.node([], null, { name: "inputs" }) as never,
+			admittedRunRequests: [g.node([], null, { name: "admitted" }) as never],
+			manifests: [g.node([], null, { name: "manifests" }) as never],
+			readiness: [g.node([], null, { name: "readiness" }) as never],
+			store: {
+				compatibility: MANAGED_CLOUD_POSTGRESQL_CONTROL_STORE,
+				schemaRevision: MANAGED_CLOUD_POSTGRESQL_SCHEMA_REVISION,
+				close() {},
+			} as never,
+			transport: {
+				protocolRevision: MANAGED_CLOUD_POSTGRESQL_PROTOCOL,
+				start: () =>
+					new Promise<void>((_resolve, reject) => {
+						failStart = reject;
+					}),
+				send() {},
+				close() {},
+			} as never,
+			authorizationRecheck: { compatibility: MANAGED_CLOUD_POSTGRESQL_COMPATIBILITY } as never,
+		});
+		const seen = await unhandled(async () => {
+			// The dispose waits on the pending start at most 5 s, then releases the group.
+			vi.useFakeTimers();
+			const disposing = runtime.dispose();
+			await vi.advanceTimersByTimeAsync(5_001);
+			await disposing;
+			vi.useRealTimers();
+			expect(ids(g).some((id) => id.endsWith("/issues"))).toBe(false);
+			failStart(new TypeError("Control-store late failure"));
+		});
+		expect(seen).toEqual([]);
+		// The release ended the issues state; the late failure wrote nothing to it.
+		const issues = record(runtime.issues as Node<unknown>);
+		expect(datas(issues)).toEqual([]);
+		expect(flat(issues).at(-1)?.[0]).toBe("COMPLETE");
+	});
+
+	it("customer-hosted: a transport start that fails after the release drops its issue", async () => {
+		const g = graph();
+		let failStart: (error: unknown) => void = () => {};
+		const runtime = customerHostedPostgresqlRuntime(g, {
+			inputs: g.node([], null, { name: "inputs" }) as never,
+			approvedRunRequestNodes: [],
+			releaseNodes: [],
+			enrollmentNodes: [],
+			readinessNodes: [],
+			store: {
+				compatibility: CUSTOMER_HOSTED_POSTGRESQL_CONTROL_STORE,
+				schemaRevision: CUSTOMER_HOSTED_POSTGRESQL_SCHEMA_REVISION,
+				close() {},
+			} as never,
+			transport: {
+				protocolRevision: CUSTOMER_HOSTED_POSTGRESQL_PROTOCOL,
+				start: () =>
+					new Promise<void>((_resolve, reject) => {
+						failStart = reject;
+					}),
+				send() {},
+				close() {},
+			} as never,
+			trust: {} as never,
+			workerDriver: {} as never,
+		});
+		const seen = await unhandled(async () => {
+			await runtime.dispose();
+			failStart(new Error("late transport failure"));
+		});
+		expect(seen).toEqual([]);
+		const issues = record(runtime.issues as Node<unknown>);
+		expect(datas(issues)).toEqual([]);
+		expect(flat(issues).at(-1)?.[0]).toBe("COMPLETE");
+	});
+
+	it("a holder's write to a released module's ended state is still refused", async () => {
+		const g = graph();
+		const runtime = customerHostedPostgresqlRuntime(g, {
+			inputs: g.node([], null, { name: "inputs" }) as never,
+			approvedRunRequestNodes: [],
+			releaseNodes: [],
+			enrollmentNodes: [],
+			readinessNodes: [],
+			store: {
+				compatibility: CUSTOMER_HOSTED_POSTGRESQL_CONTROL_STORE,
+				schemaRevision: CUSTOMER_HOSTED_POSTGRESQL_SCHEMA_REVISION,
+				close() {},
+			} as never,
+			transport: {
+				protocolRevision: CUSTOMER_HOSTED_POSTGRESQL_PROTOCOL,
+				start() {},
+				close() {},
+			} as never,
+			trust: {} as never,
+			workerDriver: {} as never,
+		});
+		await runtime.dispose();
+		expect(() =>
+			(runtime.issues as StateNode<unknown>).set({ code: "x", message: "x", severity: "error" }),
+		).toThrow(ENDED);
+	});
+
+	it("a group refuses to add an operator's inner slot, naming the operator", () => {
+		const g = graph();
+		const src = g.state(1, { name: "src" });
+		const inner = g.state(10, { name: "innerSrc" });
+		const a = topology.group(g, { name: "A" });
+		const op = a.initNode(
+			switchMap(() => inner),
+			[src],
+			{ name: "op" },
+		);
+		op.subscribe(() => {})();
+		const slot = g.find("op/inner") as Node<unknown>;
+		expect(slot).toBeDefined();
+		const b = topology.group(g, { name: "B" });
+		expect(() => b.add(slot)).toThrow(/'op\/inner' is an inner slot of operator 'op'/);
+		// Its own operator's group refuses it as well: the slot goes with the operator.
+		expect(() => a.add(slot)).toThrow(/'op\/inner' is an inner slot of operator 'op'/);
+		b.release();
+		expect(g.find("op/inner")).toBe(slot);
+		// The operator still runs.
+		const seen = record(op);
+		expect(errors(seen)).toEqual([]);
+		expect(datas(seen).at(-1)).toBe(10);
+	});
+
+	it("a graph release refuses an inner slot without its operator, naming the operator", () => {
+		const g = graph();
+		const src = g.state(1, { name: "src" });
+		const inner = g.state(10, { name: "innerSrc" });
+		const fb = g.state(5, { name: "fb" });
+		const op = g.initNode(
+			switchMap(() => inner),
+			[src],
+			{ name: "op" },
+		);
+		op.subscribe(() => {})();
+		const shown = g.initNode(
+			catchError(() => fb),
+			[src],
+			{ name: "shown" },
+		);
+		const stop = shown.subscribe(() => {});
+		src.error("boom");
+		stop();
+		for (const [slot, owner] of [
+			["op/inner", "op"],
+			["shown/inner", "shown"],
+		] as const) {
+			const node = g.find(slot) as Node<unknown>;
+			expect(() => releaseGraphNodes(g, [node])).toThrow(
+				new RegExp(`'${slot.replace("/", "\\/")}' is an inner slot of operator '${owner}'`),
+			);
+			expect(g.find(slot)).toBe(node);
+		}
+		expect(ids(g)).toContain("op/inner");
+		// Released with its operator in the same call, it goes.
+		releaseGraphNodes(g, [op, g.find("op/inner") as Node<unknown>]);
+		expect(g.find("op/inner")).toBeUndefined();
+		expect(g.find("op")).toBeUndefined();
+		releaseGraphNodes(g, [shown]);
+		expect(g.find("shown/inner")).toBeUndefined();
+	});
+
+	it("a released operator that a holder runs says its node was released", () => {
+		const g = graph();
+		const src = g.state<number>(undefined as never, { name: "src" });
+		const inner = g.state(10, { name: "innerSrc" });
+		const fb = g.state(5, { name: "fb" });
+		const a = topology.group(g, { name: "A" });
+		const op = a.initNode(
+			switchMap(() => inner),
+			[src],
+			{ name: "op" },
+		);
+		const shown = a.initNode(
+			catchError(() => fb),
+			[src],
+			{ name: "shown" },
+		);
+		a.release();
+		const seenOp = record(op);
+		const seenShown = record(shown);
+		src.set(1);
+		src.error("boom");
+		expect(String(errors(seenOp)[0])).toMatch(
+			/switchMap: its node 'op' was released from its graph/,
+		);
+		expect(String(errors(seenShown)[0])).toMatch(
+			/catchError: its node 'shown' was released from its graph/,
+		);
+	});
+
+	it("an unnamed group names itself as it is named by another group", () => {
+		const g = graph();
+		const named = topology.group(g, { name: "A" });
+		const s = named.state(1, { name: "s" });
+		const unnamed = topology.group(g);
+		expect(() => unnamed.add(s)).toThrow(
+			/^an unnamed topology group: the node is already a member of topology group 'A'/,
+		);
+		unnamed.release();
+		expect(() => unnamed.state(1)).toThrow(/^an unnamed topology group has been released/);
 	});
 });
 

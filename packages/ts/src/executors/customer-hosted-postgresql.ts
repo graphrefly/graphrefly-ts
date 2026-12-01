@@ -761,8 +761,13 @@ export function customerHostedPostgresqlRuntime(
 	const inputs = new Map<string, ToolProviderAdapterInput>();
 	let enrollmentTail: Promise<void> = Promise.resolve();
 	const unsubs: (() => void)[] = [];
-	const emit = <T>(n: StateNode<T>, v: NoInfer<T>) =>
+	// Once the dispose has released the group, its states have ended (graphrefly-ts:D193 (8)): work
+	// that ends after it (a transport start, an enrollment or a worker execution) writes nothing,
+	// rather than throwing into a promise no one awaits.
+	const emit = <T>(n: StateNode<T>, v: NoInfer<T>) => {
+		if (group.released) return;
 		n.set(v as Exclude<T, (...args: never[]) => unknown>);
+	};
 	const issue = (code: string, message: string) =>
 		emit(issues, { code, message, severity: "error" } as DataIssue);
 	const emitLife = (f: CustomerHostedPostgresqlLifecycleFact) => {

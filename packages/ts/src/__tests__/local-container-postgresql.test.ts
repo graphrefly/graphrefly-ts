@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	LOCAL_CONTAINER_POSTGRESQL_BACKEND_FAMILY,
 	LOCAL_CONTAINER_POSTGRESQL_COMPATIBILITY,
@@ -16,6 +16,7 @@ import {
 import { postgresqlToolProviderInputFromIntent } from "../executors/postgresql-tool-provider.js";
 import { graphTopology } from "../graph/blueprint.js";
 import { graph } from "../graph/graph.js";
+import { StateNode } from "../node/node.js";
 import type { ToolProviderAdapterRunRequested } from "../orchestration/index.js";
 import { collectData } from "./helpers/collect.js";
 
@@ -927,6 +928,77 @@ describe("local-container PostgreSQL runtime (D604)", () => {
 		expect(statuses.at(-1)).toMatchObject({ status: "canceled" });
 		await runtime.dispose();
 		expect(calls).toEqual(["stop", "kill", "remove", "cleanup"]);
+	});
+});
+
+/**
+ * graphrefly-ts:D817-KERNEL-REPORT-TS phase 3, re-review repairs at a4921b4e: the dispose's release
+ * ends the module's states, so a driver call that fails after it must not write (it failed on
+ * a4921b4e with an unhandled rejection: "set: this node has ended (R-terminals)").
+ */
+describe("re-review repairs: a late driver failure after the release", () => {
+	it("a stop request that fails after the dispose's release drops its issue", async () => {
+		const g = graph();
+		const inputs = g.node([], null);
+		const admitted = g.node<ToolProviderAdapterRunRequested>([], null);
+		const manifests = g.node<LocalContainerPostgresqlManifest>([], null);
+		const postures = g.node<LocalContainerPostgresqlReadiness>([], null);
+		let failStop: (error: unknown) => void = () => {};
+		let endPrepare: () => void = () => {};
+		const runtime = localContainerPostgresqlRuntime(g, {
+			inputs: inputs as never,
+			admittedRunRequests: [admitted],
+			manifests: [manifests],
+			readiness: [postures],
+			driver: {
+				...inertDriver(),
+				prepare: () =>
+					new Promise<void>((resolve) => {
+						endPrepare = resolve;
+					}),
+				stop: () =>
+					new Promise<void>((_resolve, reject) => {
+						failStop = reject;
+					}),
+			},
+			now: () => 10,
+		});
+		inputs.set(input());
+		manifests.set(manifest());
+		postures.set(readiness());
+		admitted.set(run());
+		await settle();
+		const members = new Set(
+			g
+				.describe()
+				.filter((d) => d.id.includes("/"))
+				.map((d) => g.find(d.id))
+				.filter((n) => n instanceof StateNode),
+		);
+		const seen: unknown[] = [];
+		const listener = (reason: unknown) => seen.push(reason);
+		const writes: unknown[] = [];
+		const set = vi.spyOn(StateNode.prototype, "set");
+		process.on("unhandledRejection", listener);
+		try {
+			await runtime.dispose();
+			// The release ended the module's states and unregistered them.
+			expect(g.describe().some((d) => d.id.endsWith("/issues"))).toBe(false);
+			set.mockClear();
+			// The stop request fails, and the preparation ends, after the release.
+			failStop(new Error("late stop failure"));
+			endPrepare();
+			for (let k = 0; k < 3; k += 1) await settle();
+			for (const call of set.mock.contexts)
+				if (members.has(call as StateNode<unknown>)) writes.push(call);
+		} finally {
+			set.mockRestore();
+			process.off("unhandledRejection", listener);
+		}
+		expect(seen).toEqual([]);
+		expect(writes).toEqual([]);
+		const issues = collectData<{ code: string }>(runtime.issues);
+		expect(issues.map((issue) => issue.code)).not.toContain("local-container-stop-failed");
 	});
 });
 

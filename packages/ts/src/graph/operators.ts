@@ -277,6 +277,22 @@ export function initNodeWithCore<TIn, TOut>(
 	return makeInitNode(hostOfKernel(core), op, deps, opts, acquired);
 }
 
+/**
+ * The node built on each operator node's host (graph-layer bookkeeping, not node state): a
+ * released operator's error names its node (releasedIdOfHost).
+ */
+const operatorNodes = new WeakMap<OperatorHost, Node<unknown>>();
+
+/** @internal Record that `node` is the operator node built on `host`. */
+export function bindOperatorNode(host: OperatorHost, node: Node<unknown>): void {
+	operatorNodes.set(host, node);
+}
+
+/** @internal The operator node built on `host`, or undefined before it is built. */
+export function operatorNodeOfHost(host: OperatorHost): Node<unknown> | undefined {
+	return operatorNodes.get(host);
+}
+
 function makeInitNode<TIn, TOut>(
 	host: OperatorHost,
 	op: Operator<TIn, TOut>,
@@ -307,6 +323,7 @@ function makeInitNode<TIn, TOut>(
 	if (acquired !== undefined) constructionAcquisitions.set(merged, acquired);
 	try {
 		made = host.node<TOut>([...instance.deps], body, merged);
+		bindOperatorNode(nodeHost, made as Node<unknown>);
 		return made;
 	} finally {
 		constructionAcquisitions.delete(merged);

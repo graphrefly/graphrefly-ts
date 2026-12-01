@@ -593,8 +593,12 @@ export function managedUntrustedJsComputeRuntime(
 		(record.cleanupDeadlineAtMs ??= Date.now() + record.manifest.cleanupTimeoutMs);
 	const remainingCleanupTime = (record: Active) =>
 		Math.max(1, ensureCleanupDeadline(record) - Date.now());
-	const emit = <T>(node: StateNode<T>, value: NoInfer<T>) =>
+	// Once the dispose has released the group, its states have ended (graphrefly-ts:D193 (8)): a
+	// write of work that ends after it is dropped.
+	const emit = <T>(node: StateNode<T>, value: NoInfer<T>) => {
+		if (group.released) return;
 		node.set(value as Exclude<T, (...args: never[]) => unknown>);
+	};
 	const issue = (code: string, message: string, refs?: readonly string[]) =>
 		emit(issues, {
 			kind: "issue",

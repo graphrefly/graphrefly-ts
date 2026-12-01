@@ -23,7 +23,7 @@
 
 import type { Ctx, CtxDep } from "../ctx/types.js";
 import { Node, type OperatorHost } from "../node/node.js";
-import { type Graph, graphOfHost, hostOfGraph } from "./graph.js";
+import { type Graph, graphOfHost, hostOfGraph, releasedIdOfHost } from "./graph.js";
 import { freeSlotsAtClose, innerSlotCheck, placeSlot } from "./higher-order.js";
 import { moduleName } from "./module-naming.js";
 import {
@@ -107,10 +107,14 @@ export function catchError<S>(handler: Callback<ErrorHandler<S>>): Operator<S, S
 			throw new TypeError(`catchError: the handler gave ${String(next)}, which is not a Node`);
 		const g = graphOfHost(host);
 		const id = host.id?.();
-		if (g === undefined || id === undefined)
+		if (g === undefined || id === undefined) {
+			const released = releasedIdOfHost(host);
 			throw new Error(
-				"catchError: its node must be registered in a graph, which keeps its replacement under its id",
+				released === undefined
+					? "catchError: its node must be registered in a graph, which keeps its replacement under its id"
+					: `catchError: its node '${released}' was released from its graph, which no longer keeps its replacement`,
 			);
+		}
 		const slot = `${id}/inner`;
 		placeSlot("catchError", g, id, slot, [next as Node<unknown>]);
 		ctx.state.set({ switched: true });

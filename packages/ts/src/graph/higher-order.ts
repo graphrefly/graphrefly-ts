@@ -50,7 +50,7 @@
 import type { Ctx, CtxDep, NodeFn } from "../ctx/types.js";
 import { Node, nodeDefinition, type OperatorHost, StateNode } from "../node/node.js";
 import type { Message } from "../protocol/messages.js";
-import { adoptOwnedId, type Graph, graphOfHost } from "./graph.js";
+import { adoptOwnedId, type Graph, graphOfHost, releasedIdOfHost } from "./graph.js";
 import { type Callback, callbackParts, type Operator } from "./operators.js";
 
 /**
@@ -178,10 +178,14 @@ function allSlots(g: Graph, id: string): string[] {
 function slotsOf(factory: string, host: OperatorHost): { g: Graph; id: string } {
 	const g = graphOfHost(host);
 	const id = host.id?.();
-	if (g === undefined || id === undefined)
+	if (g === undefined || id === undefined) {
+		const released = releasedIdOfHost(host);
 		throw new Error(
-			`${factory}: its node must be registered in a graph, which keeps its inners under its id`,
+			released === undefined
+				? `${factory}: its node must be registered in a graph, which keeps its inners under its id`
+				: `${factory}: its node '${released}' was released from its graph, which no longer keeps its inners`,
 		);
+	}
 	return { g, id };
 }
 

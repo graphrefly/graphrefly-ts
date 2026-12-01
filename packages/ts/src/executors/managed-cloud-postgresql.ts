@@ -1262,8 +1262,13 @@ export function managedCloudPostgresqlRuntime(
 	let disposed = false;
 	const pending = new Set<Promise<unknown>>();
 	const unsubscribes: Array<() => void> = [];
-	const emit = <T>(node: StateNode<T>, value: NoInfer<T>) =>
+	// Once the dispose has released the group, its states have ended (graphrefly-ts:D193 (8)): work
+	// that ends after it (a store or transport reply past the dispose's wait) writes nothing, rather
+	// than throwing into a promise no one awaits.
+	const emit = <T>(node: StateNode<T>, value: NoInfer<T>) => {
+		if (group.released) return;
 		node.set(value as Exclude<T, (...args: never[]) => unknown>);
+	};
 	const issue = (code: string, message: string) =>
 		emit(issues, { code, message, severity: "error" } as DataIssue);
 	const emitLifecycle = (raw: ManagedCloudPostgresqlLifecycleFact) => {

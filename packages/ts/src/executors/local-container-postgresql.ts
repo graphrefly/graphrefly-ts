@@ -4,7 +4,7 @@ import type { Graph } from "../graph/graph.js";
 import { moduleName } from "../graph/module-naming.js";
 import * as topology from "../graph/topology.js";
 import { canonicalTupleKey } from "../identity.js";
-import type { Node } from "../node/node.js";
+import type { Node, StateNode } from "../node/node.js";
 import type {
 	AgentRuntimeAuditRecord,
 	ExecutorOutcome,
@@ -959,10 +959,18 @@ export function localContainerPostgresqlRuntime(
 	const pending = new Set<Promise<void>>();
 	let disposed = false;
 	let releasePending = false;
+	// Once the dispose has released the group, its states have ended (graphrefly-ts:D193 (8)): work
+	// that ends after it (a stop request, a driver call of a run the dispose stopped) writes
+	// nothing, rather than throwing into a promise no one awaits.
+	const emit = <T>(node: StateNode<T>, value: NoInfer<T>) => {
+		if (group.released) return;
+		node.set(value as Exclude<T, (...args: never[]) => unknown>);
+	};
 	const emitIssue = (code: string, message: string) =>
-		issues.set(Object.freeze({ kind: "issue", code, message, severity: "error" }));
+		emit(issues, Object.freeze({ kind: "issue", code, message, severity: "error" }));
 	const phase = (run: Active, value: LocalContainerPostgresqlPhase) => {
-		phases.set(
+		emit(
+			phases,
 			Object.freeze({
 				kind: "local-container-postgresql-phase-detail",
 				runId: run.request.runId,
@@ -974,7 +982,8 @@ export function localContainerPostgresqlRuntime(
 				occurredAtMs: opts.now?.(),
 			}),
 		);
-		audit.set(
+		emit(
+			audit,
 			Object.freeze({
 				id: canonicalTupleKey([
 					"local-container-postgresql-audit",
@@ -1017,7 +1026,8 @@ export function localContainerPostgresqlRuntime(
 						severity: "error",
 					} satisfies DataIssue)
 				: undefined;
-			cleanup.set(
+			emit(
+				cleanup,
 				Object.freeze({
 					kind: "local-container-postgresql-cleanup-status",
 					runId: run.request.runId,
@@ -1026,7 +1036,7 @@ export function localContainerPostgresqlRuntime(
 					...(issue ? { issue } : {}),
 				}),
 			);
-			if (issue) issues.set(issue);
+			if (issue) emit(issues, issue);
 		})();
 		return run.cleanupPromise;
 	};
@@ -1079,8 +1089,9 @@ export function localContainerPostgresqlRuntime(
 				sessionEpoch: run.context.sessionEpoch,
 			}),
 		} satisfies ExecutorOutcome);
-		outcomes.set(outcome);
-		runStatus.set(
+		emit(outcomes, outcome);
+		emit(
+			runStatus,
 			Object.freeze({
 				kind: "tool-provider-adapter-run-status",
 				runId: run.request.runId,
@@ -1284,8 +1295,9 @@ export function localContainerPostgresqlRuntime(
 			startedAtMs: opts.now?.() ?? Date.now(),
 		};
 		active.set(raw.runId, run);
-		admittedRunRequests.set(run.request);
-		runStatus.set(
+		emit(admittedRunRequests, run.request);
+		emit(
+			runStatus,
 			Object.freeze({
 				kind: "tool-provider-adapter-run-status",
 				runId: raw.runId,
@@ -1368,8 +1380,8 @@ export function localContainerPostgresqlRuntime(
 								}),
 							},
 						});
-			outcomes.set(outcome);
-			runStatus.set({
+			emit(outcomes, outcome);
+			emit(runStatus, {
 				kind: "tool-provider-adapter-run-status",
 				runId: raw.runId,
 				adapterInputId: raw.adapterInputId,
@@ -1380,13 +1392,15 @@ export function localContainerPostgresqlRuntime(
 				outcomeId: outcome.outcomeId,
 			});
 			const bytes = result?.byteLength ?? 0;
-			usage.set(
+			emit(
+				usage,
 				Object.freeze({
 					runId: raw.runId,
 					latencyMs: Math.max(0, (opts.now?.() ?? Date.now()) - run.startedAtMs),
 				}),
 			);
-			movement.set(
+			emit(
+				movement,
 				Object.freeze({
 					kind: "local-container-postgresql-movement-evidence",
 					runId: raw.runId,
@@ -1457,7 +1471,7 @@ export function localContainerPostgresqlRuntime(
 			]),
 		});
 		proposals.set(proposal.proposalId, proposal);
-		cancellationProposals.set(proposal);
+		emit(cancellationProposals, proposal);
 	};
 	const decideCancel = (decision: LocalContainerPostgresqlCancellationDecision) => {
 		if (
@@ -1494,7 +1508,8 @@ export function localContainerPostgresqlRuntime(
 			proposal.attempt === run.request.attempt &&
 			proposal.manifestFingerprint === run.manifest.fingerprint &&
 			proposal.sessionEpoch === run.context.sessionEpoch;
-		cancellationAdmissions.set(
+		emit(
+			cancellationAdmissions,
 			Object.freeze({
 				kind: "local-container-postgresql-cancellation-admission",
 				proposalId: proposal.proposalId,
@@ -1504,7 +1519,8 @@ export function localContainerPostgresqlRuntime(
 			}),
 		);
 		if (admitted && run) {
-			cancellationAcknowledgements.set(
+			emit(
+				cancellationAcknowledgements,
 				Object.freeze({
 					kind: "local-container-postgresql-cancellation-acknowledgement",
 					proposalId: proposal.proposalId,

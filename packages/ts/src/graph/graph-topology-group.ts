@@ -32,7 +32,8 @@ export interface TopologyGroup {
 	 * ends it with COMPLETE. A node belongs to at most one group (the user's decision of
 	 * 2026-11-30): a node another group lists and has not released is refused, with nothing
 	 * changed, and the error names that group. Adding a node this group already lists is a no-op
-	 * that returns it.
+	 * that returns it. An operator's inner slot is refused, naming the operator: it goes with the
+	 * operator, so the group that lists the operator releases it.
 	 */
 	add<T extends Node<unknown>>(node: T): T;
 	node<T = unknown>(deps?: readonly [], fn?: null, opts?: SugarOpts<T>): StateNode<T>;
@@ -110,12 +111,17 @@ export class GraphTopologyGroup implements TopologyGroup {
 		this._assertLive();
 		const lifecycle = graphRegistrations.get(this._graph);
 		if (lifecycle === undefined) throw new Error("topology.group: graph lifecycle unavailable");
-		lifecycle.assertRegisteredNode(node, `topology group '${this.name ?? "group"}' member`);
+		lifecycle.assertRegisteredNode(node, `${groupLabel(this)} member`);
+		const slot = lifecycle.slotOwner(node);
+		if (slot !== undefined)
+			throw new Error(
+				`${groupLabel(this)}: '${slot.id}' is an inner slot of operator '${slot.owner}', which keeps it; it goes with the operator's group, and a group cannot add it`,
+			);
 		const owner = groupOfNode.get(node);
 		if (owner === this) return node;
 		if (owner !== undefined)
 			throw new Error(
-				`topology group '${this.name ?? "group"}': the node is already a member of ${groupLabel(owner)}; a node belongs to at most one group`,
+				`${groupLabel(this)}: the node is already a member of ${groupLabel(owner)}; a node belongs to at most one group`,
 			);
 		groupOfNode.set(node, this);
 		this._members.push(node);
@@ -189,7 +195,7 @@ export class GraphTopologyGroup implements TopologyGroup {
 
 	private _assertLive(): void {
 		if (this._released) {
-			throw new Error(`topology group '${this.name ?? "group"}' has been released (D152)`);
+			throw new Error(`${groupLabel(this)} has been released (D152)`);
 		}
 	}
 }

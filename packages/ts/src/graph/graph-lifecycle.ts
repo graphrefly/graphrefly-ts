@@ -33,6 +33,11 @@ export interface GraphLifecycleRegistrar extends GraphRestoreRegistrar {
 	profile(): Profile;
 	observeTopology(path?: string): TopologyStream;
 	assertRegisteredNode(node: Node<unknown>, label: string): void;
+	/**
+	 * The registered id of `node` and the operator whose inner slot it is, or undefined for a node
+	 * no operator keeps (graphrefly-ts:D193 (1)).
+	 */
+	slotOwner(node: Node<unknown>): { id: string; owner: string } | undefined;
 	/** R-graph-domain@3: this graph is between waves and has no open batch body. */
 	atWaveBoundary(): boolean;
 	/** Run `run`, observing the failures this graph reports meanwhile (graphrefly-ts:D181). */

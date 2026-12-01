@@ -80,7 +80,12 @@ import {
 	type TopologyEvent,
 	type TopologyStream,
 } from "./inspect.js";
-import { initNodeWithCore, type Operator, operatorInstance } from "./operators.js";
+import {
+	initNodeWithCore,
+	type Operator,
+	operatorInstance,
+	operatorNodeOfHost,
+} from "./operators.js";
 import { realNodeFn, receivedInNote, restoredFirstRun } from "./restore-first-run.js";
 
 export type {
@@ -286,6 +291,16 @@ export class Graph {
 		if (id !== undefined)
 			throw new Error(`${label}: '${id}' was released from this graph (D152) and is refused`);
 	}
+	/**
+	 * The registered id of `node` and the operator whose inner slot it is (adoptOwnedId), or
+	 * undefined for a node no operator keeps. Graph-layer bookkeeping by id, not node state.
+	 */
+	private _slotOwner(node: Node<unknown>): { id: string; owner: string } | undefined {
+		const id = this._entries.get(node)?.id;
+		if (id === undefined) return undefined;
+		for (const [owner, owned] of this._ownedIds) if (owned.has(id)) return { id, owner };
+		return undefined;
+	}
 	// biome-ignore lint/correctness/noUnusedPrivateClassMembers: accessed through the checked internal runtime host.
 	private _assertRegisteredNode(node: Node<unknown>, label: string): void {
 		assertGraphLocalNode(this, node, label);
@@ -353,8 +368,9 @@ export class Graph {
 	 * inner slots a member operator keeps (adoptOwnedId) are released with it. The graph remembers
 	 * each released node by its retired id and refuses it as a dependency or a retain target.
 	 *
-	 * Refused, with nothing changed: while a registered node outside the group depends on a member
-	 * through its declared, its current or its seed's dependencies; mid-wave (the kernel is not between waves); and while a member is active. The last replaces a
+	 * Refused, with nothing changed: while the group holds an operator's inner slot but not the
+	 * operator, which is still registered (the error names the operator); while a registered node
+	 * outside the group depends on a member through its declared, its current or its seed's dependencies; mid-wave (the kernel is not between waves); and while a member is active. The last replaces a
 	 * count of each member's subscribers less those from active members, and refuses the same
 	 * cases. At a wave boundary a node is active exactly while it has a subscriber or an active
 	 * dependent (R-lifetime: the first subscriber activates it, the last one leaving deactivates
@@ -391,6 +407,15 @@ export class Graph {
 		if (entries.length === 0) return;
 		const releaseIds = new Map(entries.map((entry) => [entry.node, entry.id] as const));
 		const releasedIds = new Set(releaseIds.values());
+		// An operator's inner slot goes with its operator only: released alone, its id would be
+		// retired and the operator, still registered, could never place it again.
+		for (const entry of entries) {
+			const slot = this._slotOwner(entry.node);
+			if (slot !== undefined && this._byId.has(slot.owner) && !releasedIds.has(slot.owner))
+				throw new Error(
+					`graph: cannot release node group; '${slot.id}' is an inner slot of operator '${slot.owner}', which is not released with it (graphrefly-ts:D193 (1))`,
+				);
+		}
 		// A registered node outside the group that depends on a member through its declared, its
 		// current or its seed's (first lifetime's) dependencies.
 		for (const entry of this._entries.values()) {
@@ -1227,6 +1252,19 @@ export function adoptOwnedId(graph: Graph, ownerId: string, ownedId: string): vo
 }
 
 /**
+ * @internal The id under which its graph released the operator node built on `host`, or undefined
+ * while it is registered or was never registered (graph-layer bookkeeping, not node state).
+ */
+export function releasedIdOfHost(host: OperatorHost): string | undefined {
+	const graph = graphOfHost(host);
+	const node = operatorNodeOfHost(host);
+	if (graph === undefined || node === undefined) return undefined;
+	return (
+		graph as unknown as { _releasedNodes: WeakMap<Node<unknown>, string> }
+	)._releasedNodes.get(node);
+}
+
+/**
  * @internal Refuse a node `graph` released, for a module that attaches a node as a dependency
  * outside the graph's own verbs (a bus or process command source).
  */
@@ -1309,6 +1347,7 @@ interface GraphRuntimeHost {
 	_assertAvailableId(id: string): void;
 	_assertDepsLocal(deps: readonly Node<unknown>[], label: string): void;
 	_releaseNodes(nodes: readonly Node<unknown>[], opts?: { reason?: string }): void;
+	_slotOwner(node: Node<unknown>): { id: string; owner: string } | undefined;
 	_entries: Map<Node<unknown>, Entry>;
 	_mounts: MountedGraph[];
 	_profile: WeakMap<Node<unknown>, NodeInvocationStat> | undefined;
@@ -1374,6 +1413,9 @@ class GraphRegistration implements GraphLifecycleRegistrar {
 	}
 	assertRegisteredNode(node: Node<unknown>, label: string): void {
 		this.host._assertRegisteredNode(node, label);
+	}
+	slotOwner(node: Node<unknown>): { id: string; owner: string } | undefined {
+		return this.host._slotOwner(node);
 	}
 	atWaveBoundary(): boolean {
 		return idle(this.host._core);

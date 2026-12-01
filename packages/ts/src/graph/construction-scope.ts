@@ -9,6 +9,7 @@ import type { Graph } from "./graph.js";
 import { type GraphLifecycleRegistrar, graphRegistrations } from "./graph-lifecycle.js";
 import type { SugarOpts } from "./graph-types.js";
 import {
+	bindOperatorNode,
 	checkOperatorInputs,
 	type Operator,
 	operatorInstance,
@@ -188,6 +189,7 @@ export class ConstructionScope {
 			...(setup === undefined ? {} : { setup }),
 			...opts,
 		});
+		bindOperatorNode(host, made as Node<unknown>);
 		return made;
 	}
 
