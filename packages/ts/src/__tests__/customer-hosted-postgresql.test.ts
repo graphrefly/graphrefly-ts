@@ -1168,6 +1168,29 @@ describe("phase 4 review repairs", () => {
 		expect(f.calls).not.toContain("store.settle");
 	});
 
+	it("a dispose that begins during the grant's send still writes the claimed lifecycle", async () => {
+		let sent: () => void = () => {};
+		const f = fixture({}, (_tenant, _endpoint, _epoch, message) => {
+			if ((message as { kind: string }).kind !== "claim-granted") return;
+			return new Promise<void>((resolve) => {
+				sent = resolve;
+			});
+		});
+		await f.ready();
+		const states: string[] = [];
+		f.runtime.lifecycle.subscribe((messages) => {
+			for (const m of messages)
+				if (m[0] === "DATA") states.push((m[1] as CustomerHostedPostgresqlLifecycleFact).state);
+		});
+		f.claim();
+		await tick();
+		const disposing = f.runtime.dispose();
+		sent();
+		await disposing.catch(() => {});
+		expect(states).toContain("claimed");
+		expect(f.workerDriver.execute).not.toHaveBeenCalled();
+	});
+
 	it("a second dispose during the first resolves only after the release", async () => {
 		const f = fixture();
 		const first = f.runtime.dispose();

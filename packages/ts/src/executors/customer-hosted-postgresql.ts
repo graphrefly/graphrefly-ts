@@ -1052,10 +1052,6 @@ export function customerHostedPostgresqlRuntime(
 							messageId: m.messageId,
 							...lease,
 						});
-						if (disposed) {
-							active.delete(key);
-							return;
-						}
 						if (
 							!result.lifecycle ||
 							result.lifecycle.state !== "claimed" ||
@@ -1063,6 +1059,12 @@ export function customerHostedPostgresqlRuntime(
 						)
 							throw new TypeError("Claim store result omitted exact lifecycle.");
 						emitLife(result.lifecycle);
+						// The grant was sent, so its claim is written; a dispose that began meanwhile
+						// still starts no workload.
+						if (disposed) {
+							active.delete(key);
+							return;
+						}
 						const execution = (async () => {
 							const settlement = await customerHostedPostgresqlWorkerExecute(
 								{ kind: "claim-granted", messageId: m.messageId, ...lease },

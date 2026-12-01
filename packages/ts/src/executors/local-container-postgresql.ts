@@ -1620,22 +1620,27 @@ export function localContainerPostgresqlRuntime(
 		cancellationProposals,
 		cancellationAdmissions,
 		cancellationAcknowledgements,
-		// Every caller awaits the one dispose's work, then the release (graphrefly-ts:D193 (8)); a
+		// Every caller awaits the one dispose's work, bounded by the longest stop grace and 5 s,
+		// then the release, which is attempted whatever the work did (graphrefly-ts:D193 (8)); a
 		// release a holder refused is retried, alone, by a later dispose.
 		async dispose() {
 			disposed = true;
-			disposing ??= (async () => {
+			disposing ??= (() => {
 				for (const unsubscribe of unsubs) unsubscribe();
 				const disposingRuns = [...active.values()];
-				await Promise.allSettled(disposingRuns.map((run) => terminateOnce(run)));
-				for (const run of disposingRuns) settleDisposed(run);
-				pending.clear();
-				inputs.clear();
-				manifests.clear();
-				ready.clear();
-				proposals.clear();
-				fingerprints.clear();
-				sessionOwners.clear();
+				const boundMs =
+					5_000 + Math.max(0, ...disposingRuns.map((run) => run.manifest.stopGraceMs));
+				return boundedDispose(async () => {
+					await Promise.allSettled(disposingRuns.map((run) => terminateOnce(run)));
+					for (const run of disposingRuns) settleDisposed(run);
+					pending.clear();
+					inputs.clear();
+					manifests.clear();
+					ready.clear();
+					proposals.clear();
+					fingerprints.clear();
+					sessionOwners.clear();
+				}, boundMs);
 			})();
 			await disposing;
 			try {
@@ -1643,6 +1648,22 @@ export function localContainerPostgresqlRuntime(
 			} catch {}
 		},
 	});
+}
+
+/**
+ * A dispose's work, ended at `boundMs` if it has not ended by then; its failure is swallowed, so
+ * the release that follows is attempted whatever the work did.
+ */
+function boundedDispose(work: () => Promise<void>, boundMs: number): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	return Promise.race([
+		Promise.resolve()
+			.then(work)
+			.catch(() => undefined),
+		new Promise<void>((resolve) => {
+			timer = setTimeout(resolve, boundMs);
+		}),
+	]).finally(() => clearTimeout(timer));
 }
 
 function refs(value: readonly SourceRef[]): readonly SourceRef[] {

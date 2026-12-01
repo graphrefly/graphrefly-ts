@@ -1094,6 +1094,60 @@ describe("phase 4 review repairs", () => {
 		expect(registered()).toBe(false);
 		expect(stops).toBe(1);
 	});
+
+	function hungRuntime(driver: Partial<LocalContainerPostgresqlDriver>) {
+		const g = graph();
+		const inputs = g.node([], null);
+		const admitted = g.node<ToolProviderAdapterRunRequested>([], null);
+		const manifests = g.node<LocalContainerPostgresqlManifest>([], null);
+		const postures = g.node<LocalContainerPostgresqlReadiness>([], null);
+		const runtime = localContainerPostgresqlRuntime(g, {
+			inputs: inputs as never,
+			admittedRunRequests: [admitted],
+			manifests: [manifests],
+			readiness: [postures],
+			driver: { ...inertDriver(), prepare: () => new Promise<void>(() => {}), ...driver },
+			now: () => 10,
+		});
+		const start = async () => {
+			inputs.set(input());
+			manifests.set(manifest());
+			postures.set(readiness());
+			admitted.set(run());
+			await settle();
+		};
+		const registered = () => graphTopology(g).nodes.some((n) => n.id.endsWith("/issues"));
+		return { runtime, start, registered };
+	}
+
+	it("a cleanup that never settles: every dispose releases after the stop grace and 5 s", async () => {
+		const f = hungRuntime({ cleanup: () => new Promise<void>(() => {}) });
+		await f.start();
+		vi.useFakeTimers();
+		try {
+			const ended: string[] = [];
+			const first = f.runtime.dispose().then(() => ended.push("first"));
+			const second = f.runtime.dispose().then(() => ended.push("second"));
+			await vi.advanceTimersByTimeAsync(4_000);
+			expect(ended).toEqual([]);
+			expect(f.registered()).toBe(true);
+			await vi.advanceTimersByTimeAsync(1_100);
+			expect(ended.sort()).toEqual(["first", "second"]);
+			await Promise.all([first, second]);
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(f.registered()).toBe(false);
+	});
+
+	it("a dispose whose work throws still releases", async () => {
+		const f = hungRuntime({});
+		await f.start();
+		// A holder ended the outcomes state, so the dispose's settlement write throws.
+		(f.runtime.outcomes as StateNode<unknown>).complete();
+		await expect(f.runtime.dispose()).resolves.toBeUndefined();
+		expect(f.registered()).toBe(false);
+	});
 });
 
 function inertDriver(onPrepare: () => void = () => {}): LocalContainerPostgresqlDriver {

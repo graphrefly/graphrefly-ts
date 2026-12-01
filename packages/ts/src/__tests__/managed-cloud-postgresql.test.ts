@@ -3154,4 +3154,62 @@ describe("phase 4 review repairs", () => {
 		expect(g.find("managedCloudPostgresql/issues")).toBeUndefined();
 		expect(store.calls.filter((call) => call === "close")).toEqual(["close"]);
 	});
+
+	it("a transport close that never settles: every dispose releases after 5 s", async () => {
+		class HungClose extends Transport {
+			override close(): Promise<void> {
+				return new Promise(() => {});
+			}
+		}
+		const g = graph();
+		const runtime = managedCloudPostgresqlRuntime(g, {
+			inputs: g.node([], null) as never,
+			admittedRunRequests: [g.node([], null) as never],
+			manifests: [g.node([], null) as never],
+			readiness: [g.node([], null) as never],
+			store: new Store(),
+			transport: new HungClose(),
+			authorizationRecheck: allowAuthorizationRecheckDriver(),
+			now: () => 10,
+		});
+		await settle();
+		vi.useFakeTimers();
+		try {
+			const ended: string[] = [];
+			const first = runtime.dispose().then(() => ended.push("first"));
+			const second = runtime.dispose().then(() => ended.push("second"));
+			await vi.advanceTimersByTimeAsync(4_000);
+			expect(ended).toEqual([]);
+			await vi.advanceTimersByTimeAsync(1_100);
+			expect(ended.sort()).toEqual(["first", "second"]);
+			await Promise.all([first, second]);
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(g.find("managedCloudPostgresql/issues")).toBeUndefined();
+	});
+
+	it("a transport close that throws synchronously: the dispose closes the store and releases", async () => {
+		class ThrowingClose extends Transport {
+			override close(): Promise<void> {
+				throw new Error("close failure");
+			}
+		}
+		const store = new Store();
+		const g = graph();
+		const runtime = managedCloudPostgresqlRuntime(g, {
+			inputs: g.node([], null) as never,
+			admittedRunRequests: [g.node([], null) as never],
+			manifests: [g.node([], null) as never],
+			readiness: [g.node([], null) as never],
+			store,
+			transport: new ThrowingClose(),
+			authorizationRecheck: allowAuthorizationRecheckDriver(),
+			now: () => 10,
+		});
+		await settle();
+		await expect(runtime.dispose()).resolves.toBeUndefined();
+		expect(store.calls).toContain("close");
+		expect(g.find("managedCloudPostgresql/issues")).toBeUndefined();
+	});
 });

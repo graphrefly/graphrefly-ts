@@ -1874,23 +1874,39 @@ export function managedCloudPostgresqlRuntime(
 				});
 			}
 		},
-		// Every caller awaits the one dispose's work, then the release (graphrefly-ts:D193 (8)); a
-		// release a holder refused is retried, alone, by a later dispose.
+		// Every caller awaits the one dispose's work, bounded by 5 s, then the release, which is
+		// attempted whatever the work did (graphrefly-ts:D193 (8)); a release a holder refused is
+		// retried, alone, by a later dispose.
 		async dispose() {
 			disposed = true;
-			disposing ??= (async () => {
-				for (const unsubscribe of unsubscribes) unsubscribe();
-				await Promise.resolve(opts.transport.close()).catch(() => undefined);
-				await Promise.race([
-					Promise.allSettled([...pending]),
-					new Promise<void>((resolve) => setTimeout(resolve, 5_000)),
-				]);
-				await Promise.resolve(opts.store.close()).catch(() => undefined);
-				activeLeases.clear();
-				activeEnvelopes.clear();
-				activeCredentialLifecycle.clear();
-				settlingLeases.clear();
-				pendingCancellations.clear();
+			disposing ??= (() => {
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				const work = async () => {
+					for (const unsubscribe of unsubscribes) unsubscribe();
+					await Promise.resolve()
+						.then(() => opts.transport.close())
+						.catch(() => undefined);
+					await Promise.race([
+						Promise.allSettled([...pending]),
+						new Promise<void>((resolve) => setTimeout(resolve, 5_000)),
+					]);
+					await Promise.resolve()
+						.then(() => opts.store.close())
+						.catch(() => undefined);
+					activeLeases.clear();
+					activeEnvelopes.clear();
+					activeCredentialLifecycle.clear();
+					settlingLeases.clear();
+					pendingCancellations.clear();
+				};
+				return Promise.race([
+					Promise.resolve()
+						.then(work)
+						.catch(() => undefined),
+					new Promise<void>((resolve) => {
+						timer = setTimeout(resolve, 5_000);
+					}),
+				]).finally(() => clearTimeout(timer));
 			})();
 			await disposing;
 			try {
