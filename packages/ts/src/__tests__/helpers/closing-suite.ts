@@ -243,7 +243,7 @@ export function closingSuite(harness: ClosingHarness): void {
 		}
 
 		take("reply after close")(
-			"reply after close: a reply that lands once closing began starts nothing and writes nothing",
+			"reply after close: a reply that lands once closing began makes no external call but the close's own, each once",
 			async () => {
 				const built = await harness.build();
 				const work = await built.inFlight!();
@@ -259,6 +259,8 @@ export function closingSuite(harness: ClosingHarness): void {
 					expect(after).toEqual([]);
 					await disposing;
 				});
+				// A close call the late reply repeated (a second worker stop, a second close) shows here.
+				expect(built.closeCalls().length).toBe(new Set(built.closeCalls()).size);
 				expect(seen).toEqual([]);
 				expect(released(built)).toBe(true);
 			},
@@ -327,6 +329,12 @@ export function closingSuite(harness: ClosingHarness): void {
 			"a holder ended the issue state: the module's next internal issue is dropped, nothing throws",
 			async () => {
 				const built = await harness.build();
+				// The provoked issue reaches the issue state while it is open...
+				const before = built.issues.length;
+				await built.provokeIssue!();
+				await settle();
+				expect(built.issues.length).toBeGreaterThan(before);
+				// ...and is dropped, without a throw, once a holder ended it.
 				const seen = await unhandled(async () => {
 					built.issueState!.complete();
 					await built.provokeIssue!();

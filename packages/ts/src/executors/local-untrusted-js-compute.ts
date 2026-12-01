@@ -510,6 +510,7 @@ export function localUntrustedJsComputeRuntime(
 	// each attempt still running is settled the way a canceled attempt whose driver did not answer
 	// is: a `canceled` outcome and run status with unverifiable cleanup.
 	const closing = moduleClosing({
+		group,
 		name,
 		release: () => group.release({ reason: `${name}:dispose` }),
 		issue: (code, message) => {

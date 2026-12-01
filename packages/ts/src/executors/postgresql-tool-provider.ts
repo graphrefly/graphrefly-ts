@@ -471,6 +471,7 @@ export function postgresqlToolProviderRuntime(
 	// rejects with ReleaseRefusedError and the disposed views stay inspectable (D124); a later
 	// dispose() retries only the release.
 	const closing = moduleClosing({
+		group: topology,
 		name,
 		release: () => topology.release({ reason: `${name}:dispose` }),
 		issue: (code, message) => publishIssue(issue(code, message)),

@@ -22,7 +22,12 @@ import { graph } from "../graph/graph.js";
 import { retryPolicy } from "../graph/resilience.js";
 import type { Node, StateNode } from "../node/node.js";
 import { asState } from "./helpers/as-state.js";
-import { type Built, type ClosingHarness, closingSuite } from "./helpers/closing-suite.js";
+import {
+	type Built,
+	type ClosingHarness,
+	closingSuite,
+	spyWrites,
+} from "./helpers/closing-suite.js";
 
 const bytes = new Uint8Array([0xff, 0xff]);
 
@@ -147,12 +152,15 @@ const harnesses: ClosingHarness[] = [
 		sync: true,
 		build(): Built {
 			const { g, target, calls, protobuf } = protobufBridge();
+			// The state the bridge's feed writes stands for its issue state: the suite counts its writes.
+			const written: unknown[] = [];
+			spyWrites(target as unknown as Node<unknown>, written);
 			return {
 				g,
 				dispose: () => protobuf.release(),
 				memberId: "bridge/protobuf/status",
 				member: protobuf.status as Node<unknown>,
-				issues: [] as DataIssue[],
+				issues: written as DataIssue[],
 				calls,
 				closeCalls,
 				lateInput: () => asState(protobuf.inboundBytes).set(bytes),
@@ -176,12 +184,15 @@ const harnesses: ClosingHarness[] = [
 		sync: true,
 		build(): Built {
 			const { g, target, calls, responder, sendRequest } = responderBridge();
+			// The state the bridge's feed writes stands for its issue state: the suite counts its writes.
+			const written: unknown[] = [];
+			spyWrites(target as unknown as Node<unknown>, written);
 			return {
 				g,
 				dispose: () => responder.release(),
 				memberId: "responder/status",
 				member: responder.status as Node<unknown>,
-				issues: [] as DataIssue[],
+				issues: written as DataIssue[],
 				calls,
 				closeCalls,
 				lateInput: sendRequest,

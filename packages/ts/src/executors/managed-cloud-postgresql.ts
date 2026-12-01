@@ -1281,6 +1281,7 @@ export function managedCloudPostgresqlRuntime(
 	// here is message handling whose late replies the signal drops; there is no local run to mark
 	// canceled when a bound expires, so the timed-out issue is the record.
 	const closing = moduleClosing({
+		group,
 		name,
 		release: () => group.release({ reason: `${name}:dispose` }),
 		issue,
@@ -1359,6 +1360,12 @@ export function managedCloudPostgresqlRuntime(
 		assertCredentialLifecyclePrefix(next, active, envelope, active.leaseExpiresAtMs);
 		activeCredentialLifecycle.set(key, Object.freeze(next));
 		publishCredentialLifecycle(fact);
+	};
+	// Once closing has begun the runtime sends nothing more: work still in flight finishes its store
+	// call but sends no reply on a transport the close is shutting (graphrefly-ts:D195).
+	const transport: Pick<ManagedCloudPostgresqlTransportDriver, "send"> = {
+		send: (workerId, sessionEpoch, message) =>
+			closing.closing ? undefined : opts.transport.send(workerId, sessionEpoch, message),
 	};
 	// Once closing has begun, no new work starts (graphrefly-ts:D195).
 	const runAsync = (work: () => Promise<void>, code: string) =>
@@ -1503,7 +1510,7 @@ export function managedCloudPostgresqlRuntime(
 							state: "persisted-pending",
 						});
 						pendingCancellations.set(request.cancellationId, request);
-						await opts.transport.send(request.workerId, request.sessionEpoch, {
+						await transport.send(request.workerId, request.sessionEpoch, {
 							kind: "cancel",
 							messageId: `cancel:${request.cancellationId}`,
 							cancellationId: request.cancellationId,
@@ -1545,7 +1552,7 @@ export function managedCloudPostgresqlRuntime(
 				const active = activeLeases.get(leaseKey(message));
 				const envelope = activeEnvelopes.get(leaseKey(message));
 				if (active === undefined || envelope === undefined) {
-					await rejectMessage(opts.transport, message, "credential-lifecycle-not-current");
+					await rejectMessage(transport, message, "credential-lifecycle-not-current");
 					issue(
 						"credential-lifecycle-not-current",
 						"Managed-cloud credential lifecycle did not match a current claim.",
@@ -1553,7 +1560,7 @@ export function managedCloudPostgresqlRuntime(
 					return;
 				}
 				if (settlingLeases.has(leaseKey(message))) {
-					await rejectMessage(opts.transport, message, "credential-lifecycle-settling");
+					await rejectMessage(transport, message, "credential-lifecycle-settling");
 					issue(
 						"credential-lifecycle-settling",
 						"Managed-cloud credential lifecycle cannot advance during settlement.",
@@ -1563,14 +1570,14 @@ export function managedCloudPostgresqlRuntime(
 				try {
 					acceptCredentialLifecycle(credentialLifecycleFactFromMessage(message), active, envelope);
 				} catch {
-					await rejectMessage(opts.transport, message, "credential-lifecycle-transition-invalid");
+					await rejectMessage(transport, message, "credential-lifecycle-transition-invalid");
 					issue(
 						"credential-lifecycle-transition-invalid",
 						"Managed-cloud credential lifecycle transition was invalid.",
 					);
 					return;
 				}
-				await opts.transport.send(message.workerId, message.sessionEpoch, {
+				await transport.send(message.workerId, message.sessionEpoch, {
 					kind: "accepted",
 					messageId: message.messageId,
 					operation: "credential-lifecycle",
@@ -1586,7 +1593,7 @@ export function managedCloudPostgresqlRuntime(
 					posture === undefined ||
 					ready(claimManifest, posture, now()) === false
 				) {
-					await rejectMessage(opts.transport, message, "managed-cloud-not-ready");
+					await rejectMessage(transport, message, "managed-cloud-not-ready");
 					return;
 				}
 				result = snapshotStoreResult(await opts.store.claim(message, claimManifest, now()));
@@ -1645,12 +1652,12 @@ export function managedCloudPostgresqlRuntime(
 							);
 							if (closing.closing) return;
 							if (!rejected.accepted) {
-								await rejectMessage(opts.transport, message, rejected.code);
+								await rejectMessage(transport, message, rejected.code);
 								issue(rejected.code, "Managed-cloud claim authorization rejection failed.");
 								return;
 							}
 							if (rejected.lifecycle !== undefined) emitLifecycle(rejected.lifecycle);
-							await rejectMessage(opts.transport, message, rejectCode);
+							await rejectMessage(transport, message, rejectCode);
 							issue(rejectCode, "Managed-cloud claim authorization failed closed.");
 							return;
 						}
@@ -1665,7 +1672,7 @@ export function managedCloudPostgresqlRuntime(
 				result = snapshotStoreResult(await opts.store.acknowledgeCancellation(message, now()));
 			else {
 				if (message.credentialLifecycle === undefined || message.credentialLifecycle.length === 0) {
-					await rejectMessage(opts.transport, message, "credential-lifecycle-required");
+					await rejectMessage(transport, message, "credential-lifecycle-required");
 					issue(
 						"credential-lifecycle-required",
 						"Managed-cloud settlement requires attempt credential lifecycle evidence.",
@@ -1675,7 +1682,7 @@ export function managedCloudPostgresqlRuntime(
 				const active = activeLeases.get(leaseKey(message));
 				const envelope = activeEnvelopes.get(leaseKey(message));
 				if (active === undefined || envelope === undefined) {
-					await rejectMessage(opts.transport, message, "credential-lifecycle-not-current");
+					await rejectMessage(transport, message, "credential-lifecycle-not-current");
 					issue(
 						"credential-lifecycle-not-current",
 						"Managed-cloud settlement credential lifecycle did not match a current claim.",
@@ -1691,7 +1698,7 @@ export function managedCloudPostgresqlRuntime(
 					terminal !== "cleanup-unverifiable" &&
 					terminal !== "unavailable"
 				) {
-					await rejectMessage(opts.transport, message, "credential-cleanup-not-terminal");
+					await rejectMessage(transport, message, "credential-cleanup-not-terminal");
 					issue(
 						"credential-cleanup-not-terminal",
 						"Managed-cloud settlement lacked terminal credential cleanup evidence.",
@@ -1705,7 +1712,7 @@ export function managedCloudPostgresqlRuntime(
 					active.leaseExpiresAtMs,
 				);
 				if (terminal === "unavailable" && message.outcome !== "failed") {
-					await rejectMessage(opts.transport, message, "credential-unavailable-outcome-mismatch");
+					await rejectMessage(transport, message, "credential-unavailable-outcome-mismatch");
 					issue(
 						"credential-unavailable-outcome-mismatch",
 						"Managed-cloud unavailable credentials can only settle a failed outcome.",
@@ -1716,7 +1723,7 @@ export function managedCloudPostgresqlRuntime(
 					!settlementCredentialLifecycle.some((fact) => fact.state === "injected") &&
 					message.outcome !== "failed"
 				) {
-					await rejectMessage(opts.transport, message, "credential-injection-required");
+					await rejectMessage(transport, message, "credential-injection-required");
 					issue(
 						"credential-injection-required",
 						"Managed-cloud settlement without credential injection must fail before workload execution.",
@@ -1725,7 +1732,7 @@ export function managedCloudPostgresqlRuntime(
 				}
 				const settlementLeaseKey = leaseKey(message);
 				if (settlingLeases.has(settlementLeaseKey)) {
-					await rejectMessage(opts.transport, message, "settlement-in-progress");
+					await rejectMessage(transport, message, "settlement-in-progress");
 					issue(
 						"settlement-in-progress",
 						"Managed-cloud lease already has an in-progress or reconciliation-required settlement.",
@@ -1757,7 +1764,7 @@ export function managedCloudPostgresqlRuntime(
 			}
 			if (!result.accepted) {
 				releaseSettlementFence();
-				await rejectMessage(opts.transport, message, result.code);
+				await rejectMessage(transport, message, result.code);
 				issue(result.code, "Managed-cloud worker mutation was rejected.");
 				return;
 			}
@@ -1799,7 +1806,7 @@ export function managedCloudPostgresqlRuntime(
 				assertLifecycleForLease(result.lifecycle, result.lease, "claimed");
 				activeLeases.set(leaseKey(result.lease), result.lease);
 				activeEnvelopes.set(leaseKey(result.lease), result.lease.envelope);
-				await opts.transport.send(message.workerId, message.sessionEpoch, {
+				await transport.send(message.workerId, message.sessionEpoch, {
 					kind: "claim-granted",
 					messageId: message.messageId,
 					...result.lease,
@@ -1837,7 +1844,7 @@ export function managedCloudPostgresqlRuntime(
 					if (leaseKey(request) === key) pendingCancellations.delete(id);
 			}
 			if (message.kind !== "claim")
-				await opts.transport.send(message.workerId, message.sessionEpoch, {
+				await transport.send(message.workerId, message.sessionEpoch, {
 					kind: "accepted",
 					messageId: message.messageId,
 					operation: message.kind,
@@ -1868,36 +1875,49 @@ export function managedCloudPostgresqlRuntime(
 		cancellations,
 		issues,
 		audit,
-		// Once closing has begun neither makes a store or transport call.
-		async expire() {
-			if (closing.closing) return;
-			for (const fact of await opts.store.expire(now())) emitLifecycle(fact);
+		// Each is work the close waits for. Once closing has begun neither starts, and a store reply
+		// that lands after it writes nothing.
+		expire() {
+			if (closing.closing) return Promise.resolve();
+			const work = (async () => {
+				const facts = await opts.store.expire(now());
+				if (closing.closing) return;
+				for (const fact of facts) emitLifecycle(fact);
+			})();
+			closing.track(work);
+			return work;
 		},
-		async redeliverPendingCancellations() {
-			if (closing.closing) return;
-			for (const request of pendingCancellations.values()) {
-				const current = activeLeases.get(leaseKey(request));
-				if (
-					current === undefined ||
-					current.sessionEpoch !== request.sessionEpoch ||
-					current.fencingToken !== request.fencingToken
-				) {
-					issue(
-						"managed-cloud-cancellation-stale-session",
-						"Pending cancellation no longer targets the current fenced session.",
-					);
-					continue;
-				}
-				await opts.transport.send(request.workerId, request.sessionEpoch, {
-					kind: "cancel",
-					messageId: `cancel:${request.cancellationId}:redelivery`,
-					cancellationId: request.cancellationId,
-					...leaseCoordinates(request),
-				});
-			}
+		redeliverPendingCancellations() {
+			if (closing.closing) return Promise.resolve();
+			const work = redeliver();
+			closing.track(work);
+			return work;
 		},
 		dispose: () => closing.dispose(),
 	};
+	async function redeliver() {
+		for (const request of pendingCancellations.values()) {
+			if (closing.closing) return;
+			const current = activeLeases.get(leaseKey(request));
+			if (
+				current === undefined ||
+				current.sessionEpoch !== request.sessionEpoch ||
+				current.fencingToken !== request.fencingToken
+			) {
+				issue(
+					"managed-cloud-cancellation-stale-session",
+					"Pending cancellation no longer targets the current fenced session.",
+				);
+				continue;
+			}
+			await transport.send(request.workerId, request.sessionEpoch, {
+				kind: "cancel",
+				messageId: `cancel:${request.cancellationId}:redelivery`,
+				cancellationId: request.cancellationId,
+				...leaseCoordinates(request),
+			});
+		}
+	}
 }
 
 function admittedEnvelope(
@@ -2572,7 +2592,7 @@ function failedCredentialSettlement(
 	});
 }
 async function rejectMessage(
-	transport: ManagedCloudPostgresqlTransportDriver,
+	transport: Pick<ManagedCloudPostgresqlTransportDriver, "send">,
 	message: ManagedCloudPostgresqlWorkerMessage,
 	code: string,
 ) {

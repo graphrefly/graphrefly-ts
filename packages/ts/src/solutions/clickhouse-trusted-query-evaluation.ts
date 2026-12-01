@@ -808,6 +808,7 @@ export function clickHouseTrustedQueryRuntime(
 	// No onExpired: a run races the host's reply against its abort signal, so every run ends as
 	// soon as the close aborts it and the in-flight wait cannot outlast its bound.
 	const closing = moduleClosing({
+		group: topology,
 		name,
 		release: () => topology.release({ reason: `${name}:dispose` }),
 		issue: (code, message) => publishIssue(runtimeIssue(code, message)),

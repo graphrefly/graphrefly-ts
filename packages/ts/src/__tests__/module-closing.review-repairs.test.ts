@@ -1,0 +1,168 @@
+/**
+ * graphrefly-ts:EXECUTOR-LIFECYCLE-AFTER-RELEASE-TS, repairs after the independent review at
+ * 98b91f0a: in-flight work makes no transport call once closing has begun, a module's own write
+ * is dropped once its close has reached the release (also when the release is refused), and
+ * managed-cloud's expire() and redeliverPendingCancellations() are work the close waits for.
+ */
+import { describe, expect, it } from "vitest";
+import {
+	MANAGED_CLOUD_POSTGRESQL_PROTOCOL,
+	type ManagedCloudPostgresqlManifest,
+	type ManagedCloudPostgresqlReadiness,
+	managedCloudPostgresqlRuntime,
+} from "../executors/managed-cloud-postgresql.js";
+import { graph } from "../graph/graph.js";
+import type { ToolProviderAdapterRunRequested } from "../orchestration/index.js";
+import {
+	allowAuthorizationRecheckDriver,
+	input,
+	lease,
+	lifecycle,
+	manifest,
+	readiness,
+	run,
+	Store,
+	Transport,
+} from "./helpers/managed-cloud-fixtures.js";
+
+const settle = async () => {
+	for (let k = 0; k < 5; k += 1) await new Promise<void>((r) => setImmediate(r));
+};
+
+class HeldStore extends Store {
+	holdHeartbeat = false;
+	heldHeartbeat?: () => void;
+	heldExpire?: () => void;
+	log: string[] = [];
+	override async heartbeat(i: Parameters<Store["heartbeat"]>[0]) {
+		if (this.holdHeartbeat)
+			await new Promise<void>((r) => {
+				this.heldHeartbeat = r;
+			});
+		return super.heartbeat(i);
+	}
+	override async expire() {
+		this.log.push("store.expire");
+		await new Promise<void>((r) => {
+			this.heldExpire = r;
+		});
+		this.log.push("store.expire replied");
+		return [{ ...lifecycle("expired"), fencingToken: 2 }];
+	}
+	override async close() {
+		this.log.push("store.close");
+	}
+}
+
+/** A runtime with one claimed lease; the closing bound is 30 ms. */
+async function claimed(store: HeldStore) {
+	const g = graph();
+	const inputs = g.node([], null);
+	const admitted = g.node<ToolProviderAdapterRunRequested>([], null);
+	const manifests = g.node<ManagedCloudPostgresqlManifest>([], null);
+	const postures = g.node<ManagedCloudPostgresqlReadiness>([], null);
+	const transport = new Transport();
+	transport.close = async () => {
+		store.log.push("transport.close");
+	};
+	const runtime = managedCloudPostgresqlRuntime(g, {
+		inputs: inputs as never,
+		admittedRunRequests: [admitted],
+		manifests: [manifests],
+		readiness: [postures],
+		store,
+		transport,
+		authorizationRecheck: allowAuthorizationRecheckDriver(),
+		now: () => 10,
+		closeStepBoundMs: 30,
+	});
+	inputs.set(input());
+	manifests.set(manifest());
+	postures.set(readiness());
+	admitted.set(run());
+	await settle();
+	transport.onMessage?.({
+		kind: "claim",
+		messageId: "message:claim:1",
+		protocolRevision: MANAGED_CLOUD_POSTGRESQL_PROTOCOL,
+		workerId: "worker:1",
+		sessionEpoch: "epoch:worker:1",
+		environmentRevision: "environment-revision:1",
+		deploymentRevision: "deployment:1",
+		workerRevision: "worker-runtime:1",
+		authAttestationRef: { kind: "attestation", id: "auth:1" },
+	});
+	await settle();
+	return { g, runtime, transport };
+}
+
+describe("review of 98b91f0a: managed-cloud late in-flight work", () => {
+	it("a heartbeat whose store reply lands after its bound sends nothing on the closed transport", async () => {
+		const store = new HeldStore();
+		const { runtime, transport } = await claimed(store);
+		store.holdHeartbeat = true;
+		transport.onMessage?.({ kind: "heartbeat", messageId: "message:heartbeat:1", ...lease });
+		await settle();
+		const sent = transport.sent.length;
+		await expect(runtime.dispose()).rejects.toMatchObject({ name: "DisposeTimedOutError" });
+		store.heldHeartbeat?.();
+		await settle();
+		expect(transport.sent.slice(sent).map((m) => m.kind)).toEqual([]);
+	});
+
+	it("after a refused release, a late reply writes no state and sends nothing", async () => {
+		const store = new HeldStore();
+		const { runtime, transport } = await claimed(store);
+		const states: string[] = [];
+		const hold = runtime.lifecycle.subscribe((msgs) => {
+			for (const m of msgs as unknown as [string, { state?: string }][])
+				if (m[0] === "DATA") states.push(m[1].state ?? "");
+		});
+		store.holdHeartbeat = true;
+		transport.onMessage?.({ kind: "heartbeat", messageId: "message:heartbeat:1", ...lease });
+		await settle();
+		await expect(runtime.dispose()).rejects.toMatchObject({ name: "ReleaseRefusedError" });
+		const written = states.length;
+		const sent = transport.sent.length;
+		store.heldHeartbeat?.();
+		await settle();
+		expect(states.slice(written)).toEqual([]);
+		expect(transport.sent.slice(sent)).toEqual([]);
+		hold();
+		await runtime.dispose();
+	});
+
+	it("dispose waits for an expire() in flight; its late reply neither throws nor writes", async () => {
+		const store = new HeldStore();
+		const { runtime } = await claimed(store);
+		const expiring = runtime.expire().then(
+			() => "resolved",
+			(error: Error) => `rejected: ${error.message}`,
+		);
+		await settle();
+		const disposing = runtime.dispose().then(
+			() => "resolved",
+			(error: Error) => error.name,
+		);
+		await settle();
+		store.heldExpire?.();
+		expect(await expiring).toBe("resolved");
+		expect(await disposing).toBe("resolved");
+		expect(store.log).toEqual([
+			"store.expire",
+			"store.expire replied",
+			"transport.close",
+			"store.close",
+		]);
+	});
+
+	it("redeliverPendingCancellations() once closing has begun sends nothing", async () => {
+		const store = new HeldStore();
+		const { runtime, transport } = await claimed(store);
+		const disposing = runtime.dispose();
+		const sent = transport.sent.length;
+		await runtime.redeliverPendingCancellations();
+		expect(transport.sent.slice(sent)).toEqual([]);
+		await disposing;
+	});
+});

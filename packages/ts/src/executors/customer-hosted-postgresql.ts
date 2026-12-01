@@ -802,6 +802,7 @@ export function customerHostedPostgresqlRuntime(
 	// The shared closing flow (graphrefly-ts:D195): its signal replaces a disposed flag and is the
 	// signal every customer workload runs under, so closing asks the driver to stop them.
 	const closing = moduleClosing({
+		group,
 		name,
 		release: () => group.release({ reason: `${name}:dispose` }),
 		issue,

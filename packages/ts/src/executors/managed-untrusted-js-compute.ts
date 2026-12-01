@@ -625,6 +625,7 @@ export function managedUntrustedJsComputeRuntime(
 	// the sandboxes, killed and then destroyed. Each attempt's driver calls also keep their own
 	// bound, its admitted cleanup deadline, which ends them as `unverifiable` cleanup evidence.
 	const closing = moduleClosing({
+		group,
 		name,
 		release: () => group.release({ reason: `${name}:dispose` }),
 		issue: (code, message) => issue(code, message),

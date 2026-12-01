@@ -92,17 +92,31 @@ export function nodeEnded(node: Node<unknown>): boolean {
 }
 
 /**
- * A module's own write to one of its states, dropped once the module's group is released or a
- * holder has ended that state: a module's late internal write ends nowhere rather than throwing
+ * A module's own write to one of its states, dropped once the module's close has reached its
+ * release (see {@link endModuleWrites}), once its group is released, or once a holder has ended
+ * that state: a module's late internal write ends nowhere rather than throwing
  * into work no one awaits. A holder's write to the state is not routed here and is still refused
  * by R-terminals.
  * @internal
  */
 export function moduleWrite(group: { readonly released: boolean }) {
 	return <T>(node: StateNode<T>, value: NoInfer<T>): void => {
-		if (group.released || nodeEnded(node as Node<unknown>)) return;
+		if (group.released || writesEnded.has(group) || nodeEnded(node as Node<unknown>)) return;
 		node.set(value as Exclude<T, (...args: never[]) => unknown>);
 	};
+}
+
+/** The groups whose module's close has reached its release. */
+const writesEnded = new WeakSet<object>();
+
+/**
+ * Ends a module's own writes: from now on `moduleWrite(group)` drops every write, also while a
+ * refused release keeps the group's states open. A close calls it when it reaches the release, so
+ * work that outlives the close (a reply past its bound) writes nothing after `dispose()` settled.
+ * @internal
+ */
+export function endModuleWrites(group: object): void {
+	writesEnded.add(group);
 }
 
 /** The steps every close shares: mark closing, stop each input on its own, release. @internal */

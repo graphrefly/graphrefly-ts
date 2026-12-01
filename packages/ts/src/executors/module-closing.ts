@@ -19,6 +19,7 @@
  */
 import {
 	DisposeTimedOutError,
+	endModuleWrites,
 	MODULE_CLOSE_ISSUE,
 	ModuleCloseState,
 	ReleaseRefusedError,
@@ -41,6 +42,11 @@ export interface ModuleClosingOptions {
 	readonly name: string;
 	/** Releases the module's topology group; a throw is a refusal. */
 	readonly release: () => void;
+	/**
+	 * The module's topology group, as its `moduleWrite` guard was given it: once the close reaches
+	 * the release, the module's own writes are dropped, also when the release is refused.
+	 */
+	readonly group?: object;
 	/** Writes one issue to the module's issue state (called only while its states are open). */
 	readonly issue: (code: string, message: string) => void;
 	/** Each step's bound unless the step names its own; 5 s when absent. */
@@ -157,6 +163,7 @@ export function moduleClosing(opts: ModuleClosingOptions): ModuleClosing {
 		return timedOut;
 	};
 	const report = (timedOut: readonly string[]): void => {
+		if (opts.group !== undefined) endModuleWrites(opts.group);
 		const refusal = state.release();
 		if (refusal !== undefined) throw new ReleaseRefusedError(opts.name, refusal, timedOut);
 		if (timedOut.length > 0) throw new DisposeTimedOutError(opts.name, timedOut);

@@ -991,6 +991,7 @@ export function localContainerPostgresqlRuntime(
 	// in-flight wait. When its bound expires, each run not yet settled is settled canceled
 	// (`runtime-disposed`), the outcome and run status a dispose writes for a run it stopped.
 	const closing = moduleClosing({
+		group,
 		name,
 		release: () => group.release({ reason: `${name}:dispose` }),
 		issue: emitIssue,
