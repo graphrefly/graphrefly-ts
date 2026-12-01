@@ -1,3 +1,4 @@
+import { ModuleCloseState, moduleWrite, syncModuleClose } from "../graph/module-closing.js";
 import { moduleName } from "../graph/module-naming.js";
 import * as topologyModule from "../graph/topology.js";
 import { assertLocalName } from "../node/naming.js";
@@ -152,11 +153,21 @@ import type { WireEdgeCause } from "./bridge-wire-edge-group.js";
 /**
  * R-bridge's envelope lanes (graphrefly:D803): a lane feeds the bridge by writing what its source
  * sends into the bridge's state input, as host writes; nothing rewires the bridge. Each DATA value
- * the source sends, its snapshot's included, is one write, run in request order.
+ * the source sends, its snapshot's included, is one write, run in request order. The write is the
+ * bridge's own (graphrefly-ts:D195): it is dropped once the bridge's close has begun (a delivery
+ * already queued in a batch or a wave can reach the sink after its unsubscribe), once its group is
+ * released, or when a holder ended the target, rather than throwing into the source's wave.
  */
-function feedState<T>(source: Node<T>, target: StateNode<T>): () => void {
+function feedState<T>(
+	source: Node<T>,
+	target: StateNode<T>,
+	closing: ModuleCloseState,
+	owner: { readonly released: boolean },
+): () => void {
+	const write = moduleWrite(owner);
 	return source.subscribe((msgs) => {
-		for (const m of msgs) if (m[0] === "DATA") target.set(m[1] as T);
+		if (closing.closing) return;
+		for (const m of msgs) if (m[0] === "DATA") write(target, m[1] as NoInfer<T>);
 	});
 }
 
@@ -417,8 +428,17 @@ export function wireBridgeAckDriver<TOutbound = unknown, TInbound = unknown>(
 		throw new RangeError("wireBridgeAckDriver: timeoutMs must be a non-negative finite number");
 	}
 	const topology = topologyModule.group(graph, { name });
-	const active = { current: true };
-	const events = topology.add(wireBridgeAckDriverEventsNode(graph, bridge, opts, name, active));
+	// The shared closing flow, its synchronous part (graphrefly-ts:D195). Marking closing is the
+	// driver's stop: the events fold derives no ack-timeout command once it has begun, and a refused
+	// release leaves it so (D195 (3)). The driver subscribes to no input (its inputs are graph
+	// dependencies the release removes), and it has no async work and no external resource, so the
+	// in-flight wait, the resource steps and their bounds do not apply.
+	const closing = new ModuleCloseState(name, () =>
+		topology.release({
+			reason: `${opts.name ?? `${bridge.sessionId}/wireBridgeAckDriver`}.wireBridgeAckDriver.release`,
+		}),
+	);
+	const events = topology.add(wireBridgeAckDriverEventsNode(graph, bridge, opts, name, closing));
 	const commands = topology.add(
 		graph.node<WireBridgeCommand<never>>([events], wireBridgeAckDriverCommandsFn(), {
 			name: `${name}/commands`,
@@ -427,24 +447,11 @@ export function wireBridgeAckDriver<TOutbound = unknown, TInbound = unknown>(
 	);
 	const issues = topology.add(wireBridgeAckDriverIssuesNode(graph, events, name));
 	const status = topology.add(wireBridgeAckDriverStatusNode(graph, events, name));
-	let released = false;
 	return {
 		commands,
 		status,
 		issues,
-		release() {
-			if (released) return;
-			active.current = false;
-			try {
-				topology.release({
-					reason: `${opts.name ?? `${bridge.sessionId}/wireBridgeAckDriver`}.wireBridgeAckDriver.release`,
-				});
-				released = true;
-			} catch (error) {
-				active.current = true;
-				throw error;
-			}
-		},
+		release: () => syncModuleClose(closing),
 	};
 }
 
@@ -453,7 +460,7 @@ function wireBridgeAckDriverEventsNode<TOutbound, TInbound>(
 	bridge: WireBridgeBundle<TOutbound, TInbound>,
 	opts: WireBridgeAckDriverOptions,
 	name: string,
-	active: { current: boolean },
+	closing: { readonly closing: boolean },
 ): Node<WireBridgeAckDriverEvent> {
 	return graph.node<WireBridgeAckDriverEvent>(
 		[opts.clock, bridge.attempts, bridge.acks, bridge.nacks, bridge.status],
@@ -551,7 +558,7 @@ function wireBridgeAckDriverEventsNode<TOutbound, TInbound>(
 			}
 			const nowMs = state.nowMs;
 			let emittedCommand = false;
-			if (active.current && nowMs !== undefined) {
+			if (!closing.closing && nowMs !== undefined) {
 				for (const pending of state.pending.values()) {
 					if (pending.observedAtMs === undefined) {
 						pending.observedAtMs = nowMs;
@@ -721,7 +728,8 @@ type WireBridgeProtobufOutboundEvent = Extract<
  * `release()` ends `inboundBytes` with COMPLETE as part of the release: afterwards a write to it is
  * refused because the node has ended ("this node has ended (R-terminals)"), and a subscriber gets
  * its last value and the COMPLETE. A refused release (for example while a holder still subscribes
- * to one of the bundle's nodes) ends nothing.
+ * to one of the bundle's nodes) ends nothing and throws `ReleaseRefusedError`; the bundle stays
+ * stopped (its ingress no longer feeds the bridge) and a later `release()` retries only the release.
  * @param graph - Graph that owns the created nodes or projector.
  * @param bridge - bridge value used by the helper.
  * @param opts - Options that configure the helper.
@@ -925,33 +933,28 @@ export function wireBridgeProtobuf(
 			error: "manual",
 		},
 	);
-	let stopInbound: (() => void) | undefined;
+	// The shared closing flow, its synchronous part (graphrefly-ts:D195): mark closing, stop the
+	// feed, release. The release ends the group's states, inboundBytes among them (the user's
+	// decision of 2026-11-30): a later write is refused as "this node has ended" (R-terminals). A
+	// refused release leaves the feed stopped (D195 (3)): it never re-attaches, so it never replays
+	// the decoded value the feed's source caches; a later release() retries only the release. The
+	// bridge has no async work and no external resource: the in-flight wait, the resource steps and
+	// their bounds do not apply.
+	const closing = new ModuleCloseState(name, () =>
+		topology.release({ reason: `${name}.wireBridgeProtobuf.release` }),
+	);
 	try {
-		stopInbound = feedState(inboundDecoded, wireBridgeInboundTarget(bridge));
+		closing.input(feedState(inboundDecoded, wireBridgeInboundTarget(bridge), closing, topology));
 	} catch (error) {
 		topology.release({ reason: `${name}.wireBridgeProtobuf.failedAttach` });
 		throw error;
 	}
-	let released = false;
 	return {
 		inboundBytes,
 		outboundBytes,
 		issues,
 		status,
-		release() {
-			if (released) return;
-			stopInbound?.();
-			try {
-				// The release ends the group's states, inboundBytes among them (the user's decision of
-				// 2026-11-30): a later write is refused as "this node has ended" (R-terminals).
-				topology.release({ reason: `${name}.wireBridgeProtobuf.release` });
-				released = true;
-			} catch (error) {
-				// A blocked release keeps the lane feeding the bridge, so release can be retried.
-				stopInbound = feedState(inboundDecoded, wireBridgeInboundTarget(bridge));
-				throw error;
-			}
-		},
+		release: () => syncModuleClose(closing),
 	};
 }
 
@@ -1013,32 +1016,27 @@ export function remoteResponder<TRequest = unknown, TResponse = unknown>(
 	const requests = topology.add(remoteResponderRequestsNode(graph, events, name));
 	const status = topology.add(remoteResponderStatusNode(graph, events, name));
 	const errors = topology.add(remoteResponderErrorsNode(graph, events, name));
-	let stopCommands: (() => void) | undefined;
+	// The shared closing flow, its synchronous part (graphrefly-ts:D195): mark closing, stop the
+	// feed, release. A refused release leaves the feed stopped (D195 (3)): it never re-attaches, so
+	// it never replays the response command its source caches; a later release() retries only the
+	// release. The responder has no async work and no external resource: the in-flight wait, the
+	// resource steps and their bounds do not apply.
+	const closing = new ModuleCloseState(name, () =>
+		topology.release({ reason: `${name}.remoteResponder.release` }),
+	);
 	try {
-		stopCommands = feedState(responseCommands, bridge.command);
+		closing.input(feedState(responseCommands, bridge.command, closing, topology));
 	} catch (error) {
 		topology.release({ reason: `${name}.remoteResponder.failedAttach` });
 		throw error;
 	}
-	let released = false;
 	return {
 		events,
 		responseCommands,
 		requests,
 		status,
 		errors,
-		release() {
-			if (released) return;
-			stopCommands?.();
-			try {
-				topology.release({ reason: `${name}.remoteResponder.release` });
-				released = true;
-			} catch (error) {
-				// A blocked release keeps the lane feeding the bridge, so release can be retried.
-				stopCommands = feedState(responseCommands, bridge.command);
-				throw error;
-			}
-		},
+		release: () => syncModuleClose(closing),
 	};
 }
 

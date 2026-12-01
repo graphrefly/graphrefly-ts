@@ -1,10 +1,11 @@
 /** Concrete managed untrusted JavaScript compute executor (D612). */
 import type { DataIssue } from "../data/index.js";
 import type { Graph } from "../graph/graph.js";
+import { moduleWrite } from "../graph/module-closing.js";
 import { moduleName } from "../graph/module-naming.js";
 import * as topology from "../graph/topology.js";
 import { compoundTupleKey } from "../identity.js";
-import type { Node, StateNode } from "../node/node.js";
+import type { Node } from "../node/node.js";
 import {
 	type AgentOutputEnvelope,
 	type AgentRuntimeAuditRecord,
@@ -17,6 +18,7 @@ import {
 	type ToolProviderAdapterRunStatus,
 } from "../orchestration/index.js";
 import type { ExecutionEnvironmentPinnedRunMetadata } from "./execution-environment.js";
+import { type ModuleCloseStep, moduleClosing } from "./module-closing.js";
 
 export const MANAGED_UNTRUSTED_JS_COMPUTE_COMPATIBILITY =
 	"graphrefly-managed-untrusted-js-compute-v2" as const;
@@ -261,6 +263,12 @@ export interface ManagedUntrustedJsComputeRuntimeOptions {
 	readonly cancellationDecisions?: readonly Node<ManagedUntrustedJsComputeCancellationDecision>[];
 	readonly driver: ManagedUntrustedJsComputeDriver;
 	readonly now?: () => number;
+	/**
+	 * The bound of each step of `dispose()` (the in-flight wait, sandbox.kill, sandbox.destroy), in
+	 * milliseconds; 5 s when absent (graphrefly-ts:D195 (1)). Each attempt's driver calls are also
+	 * bounded by its admitted cleanupTimeoutMs, whichever ends first.
+	 */
+	readonly closeStepBoundMs?: number;
 }
 
 export interface ManagedUntrustedJsComputeRuntimeBundle {
@@ -275,6 +283,14 @@ export interface ManagedUntrustedJsComputeRuntimeBundle {
 	readonly cancellations: Node<ManagedUntrustedJsComputeCancellationAcknowledgement>;
 	readonly issues: Node<DataIssue>;
 	readonly audit: Node<AgentRuntimeAuditRecord>;
+	/**
+	 * Closes the runtime through the shared closing flow (graphrefly-ts:D195): stops its inputs and
+	 * every running attempt, waits for in-flight work (pending sandbox allocations and the attempts'
+	 * tasks), kills the attempts' sandboxes, then destroys them, each step bounded, and releases its
+	 * group. Rejects with `ReleaseRefusedError` when a holder keeps the group (a later call retries
+	 * only the release) and with `DisposeTimedOutError` when a step's bound expired, after writing a
+	 * `dispose-timed-out` issue and a canceled outcome and run status for each attempt still running.
+	 */
 	dispose(): Promise<void>;
 }
 
@@ -583,22 +599,14 @@ export function managedUntrustedJsComputeRuntime(
 		ManagedUntrustedJsComputeCancellationProposal
 	>();
 	const terminal = new Set<string>();
-	const pending = new Set<Promise<unknown>>();
-	let disposed = false;
-	let disposePromise: Promise<void> | undefined;
-	let disposeComplete = false;
-	let releasePending = true;
 	const now = opts.now ?? Date.now;
 	const ensureCleanupDeadline = (record: Active) =>
 		(record.cleanupDeadlineAtMs ??= Date.now() + record.manifest.cleanupTimeoutMs);
 	const remainingCleanupTime = (record: Active) =>
 		Math.max(1, ensureCleanupDeadline(record) - Date.now());
-	// Once the dispose has released the group, its states have ended (graphrefly-ts:D193 (8)): a
-	// write of work that ends after it is dropped.
-	const emit = <T>(node: StateNode<T>, value: NoInfer<T>) => {
-		if (group.released) return;
-		node.set(value as Exclude<T, (...args: never[]) => unknown>);
-	};
+	// The module's own writes end nowhere once its group is released or a holder ended the state
+	// (graphrefly-ts:D193 (8)); a holder's write is still refused by R-terminals.
+	const emit = moduleWrite(group);
 	const issue = (code: string, message: string, refs?: readonly string[]) =>
 		emit(issues, {
 			kind: "issue",
@@ -607,16 +615,84 @@ export function managedUntrustedJsComputeRuntime(
 			severity: "error",
 			...(refs === undefined ? {} : { refs }),
 		});
-	const track = (work: Promise<unknown>) => {
-		pending.add(work);
-		void work.finally(() => pending.delete(work));
-	};
+	// The attempts that were running or allocating when closing began; the close's steps clean up
+	// their sandboxes.
+	let closingRecords: readonly Active[] = [];
+	const unsettledAllocation = (record: Active) =>
+		record.allocationPromise !== undefined && !record.allocationSettled;
+	// The shared closing flow (graphrefly-ts:D195): its signal replaces a disposed flag. In-flight
+	// work is the attempts' tasks and their pending sandbox allocations; the external resources are
+	// the sandboxes, killed and then destroyed. Each attempt's driver calls also keep their own
+	// bound, its admitted cleanup deadline, which ends them as `unverifiable` cleanup evidence.
+	const closing = moduleClosing({
+		name,
+		release: () => group.release({ reason: `${name}:dispose` }),
+		issue: (code, message) => issue(code, message),
+		stepBoundMs: opts.closeStepBoundMs,
+		onClosing: () => {
+			closingRecords = [...new Set([...active.values(), ...allocating])];
+			for (const record of closingRecords) {
+				ensureCleanupDeadline(record);
+				if (unsettledAllocation(record)) {
+					void fenceAllocationOnce(record);
+					// A pending allocation is in-flight work: it ends when the driver replies or its fence
+					// takes the sandbox over, bounded by the attempt's cleanup deadline.
+					closing.track(
+						boundedProviderWork(
+							Promise.race([
+								record.allocationPromise as Promise<void>,
+								...(record.allocationFencePromise === undefined
+									? []
+									: [record.allocationFencePromise]),
+							]),
+							remainingCleanupTime(record),
+						),
+					);
+				}
+				if (!record.settled || allocating.has(record)) {
+					record.killRequired = true;
+					record.cancelled = true;
+					if (record.sandbox !== undefined) void killOnce(record);
+					// Wakes the attempt's wait on its driver work; it publishes nothing more.
+					record.resolveDispose();
+					record.abortController.abort();
+				}
+			}
+		},
+		resources: (): readonly ModuleCloseStep[] => [
+			{ name: "sandbox.kill", run: () => Promise.allSettled(closingRecords.map(closeKill)) },
+			{ name: "sandbox.destroy", run: () => closeDestroyAll() },
+		],
+		onExpired: (step) => {
+			// The attempts still running are marked canceled, as a cancellation would; a destroy the
+			// bound cut short leaves its cleanup unproven.
+			for (const record of closingRecords) {
+				if (!record.settled) {
+					record.settled = true;
+					emit(
+						outcomes,
+						outcome(record, {
+							outcome: "canceled",
+							reason: "managed-untrusted-js-compute-canceled",
+						}),
+					);
+					emit(runStatus, status(record.request, "canceled"));
+				}
+				if (step === "sandbox.destroy") publishCleanup(record, "unverifiable");
+			}
+		},
+		onClosed: () => {
+			active.clear();
+			allocating.clear();
+			terminal.clear();
+			cancellationProposalsById.clear();
+		},
+	});
+	// Once closing has begun, no new work starts (graphrefly-ts:D195).
 	const runAsync = (work: () => Promise<void>, code: string) =>
-		track(
-			work().catch(() => {
-				issue(code, "Managed untrusted JS compute runtime-private operation failed.");
-			}),
-		);
+		closing.start(work, () => {
+			issue(code, "Managed untrusted JS compute runtime-private operation failed.");
+		});
 	const emitLifecycle = (
 		state: ManagedUntrustedJsComputeLifecycleState,
 		record: Active,
@@ -696,7 +772,8 @@ export function managedUntrustedJsComputeRuntime(
 			...(issueCode === undefined ? {} : { issueCode }),
 			metadata,
 		});
-	const unsubscribes = [
+	// Every input stops when closing begins, each on its own (graphrefly-ts:D195).
+	for (const unsubscribe of [
 		opts.inputs.subscribe((incoming) => {
 			for (const m of incoming) {
 				if (m[0] !== "DATA") {
@@ -746,7 +823,7 @@ export function managedUntrustedJsComputeRuntime(
 		...opts.admittedRunRequests.map((node) =>
 			node.subscribe((incoming) => {
 				for (const m of incoming) {
-					if (m[0] !== "DATA" || disposed) {
+					if (m[0] !== "DATA" || closing.closing) {
 						continue;
 					}
 					const request = m[1] as ToolProviderAdapterRunRequested;
@@ -774,14 +851,14 @@ export function managedUntrustedJsComputeRuntime(
 						emitLifecycle("admitted", activeRecord, request.sourceRefs);
 						emit(runStatus, status(request, "requested"));
 						activeRecord.admissionPublished = true;
-						if (disposed) return;
+						if (closing.closing) return;
 						emit(admittedRunRequests, request);
-						if (disposed) return;
+						if (closing.closing) return;
 						// The user's Q10: allocation waits for the admission wave and the requests it
 						// started (the admitted fact, a cancellation decided in its sinks) to run; they
 						// are graph requests, so they have all run once this task resumes.
 						await Promise.resolve();
-						if (disposed) return;
+						if (closing.closing) return;
 						await execute(activeRecord);
 					}, "managed-untrusted-js-compute-driver-failed");
 				}
@@ -790,7 +867,7 @@ export function managedUntrustedJsComputeRuntime(
 		...(opts.cancellationRequests ?? []).map((node) =>
 			node.subscribe((incoming) => {
 				for (const m of incoming) {
-					if (m[0] !== "DATA" || disposed) {
+					if (m[0] !== "DATA" || closing.closing) {
 						continue;
 					}
 					const request = snapshotCancellation(m[1]);
@@ -885,7 +962,7 @@ export function managedUntrustedJsComputeRuntime(
 		...(opts.cancellationDecisions ?? []).map((node) =>
 			node.subscribe((incoming) => {
 				for (const m of incoming) {
-					if (m[0] !== "DATA" || disposed) {
+					if (m[0] !== "DATA" || closing.closing) {
 						continue;
 					}
 					const decision = snapshotCancellationDecision(m[1]);
@@ -987,7 +1064,8 @@ export function managedUntrustedJsComputeRuntime(
 							"Managed untrusted JS compute cancellation was blocked by current admission.",
 							refIds(admission.sourceRefs),
 						);
-					if (admitted && record !== undefined && !disposed)
+					// runAsync starts nothing once closing has begun.
+					if (admitted && record !== undefined)
 						runAsync(
 							() => deliverCancellation(record, admission),
 							"managed-untrusted-js-compute-cancellation-delivery-failed",
@@ -995,7 +1073,8 @@ export function managedUntrustedJsComputeRuntime(
 				}
 			}),
 		),
-	];
+	])
+		closing.input(unsubscribe);
 	const execute = async (record: Active) => {
 		let timedOut = false;
 		let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -1012,7 +1091,7 @@ export function managedUntrustedJsComputeRuntime(
 			}, record.manifest.executionTimeoutMs);
 		});
 		const assertCurrent = () => {
-			if (timedOut || disposed || record.cancelled)
+			if (timedOut || closing.closing || record.cancelled)
 				throw new TypeError("Managed untrusted JS compute is no longer current.");
 		};
 		const runDriver = async (): Promise<ManagedUntrustedJsComputeDriverResult> => {
@@ -1065,8 +1144,7 @@ export function managedUntrustedJsComputeRuntime(
 				record.disposeSignal,
 				record.cancelSignal,
 			]);
-			if (result === "disposed") return;
-			if (disposed) return;
+			if (result === "disposed" || closing.closing) return;
 			if (result === "canceled") {
 				record.settled = true;
 				emit(
@@ -1084,7 +1162,7 @@ export function managedUntrustedJsComputeRuntime(
 				throw new TypeError("Managed untrusted JS compute is no longer current.");
 			if (result === "timeout") {
 				await killOnce(record);
-				if (disposed) return;
+				if (closing.closing) return;
 				record.settled = true;
 				emit(
 					outcomes,
@@ -1106,10 +1184,10 @@ export function managedUntrustedJsComputeRuntime(
 			emit(outcomes, outcome(record, result));
 			emit(runStatus, status(record.request, outcomeStatus(result)));
 		} catch (caught) {
-			if (disposed) return;
+			if (closing.closing) return;
 			if (timedOut) {
 				await killOnce(record);
-				if (disposed) return;
+				if (closing.closing) return;
 				record.settled = true;
 				emit(
 					outcomes,
@@ -1127,7 +1205,7 @@ export function managedUntrustedJsComputeRuntime(
 				return;
 			}
 			if (record.cancelRequested && record.killPromise !== undefined) await record.killPromise;
-			if (disposed) return;
+			if (closing.closing) return;
 			const cancellationObserved = record.cancelled || record.cancelRequested;
 			if (cancellationObserved) record.cancelled = true;
 			const problem = {
@@ -1154,8 +1232,9 @@ export function managedUntrustedJsComputeRuntime(
 			void caught;
 		} finally {
 			if (timeout !== undefined) clearTimeout(timeout);
-			await destroy(record, !disposed);
-			if (!disposed)
+			// Once closing has begun, the close's sandbox steps kill and destroy this attempt's sandbox.
+			if (!closing.closing) await destroy(record);
+			if (!closing.closing)
 				emitLifecycle(
 					"settled",
 					record,
@@ -1339,7 +1418,7 @@ export function managedUntrustedJsComputeRuntime(
 		emitLifecycle("kill-requested", record);
 		publishCancellationAcknowledgement(admission, "kill-requested");
 		const delivered = await killOnce(record);
-		if (disposed) return;
+		if (closing.closing) return;
 		if (delivered) return;
 		issue(
 			"managed-untrusted-js-compute-cancellation-kill-failed",
@@ -1362,7 +1441,7 @@ export function managedUntrustedJsComputeRuntime(
 		if (record.destroyPromise === undefined) {
 			record.destroyed = true;
 			record.destroyPromise = (async () => {
-				if (record.publishCleanupRequested && releasePending) publishDestroying(record);
+				if (record.publishCleanupRequested) publishDestroying(record);
 				const result = await boundedProviderWork(
 					Promise.resolve().then(() => opts.driver.destroy(record.sandbox, record.context)),
 					remainingCleanupTime(record),
@@ -1396,16 +1475,20 @@ export function managedUntrustedJsComputeRuntime(
 			record.killSettledWithinDeadline !== true &&
 			record.killCompletion !== undefined
 		) {
-			if (!record.postKillDestroyScheduled) {
-				record.postKillDestroyScheduled = true;
-				void record.killCompletion.then(() => startDestroy(record)).catch(() => undefined);
-			}
-			if (record.publishCleanupRequested) publishCleanup(record, "unverifiable");
+			destroyAfterKill(record);
 			return;
 		}
 		await startDestroy(record);
 		if (publish && record.destroyState !== undefined && !record.cleanupPublished)
 			publishCleanup(record, record.destroyState);
+	};
+	/** A kill that has not settled in time: destroy only once it settles; cleanup is unproven. */
+	const destroyAfterKill = (record: Active) => {
+		if (!record.postKillDestroyScheduled && record.killCompletion !== undefined) {
+			record.postKillDestroyScheduled = true;
+			void record.killCompletion.then(() => startDestroy(record)).catch(() => undefined);
+		}
+		if (record.publishCleanupRequested) publishCleanup(record, "unverifiable");
 	};
 	const publishDestroying = (record: Active) => {
 		if (record.destroyingPublished || record.sandbox === undefined) return;
@@ -1441,12 +1524,32 @@ export function managedUntrustedJsComputeRuntime(
 				"Managed untrusted JS compute sandbox cleanup was not proven.",
 			);
 	};
-	const tryRelease = () => {
-		if (!releasePending) return;
-		try {
-			group.release({ reason: `${name}:dispose` });
-			releasePending = false;
-		} catch {}
+	// The close's sandbox.kill step: every sandbox the close took over is killed once, and a kill
+	// already started (by a timeout or a cancellation) is awaited.
+	const closeKill = async (record: Active) => {
+		if (record.killRequired && record.sandbox !== undefined) void killOnce(record);
+		if (record.killPromise !== undefined) await record.killPromise;
+	};
+	// The close's sandbox.destroy step: each sandbox is destroyed and its cleanup published.
+	const closeDestroyAll = async () => {
+		const unresolvedAllocations = closingRecords.filter(unsettledAllocation);
+		await Promise.allSettled(
+			closingRecords.map(async (record) => {
+				record.publishCleanupRequested = true;
+				// A kill still running past the sandbox.kill step: the sandbox is destroyed only once the
+				// kill settles, as after a kill that outlived its cleanup deadline.
+				if (record.killPromise !== undefined && record.killState === undefined)
+					return destroyAfterKill(record);
+				await destroy(record);
+			}),
+		);
+		for (const record of unresolvedAllocations) {
+			if (record.allocationFencePromise === undefined)
+				issue(
+					"managed-untrusted-js-compute-allocation-fence-unavailable",
+					"Managed untrusted JS compute allocation could not be fenced before disposal.",
+				);
+		}
 	};
 	return {
 		admittedRunRequests,
@@ -1460,84 +1563,7 @@ export function managedUntrustedJsComputeRuntime(
 		cancellations,
 		issues,
 		audit,
-		dispose() {
-			if (disposePromise === undefined) {
-				disposed = true;
-				disposePromise = Promise.resolve()
-					.then(async () => {
-						for (const unsubscribe of unsubscribes) unsubscribe();
-						const records = [...new Set([...active.values(), ...allocating])];
-						for (const record of records) {
-							ensureCleanupDeadline(record);
-							if (record.allocationPromise !== undefined && !record.allocationSettled)
-								void fenceAllocationOnce(record);
-							if (!record.settled || allocating.has(record)) {
-								record.killRequired = true;
-								record.cancelled = true;
-								if (record.sandbox !== undefined) void killOnce(record);
-								record.resolveDispose();
-								record.abortController.abort();
-							}
-						}
-						await Promise.allSettled(
-							records.map(async (record) => {
-								if (record.allocationPromise === undefined || record.allocationSettled) return;
-								await Promise.race([
-									record.allocationPromise,
-									record.allocationFencePromise,
-									new Promise<void>((resolve) => setTimeout(resolve, remainingCleanupTime(record))),
-								]);
-							}),
-						);
-						await Promise.allSettled(
-							records
-								.map((record) => record.allocationFencePromise)
-								.filter(
-									(work): work is Promise<ManagedUntrustedJsComputeCleanupStatus["state"]> =>
-										work !== undefined,
-								),
-						);
-						const unresolvedAllocations = [...records].filter(
-							(record) => record.allocationPromise !== undefined && !record.allocationSettled,
-						);
-						await Promise.allSettled(
-							records.map(async (record) => {
-								if (record.killRequired && record.sandbox !== undefined) void killOnce(record);
-								if (record.killPromise !== undefined) await record.killPromise;
-								await destroy(record).catch(() => undefined);
-							}),
-						);
-						for (const record of unresolvedAllocations) {
-							if (record.allocationFencePromise === undefined)
-								issue(
-									"managed-untrusted-js-compute-allocation-fence-unavailable",
-									"Managed untrusted JS compute allocation could not be fenced before disposal.",
-								);
-						}
-						const pendingTimeoutMs = Math.max(1, ...records.map(remainingCleanupTime));
-						await Promise.race([
-							Promise.allSettled([...pending]),
-							new Promise<void>((resolve) => setTimeout(resolve, pendingTimeoutMs)),
-						]);
-						active.clear();
-						allocating.clear();
-						terminal.clear();
-						cancellationProposalsById.clear();
-						tryRelease();
-					})
-					.finally(() => {
-						disposeComplete = true;
-					});
-			} else if (disposeComplete && releasePending) {
-				disposeComplete = false;
-				disposePromise = Promise.resolve()
-					.then(tryRelease)
-					.finally(() => {
-						disposeComplete = true;
-					});
-			}
-			return disposePromise;
-		},
+		dispose: () => closing.dispose(),
 	};
 }
 

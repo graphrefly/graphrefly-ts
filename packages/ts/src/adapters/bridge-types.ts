@@ -215,6 +215,12 @@ export interface WireBridgeAckDriverBundle {
 	readonly commands: Node<WireBridgeCommand<never>>;
 	readonly status: Node<WireBridgeAckDriverStatus>;
 	readonly issues: Node<WireBridgeAckDriverIssue>;
+	/**
+	 * Stops the driver and releases its group (graphrefly-ts:D195). Throws `ReleaseRefusedError`
+	 * when the release is refused (a holder still subscribes to a member, or it runs mid-wave or in
+	 * a batch): the driver stays stopped, deriving no further ack-timeout command, and a later call
+	 * retries only the release.
+	 */
 	release(): void;
 }
 
@@ -244,6 +250,12 @@ export interface WireBridgeProtobufBundle {
 	readonly outboundBytes: Node<Uint8Array>;
 	readonly issues: Node<WireBridgeProtobufIssue>;
 	readonly status: Node<WireBridgeProtobufStatus>;
+	/**
+	 * Stops the inbound feed and releases the group (graphrefly-ts:D195). Throws
+	 * `ReleaseRefusedError` when the release is refused (a holder still subscribes to a member, or it
+	 * runs mid-wave or in a batch): the feed stays stopped and never replays its cached value to the
+	 * bridge, and a later call retries only the release.
+	 */
 	release(): void;
 }
 
@@ -386,6 +398,12 @@ export interface RemoteResponderBundle<TRequest = unknown, TResponse = unknown> 
 	readonly requests: Node<RemoteCallRequest<TRequest>>;
 	readonly status: Node<RemoteResponderStatus>;
 	readonly errors: Node<RemoteCallError>;
+	/**
+	 * Stops the response-command feed and releases the group (graphrefly-ts:D195). Throws
+	 * `ReleaseRefusedError` when the release is refused (a holder still subscribes to a member, or it
+	 * runs mid-wave or in a batch): the feed stays stopped and never replays its cached command to
+	 * the bridge, and a later call retries only the release.
+	 */
 	release(): void;
 }
 

@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-	MANAGED_UNTRUSTED_JS_COMPUTE_BACKEND,
 	MANAGED_UNTRUSTED_JS_COMPUTE_COMPATIBILITY,
 	type ManagedUntrustedJsComputeArguments,
 	type ManagedUntrustedJsComputeCancellationDecision,
@@ -19,157 +18,40 @@ import {
 } from "../executors/managed-untrusted-js-compute.js";
 import { graphTopology } from "../graph/blueprint.js";
 import { graph } from "../graph/graph.js";
+import { ReleaseRefusedError } from "../graph/module-closing.js";
 import { renderSnapshot } from "../graph/render.js";
 import { compoundTupleKey } from "../identity.js";
 import type { Node } from "../node/node.js";
 import type {
 	ExecutorOutcome,
-	SourceRef,
 	ToolProviderAdapterInput,
 	ToolProviderAdapterRunRequested,
 } from "../orchestration/index.js";
 import { asState } from "./helpers/as-state.js";
-import { collectData } from "./helpers/collect.js";
+import { collectData, stopCollecting } from "./helpers/collect.js";
+import {
+	args,
+	cancellation,
+	input,
+	manifest,
+	movement,
+	readiness,
+	ref,
+	run,
+} from "./helpers/managed-untrusted-js-compute-fixtures.js";
 
-const digest = `sha256:${"b".repeat(64)}`;
-const ref = (kind: string, id: string): SourceRef => ({ kind, id });
-
-const args = (
-	patch: Partial<ManagedUntrustedJsComputeArguments> = {},
-): ManagedUntrustedJsComputeArguments =>
-	managedUntrustedJsComputeArguments({
-		contractVersion: "1",
-		bundleDigest: digest,
-		bundleRevision: "bundle:orders:1",
-		templateBuildId: "e2b-template:orders:1",
-		runnerRevision: "runner:js:1",
-		inputRefs: [ref("artifact", "compute-input-1")],
-		artifactRefs: [ref("artifact", "compute-support-1")],
-		resourcePolicyRevision: "resource-policy:js:1",
-		outputPolicyRevision: "output-policy:js:1",
-		networkPolicyRevision: "deny-all-external-v1",
-		...patch,
-	});
-
-const manifest = (
-	patch: Partial<ManagedUntrustedJsComputeManifest> = {},
-): ManagedUntrustedJsComputeManifest =>
-	managedUntrustedJsComputeManifest({
-		kind: "managed-untrusted-js-compute-manifest",
-		manifestId: "manifest:js-compute",
-		revision: "revision:1",
-		fingerprint: "fingerprint:js-compute:1",
-		compatibilityRevision: MANAGED_UNTRUSTED_JS_COMPUTE_COMPATIBILITY,
-		backend: MANAGED_UNTRUSTED_JS_COMPUTE_BACKEND,
-		templateBuildId: "e2b-template:orders:1",
-		runnerRevision: "runner:js:1",
-		resourcePolicyRevision: "resource-policy:js:1",
-		outputPolicyRevision: "output-policy:js:1",
-		networkPolicyRevision: "deny-all-external-v1",
-		sandboxPolicyRevision: "sandbox-policy:js:1",
-		cleanupPolicyRevision: "cleanup-policy:js:1",
-		executionTimeoutMs: 30_000,
-		killGraceMs: 1,
-		cleanupTimeoutMs: 100,
-		attestationRefs: [ref("attestation", "js-compute:1")],
-		...patch,
-	});
-
-const readiness = (
-	patch: Partial<ManagedUntrustedJsComputeReadiness> = {},
-): ManagedUntrustedJsComputeReadiness =>
-	managedUntrustedJsComputeReadiness({
-		kind: "managed-untrusted-js-compute-readiness",
-		manifestFingerprint: "fingerprint:js-compute:1",
-		state: "ready",
-		observedAtMs: 1,
-		expiresAtMs: 1_000,
-		e2bReachable: true,
-		templateVerified: true,
-		runnerVerified: true,
-		denyNetworkVerified: true,
-		freshSandboxReady: true,
-		artifactResolverReady: true,
-		quotaReady: true,
-		attestationRefs: [ref("attestation", "js-compute-ready:1")],
-		...patch,
-	});
-
-const input = (
-	patch: Partial<ToolProviderAdapterInput<ManagedUntrustedJsComputeArguments>> = {},
-): ToolProviderAdapterInput<ManagedUntrustedJsComputeArguments> => ({
-	kind: "tool-provider-adapter-input",
-	adapterInputId: "adapter-input:js-compute:1",
-	status: "ready",
-	requestId: "request:js-compute:1",
-	operationId: "operation:js-compute:1",
-	routeId: "route:js-compute:1",
-	providerId: "managed-untrusted-js-compute",
-	executorId: "executor:e2b:1",
-	profileId: "profile:js-compute:1",
-	toolCall: { kind: "tool-call", toolName: "managed-untrusted-js-compute", arguments: args() },
-	sourceRefs: [ref("query-result", "trusted-connector-output:1")],
-	...patch,
-});
-
-const run = (
-	patch: Partial<ToolProviderAdapterRunRequested> = {},
-): ToolProviderAdapterRunRequested => ({
-	kind: "tool-provider-adapter-run-requested",
-	runId: "run:js-compute:1",
-	adapterInputId: "adapter-input:js-compute:1",
-	requestId: "request:js-compute:1",
-	operationId: "operation:js-compute:1",
-	routeId: "route:js-compute:1",
-	providerId: "managed-untrusted-js-compute",
-	executorId: "executor:e2b:1",
-	profileId: "profile:js-compute:1",
-	attempt: 1,
-	reason: "manual",
-	sourceRefs: [ref("tool-provider-run-admission", "admission:js-compute:1")],
-	metadata: {
-		executionEnvironmentId: "environment:managed-js-compute",
-		executionEnvironmentRevision: "environment-revision:js-compute:1",
-		executionEnvironmentLocality: "managed-cloud",
-		executionEnvironmentBindingKind: "remote-session",
-		executionSessionEpoch: "epoch:js-compute:1",
-		executionManifestFingerprint: "fingerprint:js-compute:1",
-	},
-	...patch,
-});
-
-const movement = (): ManagedUntrustedJsComputeMovementEvidence => ({
-	kind: "managed-untrusted-js-compute-movement-evidence",
-	runId: "run:js-compute:1",
-	attempt: 1,
-	epoch: "epoch:js-compute:1",
-	direction: "sandbox-to-host",
-	classification: "result-artifact",
-	bytes: 42,
-	truncated: false,
-	artifactRefs: [ref("artifact", "compute-result-1")],
-});
-
-const cancellation = (
-	patch: Partial<ManagedUntrustedJsComputeCancellationRequested> = {},
-): ManagedUntrustedJsComputeCancellationRequested => ({
-	kind: "managed-untrusted-js-compute-cancellation-requested",
-	cancellationId: "cancel:js-compute:1",
-	runId: "run:js-compute:1",
-	adapterInputId: "adapter-input:js-compute:1",
-	requestId: "request:js-compute:1",
-	operationId: "operation:js-compute:1",
-	routeId: "route:js-compute:1",
-	executorId: "executor:e2b:1",
-	profileId: "profile:js-compute:1",
-	runAdmissionId: "admission:js-compute:1",
-	attempt: 1,
-	environmentId: "environment:managed-js-compute",
-	environmentRevision: "environment-revision:js-compute:1",
-	manifestFingerprint: "fingerprint:js-compute:1",
-	epoch: "epoch:js-compute:1",
-	...patch,
-});
+/**
+ * A close while the test still collects outputs runs in full, then its release is refused
+ * (graphrefly-ts:D195 (3)): a test reads what the close wrote, then stops its collectors and
+ * disposes again, which only releases.
+ */
+const refused = (closing: Promise<unknown>) =>
+	expect(closing).rejects.toBeInstanceOf(ReleaseRefusedError);
+/** Marks a promise a sink made as handled at once; the test checks its rejection later. */
+const handled = <T>(promise: Promise<T>): Promise<T> => {
+	promise.catch(() => {});
+	return promise;
+};
 
 function decideCancellation(
 	requests: Node<ManagedUntrustedJsComputeCancellationRequested>,
@@ -344,6 +226,7 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 			"private-pty",
 		])
 			expect(visible).not.toContain(privateNeedle);
+		stopCollecting();
 		await runtime.dispose();
 		await runtime.dispose();
 		expect(calls.filter((call) => call === "destroy")).toHaveLength(1);
@@ -429,7 +312,7 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 			now: () => 10,
 		});
 		const unsubscribe = runtime.outcomes.subscribe(() => {});
-		await runtime.dispose();
+		await refused(runtime.dispose());
 		expect(renderSnapshot(g).nodes.map((node) => node.id)).toContain(
 			"managedUntrustedJsCompute/outcomes",
 		);
@@ -548,6 +431,7 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		unsubscribeAdmission();
 		unsubscribeProposal();
 		unsubscribe();
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -591,14 +475,16 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 				now: () => 10,
 			});
 			const outcomes = collectData<ExecutorOutcome>(runtime.outcomes);
-			let disposed: Promise<void> | undefined;
+			// Every dispose() the sink makes is refused while the test holds the outputs; each is
+			// awaited so none is left unhandled.
+			const disposals: Promise<void>[] = [];
 			const unsubscribe = runtime.lifecycle.subscribe((incoming) => {
 				for (const message of incoming) {
 					if (
 						message[0] === "DATA" &&
 						(message[1] as ManagedUntrustedJsComputeLifecycleFact).state === state
 					)
-						disposed = runtime.dispose();
+						disposals.push(handled(runtime.dispose()));
 				}
 			});
 			inputs.set(input());
@@ -606,7 +492,8 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 			postures.set(readiness());
 			admitted.set(run());
 			await settle();
-			await disposed;
+			expect(disposals.length, state).toBeGreaterThan(0);
+			await refused(disposals[0]);
 			expect(events, state).toEqual(
 				state === "admitted" || state === "creating"
 					? []
@@ -616,6 +503,8 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 			);
 			if (state === "admitted" || state === "creating") expect(outcomes, state).toEqual([]);
 			unsubscribe();
+			for (const disposal of disposals) await refused(disposal);
+			stopCollecting();
 			await runtime.dispose();
 		}
 	});
@@ -696,6 +585,7 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 			await settle();
 			expect(created).toBe(0);
 			expect(issues.length).toBeGreaterThan(0);
+			stopCollecting();
 			await runtime.dispose();
 		}
 	});
@@ -745,6 +635,7 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		expect(issues).toEqual([
 			expect.objectContaining({ code: "managed-untrusted-js-compute-cleanup-unverifiable" }),
 		]);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -811,6 +702,7 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 			expect(JSON.stringify(outcomes)).not.toMatch(
 				/private-sandbox-id|private\\.e2b|e2b-api-key-private|sandboxId|apiKey|token|url|pty|command/i,
 			);
+			stopCollecting();
 			await runtime.dispose();
 		}
 	});
@@ -874,6 +766,7 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 			expect.objectContaining({ code: "managed-untrusted-js-compute-duplicate-run" }),
 			expect.objectContaining({ code: "managed-untrusted-js-compute-duplicate-run" }),
 		]);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -921,6 +814,7 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		expect(outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
 		expect(cleanup).toEqual([expect.objectContaining({ state: "succeeded" })]);
 		expect(calls).toEqual(["kill", "destroy"]);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -990,6 +884,7 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		await settle();
 		expect(cleanup).toEqual([expect.objectContaining({ state: "succeeded" })]);
 		expect(calls).toEqual(["fence", "create-resolved", "driver-cleaned-late"]);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -1039,6 +934,7 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 			admitted.set(run());
 			await settle();
 			expect(outcomes).toEqual([expect.objectContaining({ kind: "failure" })]);
+			stopCollecting();
 			await runtime.dispose();
 		}
 	});
@@ -1278,6 +1174,7 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		await settle();
 		expect(outcomes).toEqual([expect.objectContaining({ kind: "result" })]);
 		expect(events).toEqual(["destroy"]);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -1375,6 +1272,7 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 			"destroy-start",
 			"destroy-end",
 		]);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -1464,6 +1362,7 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		await settle();
 		expect(cleanup).toEqual([expect.objectContaining({ state: "succeeded" })]);
 		expect(events).toEqual(["create", "fence", "abort", "create-resolved", "fence-evidence"]);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -1521,6 +1420,7 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		expect(admissions).toEqual([expect.objectContaining({ state: "blocked" })]);
 		expect(acknowledgements).toHaveLength(0);
 		completeFence?.();
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -1579,6 +1479,7 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		await settle();
 		expect(proposals).toHaveLength(0);
 		expect(events).toHaveLength(0);
+		stopCollecting();
 		await runtime.dispose();
 		expect(events).toEqual(["kill", "destroy"]);
 	});
@@ -1647,6 +1548,7 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		release?.();
 		await settle();
 		expect(outcomes).toEqual([expect.objectContaining({ kind: "canceled" })]);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -1741,6 +1643,7 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		expect(outcomes).toEqual([expect.objectContaining({ kind: "canceled" })]);
 		expect(cleanups).toEqual([expect.objectContaining({ state: "succeeded" })]);
 		expect(lifecycle.filter((fact) => fact.state === "destroying")).toHaveLength(1);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -1806,10 +1709,11 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		await settle();
 		expect(events).toEqual(["kill-start"]);
 		releaseKill?.();
-		await disposed;
+		await refused(disposed);
 		expect(events).toEqual(["kill-start", "kill-end", "destroy"]);
 		expect(events.filter((event) => event === "kill-start")).toHaveLength(1);
 		expect(events.filter((event) => event === "destroy")).toHaveLength(1);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -1853,10 +1757,10 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 			},
 			now: () => 10,
 		});
-		let reentrantDispose: Promise<void> | undefined;
-		runtime.outcomes.subscribe((incoming) => {
+		const disposals: Promise<void>[] = [];
+		const unsubscribe = runtime.outcomes.subscribe((incoming) => {
 			for (const message of incoming) {
-				if (message[0] === "DATA") reentrantDispose = runtime.dispose();
+				if (message[0] === "DATA") disposals.push(handled(runtime.dispose()));
 			}
 		});
 		inputs.set(input());
@@ -1864,8 +1768,12 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		postures.set(readiness());
 		admitted.set(run());
 		await settle();
-		await reentrantDispose;
+		expect(disposals.length).toBeGreaterThan(0);
+		await refused(disposals[0]);
 		expect(events).toEqual(["destroy"]);
+		unsubscribe();
+		for (const disposal of disposals) await refused(disposal);
+		await runtime.dispose();
 	});
 
 	it("transfers a late sandbox allocation to its exact driver fence without runtime cleanup", async () => {
@@ -1926,7 +1834,7 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		await settle();
 		const cleanups = collectData<ManagedUntrustedJsComputeCleanupStatus>(runtime.cleanup);
 		let disposeSettled = false;
-		const disposed = runtime.dispose().then(() => {
+		const disposed = runtime.dispose().finally(() => {
 			disposeSettled = true;
 		});
 		await settle();
@@ -1937,11 +1845,13 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		expect(disposeSettled).toBe(false);
 		expect(events).toEqual(["create-start", "fence-start", "create-end"]);
 		releaseFence?.();
-		await disposed;
+		await refused(disposed);
 		expect(events).toEqual(["create-start", "fence-start", "create-end", "fence-end"]);
 		expect(cleanups).toEqual([expect.objectContaining({ state: "succeeded" })]);
 		expect(events).not.toContain("kill");
 		expect(events).not.toContain("destroy");
+		stopCollecting();
+		await runtime.dispose();
 	});
 
 	it("bounds disposal when sandbox allocation never settles and invokes its allocation fence", async () => {
@@ -1990,9 +1900,11 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		postures.set(readiness());
 		admitted.set(run());
 		await settle();
-		await runtime.dispose();
+		await refused(runtime.dispose());
 		expect(events).toEqual(["create-start", "fence"]);
 		expect(cleanups).toEqual([expect.objectContaining({ state: "succeeded" })]);
+		stopCollecting();
+		await runtime.dispose();
 	});
 
 	it("bounds hanging kill, destroy, and allocation-fence provider work as unverifiable", async () => {
@@ -2052,6 +1964,8 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 			postures.set(readiness());
 			admitted.set(run());
 			await settle();
+			await refused(runtime.dispose());
+			stopCollecting();
 			await runtime.dispose();
 			expect(cleanups).toEqual([expect.objectContaining({ state: "unverifiable" })]);
 			expect(events).toContain(
@@ -2105,9 +2019,11 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		postures.set(readiness());
 		admitted.set(run());
 		await settle();
-		await runtime.dispose();
+		await refused(runtime.dispose());
 		expect(events).toEqual(["kill-start"]);
 		expect(cleanups).toEqual([expect.objectContaining({ state: "unverifiable" })]);
+		stopCollecting();
+		await runtime.dispose();
 		releaseKill?.();
 		await settle();
 		expect(events).toEqual(["kill-start", "kill-end", "destroy"]);
@@ -2159,16 +2075,18 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		vi.useFakeTimers();
 		try {
 			let disposeSettled = false;
-			const disposed = runtime.dispose().then(() => {
+			const disposed = runtime.dispose().finally(() => {
 				disposeSettled = true;
 			});
 			await vi.advanceTimersByTimeAsync(125);
 			expect(disposeSettled).toBe(false);
 			expect(events).toEqual(["kill-start"]);
 			releaseKill?.();
-			await disposed;
+			await refused(disposed);
 			expect(events).toEqual(["kill-start", "kill-end", "destroy"]);
 			expect(cleanups).toEqual([expect.objectContaining({ state: "succeeded" })]);
+			stopCollecting();
+			await runtime.dispose();
 		} finally {
 			vi.useRealTimers();
 		}
@@ -2229,6 +2147,8 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		postures.set(readiness());
 		admitted.set(run());
 		await settle();
+		await refused(runtime.dispose());
+		stopCollecting();
 		await runtime.dispose();
 		expect(events).toEqual(["create-start", "fence-start"]);
 		expect(issues).toEqual(
@@ -2482,11 +2402,12 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		const disposed = runtime.dispose();
 		await settle();
 		releaseKill?.();
-		await disposed;
+		await refused(disposed);
 		expect(events).toEqual(["kill-start", "kill-end", "destroy"]);
 		expect(events.filter((event) => event === "kill-start")).toHaveLength(1);
 		expect(events.filter((event) => event === "destroy")).toHaveLength(1);
 		expect(outcomes).toHaveLength(0);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -2551,6 +2472,7 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		expect(JSON.stringify(outcomes)).toContain("managed-untrusted-js-compute-timeout");
 		expect(cleanups).toEqual([expect.objectContaining({ state: "succeeded" })]);
 		expect(lifecycle.filter((fact) => fact.state === "destroying")).toHaveLength(1);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -2607,8 +2529,9 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		await settle();
 		expect(events).toEqual(["destroy-start"]);
 		releaseDestroy?.();
-		await disposed;
+		await refused(disposed);
 		expect(events).toEqual(["destroy-start", "destroy-end"]);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -2687,6 +2610,7 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 				issueCode: "managed-untrusted-js-compute-cancellation-kill-failed",
 			}),
 		);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -2726,11 +2650,12 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		postures.set(readiness());
 		admitted.set(run());
 		await settle();
-		await runtime.dispose();
+		await refused(runtime.dispose());
 		await new Promise((resolve) => setTimeout(resolve, 180));
 		await settle();
 		expect(outcomes).toHaveLength(0);
 		expect(JSON.stringify(statuses)).not.toContain("timeout");
+		stopCollecting();
 		await runtime.dispose();
 	});
 });

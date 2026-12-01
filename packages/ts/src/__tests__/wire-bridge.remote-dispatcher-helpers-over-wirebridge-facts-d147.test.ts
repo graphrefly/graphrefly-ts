@@ -9,6 +9,7 @@ import {
 	wireBridgeEnvelope,
 } from "../adapters/index.js";
 import { graph } from "../graph/graph.js";
+import { ReleaseRefusedError } from "../graph/module-closing.js";
 import { renderSnapshot } from "../graph/render.js";
 
 describe("remote dispatcher helpers over wireBridge facts (D147)", () => {
@@ -689,7 +690,7 @@ describe("remote dispatcher helpers over wireBridge facts (D147)", () => {
 		expect(outbound.filter((msg) => Array.isArray(msg) && msg[0] === "DATA")).toEqual([]);
 	});
 
-	it("remoteResponder release is retryable when external subscribers block topology release", () => {
+	it("remoteResponder release is retryable when external subscribers block topology release, and the refused responder stays stopped", () => {
 		const g = graph();
 		const bridge = wireBridge<RemoteCallResponse<string>, RemoteCallRequest<string>>(g, {
 			name: "bridge",
@@ -707,7 +708,13 @@ describe("remote dispatcher helpers over wireBridge facts (D147)", () => {
 			}
 		});
 
-		expect(() => responder.release()).toThrow(/live subscribers/);
+		// graphrefly-ts:D195 (3): the refusal is a ReleaseRefusedError whose cause is the group's.
+		expect(() => responder.release()).toThrow(ReleaseRefusedError);
+		expect(() => responder.release()).toThrow(
+			expect.objectContaining({
+				cause: expect.objectContaining({ message: expect.stringMatching(/live subscribers/) }),
+			}),
+		);
 		bridge.inbound.set(
 			wireBridgeEnvelope({
 				sessionId: "session-a",
@@ -721,7 +728,9 @@ describe("remote dispatcher helpers over wireBridge facts (D147)", () => {
 				requestId: "req-1",
 			}),
 		);
-		expect(outbound.filter((msg) => Array.isArray(msg) && msg[0] === "DATA")).toHaveLength(1);
+		// The refused responder stays stopped: it no longer feeds the bridge, so the request is answered
+		// by no one (before D195 the refusal re-attached the feed and the request was answered).
+		expect(outbound.filter((msg) => Array.isArray(msg) && msg[0] === "DATA")).toHaveLength(0);
 
 		unsub();
 		responder.release();

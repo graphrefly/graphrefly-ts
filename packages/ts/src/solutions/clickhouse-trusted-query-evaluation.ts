@@ -1,6 +1,8 @@
 /** Focused ClickHouse trusted-query production-evaluation contracts and runtime glue (D628). */
 import type { DataIssue } from "../data/index.js";
+import { moduleClosing } from "../executors/module-closing.js";
 import type { Graph } from "../graph/graph.js";
+import { moduleWrite } from "../graph/module-closing.js";
 import { moduleName } from "../graph/module-naming.js";
 import * as topologyModule from "../graph/topology.js";
 import { canonicalTupleKey, compoundTupleKey } from "../identity.js";
@@ -190,6 +192,11 @@ export interface ClickHouseTrustedQueryRuntimeOptions {
 	readonly capability: ClickHouseTrustedQueryHostCapability;
 	readonly timeoutMs?: number;
 	readonly now?: () => number;
+	/**
+	 * The bound of each step of `dispose()` (the wait for running evaluations), in milliseconds;
+	 * 5 s when absent (graphrefly-ts:D195 (1)).
+	 */
+	readonly closeStepBoundMs?: number;
 }
 
 export interface ClickHouseTrustedQueryRuntimeBundle {
@@ -200,6 +207,12 @@ export interface ClickHouseTrustedQueryRuntimeBundle {
 	readonly audit: Node<AgentRuntimeAuditRecord>;
 	readonly cancellationProposals: Node<ClickHouseTrustedQueryCancellationProposal>;
 	readonly cancellationAdmissions: Node<ClickHouseTrustedQueryCancellationAdmission>;
+	/**
+	 * Closes the runtime through the shared closing flow (graphrefly-ts:D195): stops its inputs,
+	 * aborts and waits (bounded) for running evaluations, and releases its group. Rejects with
+	 * `ReleaseRefusedError` when a holder keeps the group (a later call retries only the release)
+	 * and with `DisposeTimedOutError` when the wait's bound expired.
+	 */
 	dispose(): Promise<void>;
 }
 
@@ -783,20 +796,47 @@ export function clickHouseTrustedQueryRuntime(
 	const runFingerprints = new Map<string, string>();
 	const active = new Map<string, ClickHouseActiveRun>();
 	const proposals = new Map<string, ClickHouseTrustedQueryCancellationProposal>();
-	const pending = new Set<Promise<void>>();
 	let auditSequence = 0;
-	let disposed = false;
-	let shutdown: Promise<void> | undefined;
-	let topologyReleased = false;
-
-	const publishIssue = (next: DataIssue): void => issues.set(next);
+	// The module's own writes end nowhere once its group is released or a holder ended the state
+	// (graphrefly-ts:D193 (8)); a holder's write is still refused by R-terminals.
+	const emit = moduleWrite(topology);
+	const publishIssue = (next: DataIssue): void => emit(issues, next);
+	// The shared closing flow (graphrefly-ts:D195): its signal replaces a disposed flag. Output
+	// subscribers are caller-owned: while one holds a member, the release is refused and dispose()
+	// rejects with ReleaseRefusedError; a later dispose() retries only the release. The runtime owns
+	// no external resource (the host capability has no close), so the close has no resource step.
+	// No onExpired: a run races the host's reply against its abort signal, so every run ends as
+	// soon as the close aborts it and the in-flight wait cannot outlast its bound.
+	const closing = moduleClosing({
+		name,
+		release: () => topology.release({ reason: `${name}:dispose` }),
+		issue: (code, message) => publishIssue(runtimeIssue(code, message)),
+		stepBoundMs: opts.closeStepBoundMs,
+		// Aborts every running evaluation; each ends on its own (its outcome is not published).
+		onClosing: () => {
+			for (const run of active.values()) {
+				if (run.cancelKind === undefined) {
+					run.cancelKind = "dispose";
+					run.controller.abort();
+				}
+			}
+		},
+		onClosed: () => {
+			active.clear();
+			inputs.clear();
+			inputFingerprints.clear();
+			proposals.clear();
+			runFingerprints.clear();
+		},
+	});
 	const publishAudit = (
 		kind: string,
 		subjectId: string,
 		metadata?: Record<string, unknown>,
 	): void => {
 		auditSequence += 1;
-		audit.set(
+		emit(
+			audit,
 			Object.freeze({
 				id: compoundTupleKey("clickhouse-trusted-query-runtime-audit", [
 					name,
@@ -814,7 +854,8 @@ export function clickHouseTrustedQueryRuntime(
 		outcomeId?: string,
 		nextIssues?: readonly DataIssue[],
 	): void => {
-		runStatus.set(
+		emit(
+			runStatus,
 			Object.freeze({
 				kind: "tool-provider-adapter-run-status",
 				runId: request.runId,
@@ -835,9 +876,10 @@ export function clickHouseTrustedQueryRuntime(
 		run: ClickHouseActiveRun,
 		outcome: ExecutorOutcome<ClickHouseTrustedQueryHostSettlement>,
 	): void {
-		outcomes.set(outcome);
+		emit(outcomes, outcome);
 		publishRunStatus(run.request, outcome.kind, outcome.outcomeId, outcome.issues);
-		status.set(
+		emit(
+			status,
 			Object.freeze({
 				kind: "status",
 				requestId: run.request.requestId,
@@ -861,7 +903,7 @@ export function clickHouseTrustedQueryRuntime(
 	}
 
 	function execute(raw: ToolProviderAdapterRunRequested): void {
-		if (disposed) return;
+		if (closing.closing) return;
 		const request = snapshotRunRequest(raw);
 		if (request === undefined) {
 			publishIssue(
@@ -924,19 +966,28 @@ export function clickHouseTrustedQueryRuntime(
 			attempt: request.attempt,
 			admissionId,
 		});
-		const task = runClickHouseCapability(run, opts, timeoutMs)
-			.then((outcome) => {
-				if (!disposed || run.cancelKind !== "dispose") publishOutcome(run, outcome);
-			})
-			.finally(() => {
-				active.delete(request.runId);
-				pending.delete(task);
-			});
-		pending.add(task);
+		closing.start(
+			async () => {
+				try {
+					const outcome = await runClickHouseCapability(run, opts, timeoutMs);
+					// Once closing has begun a run's outcome is not published: the close aborted it.
+					if (!closing.closing) publishOutcome(run, outcome);
+				} finally {
+					active.delete(request.runId);
+				}
+			},
+			() =>
+				publishIssue(
+					runtimeIssue(
+						"clickhouse-trusted-query-runtime-failed",
+						"ClickHouse trusted-query runtime operation failed.",
+					),
+				),
+		);
 	}
 
 	function requestCancellation(raw: ClickHouseTrustedQueryCancellationRequested): void {
-		if (disposed) return;
+		if (closing.closing) return;
 		const request = snapshotCancellationRequest(raw);
 		const run = request === undefined ? undefined : active.get(request.runId);
 		if (request === undefined || run === undefined || !cancellationMatchesRun(request, run)) {
@@ -957,11 +1008,11 @@ export function clickHouseTrustedQueryRuntime(
 			]),
 		});
 		proposals.set(proposal.proposalId, proposal);
-		cancellationProposals.set(proposal);
+		emit(cancellationProposals, proposal);
 	}
 
 	function decideCancellation(raw: ClickHouseTrustedQueryCancellationDecision): void {
-		if (disposed) return;
+		if (closing.closing) return;
 		const decision = snapshotCancellationDecision(raw);
 		const proposal = decision === undefined ? undefined : proposals.get(decision.proposalId);
 		if (decision === undefined || proposal === undefined) {
@@ -992,14 +1043,14 @@ export function clickHouseTrustedQueryRuntime(
 			state: admitted ? ("admitted" as const) : ("blocked" as const),
 			sourceRefs: decision.sourceRefs,
 		});
-		cancellationAdmissions.set(admission);
+		emit(cancellationAdmissions, admission);
 		if (admitted && run !== undefined) {
 			run.cancelKind = "user";
 			run.controller.abort();
 		}
 	}
 
-	const unsubscribers = [
+	closing.input(
 		opts.inputs.subscribe((incoming) => {
 			for (const message of incoming) {
 				if (message[0] !== "DATA") {
@@ -1028,30 +1079,33 @@ export function clickHouseTrustedQueryRuntime(
 				}
 			}
 		}),
-		...opts.admittedRunRequests.map((node) =>
+	);
+	for (const node of opts.admittedRunRequests)
+		closing.input(
 			node.subscribe((incoming) => {
 				for (const message of incoming) {
 					if (message[0] === "DATA") execute(message[1] as ToolProviderAdapterRunRequested);
 				}
 			}),
-		),
-		...(opts.cancellationRequests ?? []).map((node) =>
+		);
+	for (const node of opts.cancellationRequests ?? [])
+		closing.input(
 			node.subscribe((incoming) => {
 				for (const message of incoming) {
 					if (message[0] === "DATA")
 						requestCancellation(message[1] as ClickHouseTrustedQueryCancellationRequested);
 				}
 			}),
-		),
-		...(opts.cancellationDecisions ?? []).map((node) =>
+		);
+	for (const node of opts.cancellationDecisions ?? [])
+		closing.input(
 			node.subscribe((incoming) => {
 				for (const message of incoming) {
 					if (message[0] === "DATA")
 						decideCancellation(message[1] as ClickHouseTrustedQueryCancellationDecision);
 				}
 			}),
-		),
-	];
+		);
 
 	return Object.freeze({
 		outcomes,
@@ -1061,38 +1115,7 @@ export function clickHouseTrustedQueryRuntime(
 		audit,
 		cancellationProposals,
 		cancellationAdmissions,
-		dispose() {
-			if (shutdown === undefined) {
-				disposed = true;
-				for (const unsubscribe of unsubscribers) unsubscribe();
-				for (const run of active.values()) {
-					if (run.cancelKind === undefined) {
-						run.cancelKind = "dispose";
-						run.controller.abort();
-					}
-				}
-				shutdown = Promise.allSettled([...pending]).then(() => {
-					active.clear();
-					inputs.clear();
-					inputFingerprints.clear();
-					proposals.clear();
-					runFingerprints.clear();
-				});
-			}
-			const releaseTopology = (): void => {
-				if (topologyReleased) return;
-				try {
-					topology.release({ reason: `${name}:dispose` });
-					topologyReleased = true;
-				} catch {
-					// Caller-owned subscribers may intentionally keep disposed output views inspectable.
-				}
-			};
-			return shutdown.then(releaseTopology, (error: unknown) => {
-				releaseTopology();
-				throw error;
-			});
-		},
+		dispose: () => closing.dispose(),
 	} satisfies ClickHouseTrustedQueryRuntimeBundle);
 }
 

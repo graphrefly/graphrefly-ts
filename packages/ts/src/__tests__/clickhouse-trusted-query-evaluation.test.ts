@@ -13,10 +13,7 @@ import {
 } from "../orchestration/index.js";
 import type { Wave } from "../protocol/messages.js";
 import {
-	CLICKHOUSE_TRUSTED_QUERY_ADAPTER_ID,
-	CLICKHOUSE_TRUSTED_QUERY_EVALUATION_CONTRACT_VERSION,
 	CLICKHOUSE_TRUSTED_QUERY_OPERATION,
-	CLICKHOUSE_TRUSTED_QUERY_PROFILE_KIND,
 	CLICKHOUSE_TRUSTED_QUERY_PROVIDER_ID,
 	type ClickHouseTrustedQueryCancellationDecision,
 	type ClickHouseTrustedQueryCancellationRequested,
@@ -33,36 +30,15 @@ import {
 
 type ClickHouseOutcome = ExecutorOutcome<ClickHouseTrustedQueryHostSettlement>;
 
-import type { ProductionCandidatePins } from "../solutions/production-evaluation-authority.js";
-
-const ref = (id: string, revision = "r1") => ({ id, revision });
-const scope = { tenantId: "tenant-1", workspaceId: "workspace-1" };
-const candidate: ProductionCandidatePins = {
-	adapter: ref(CLICKHOUSE_TRUSTED_QUERY_ADAPTER_ID, "adapter-r1"),
-	runtime: ref("clickhouse-runtime-profile", "runtime-r1"),
-	configurationFingerprint: "clickhouse-config-fingerprint-r1",
-};
-const profile = (at = 100): ClickHouseTrustedQueryEvaluationProfile => ({
-	kind: CLICKHOUSE_TRUSTED_QUERY_PROFILE_KIND,
-	contractVersion: CLICKHOUSE_TRUSTED_QUERY_EVALUATION_CONTRACT_VERSION,
-	scope,
-	campaign: ref("clickhouse-campaign", "campaign-r1"),
-	previousCampaignRevision: null,
+import {
+	adapterInput,
 	candidate,
-	scenarioPack: ref("trusted-query-scenarios", "pack-r1"),
-	criteria: ref("trusted-query-criteria", "criteria-r1"),
-	scenarios: [
-		{ scenarioId: "latency-and-correctness", revision: "scenario-r1", dependencyIds: [] },
-	],
-	environmentRefs: [ref("environment-profile")],
-	dataRefs: [ref("dataset-snapshot")],
-	sourceRefs: [ref("source-catalog")],
-	schemaRefs: [ref("schema-fingerprint")],
-	policyRefs: [ref("query-policy")],
-	queryPlanRefs: [ref("query-plan-fingerprint")],
-	createdBy: "actor",
-	createdAtMs: at,
-});
+	executionArguments,
+	profile,
+	ref,
+	scope,
+} from "./helpers/clickhouse-trusted-query-fixtures.js";
+
 const resultInput = (at = 110) => ({
 	kind: "clickhouse-trusted-query-scenario-result-input" as const,
 	profile: profile(100),
@@ -80,28 +56,6 @@ const resultInput = (at = 110) => ({
 	evidenceRefs: [ref("evidence-1"), ref("source-catalog"), ref("query-plan-fingerprint")],
 	recordedAtMs: at,
 });
-
-const executionArguments = () => ({
-	contractVersion: CLICKHOUSE_TRUSTED_QUERY_EVALUATION_CONTRACT_VERSION,
-	profile: profile(),
-	scenario: ref("latency-and-correctness", "scenario-r1"),
-	queryPlan: ref("query-plan-fingerprint"),
-	source: ref("source-catalog"),
-	schema: ref("schema-fingerprint"),
-	policy: ref("query-policy"),
-});
-
-const adapterInput = (mode: "auto" | "require" | "never" = "require") =>
-	createClickHouseTrustedQueryAdapterInput({
-		requestId: "request-1",
-		operationId: "operation-1",
-		effectRunId: "effect-run-1",
-		routeId: "route-clickhouse-evaluation",
-		executorId: "clickhouse-evaluation-executor",
-		profileId: "clickhouse-evaluation-profile-r1",
-		arguments: executionArguments(),
-		approval: { policyId: "clickhouse-evaluation-approval", mode },
-	});
 
 function collect<T>(node: { subscribe(callback: (messages: Wave) => void): () => void }): {
 	readonly values: T[];
@@ -785,11 +739,16 @@ describe("ClickHouse trusted-query evaluation contracts (D628)", () => {
 		expect(outcomes.values).toEqual([
 			expect.objectContaining({ kind: "timeout", retryable: false, timeoutMs: 2 }),
 		]);
+		// The test still holds outcomes to watch for a late outcome: the close ends at once, and
+		// only its release is refused while that holder stays (graphrefly-ts:D195 (3)).
 		const disposed = await Promise.race([
-			runtime.dispose().then(() => true),
-			new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 50)),
+			runtime.dispose().then(
+				() => "resolved",
+				(error: Error) => error.name,
+			),
+			new Promise<string>((resolve) => setTimeout(() => resolve("still closing"), 50)),
 		]);
-		expect(disposed).toBe(true);
+		expect(disposed).toBe("ReleaseRefusedError");
 		settleHost?.(validSettlement());
 		await settle();
 		expect(outcomes.values).toHaveLength(1);

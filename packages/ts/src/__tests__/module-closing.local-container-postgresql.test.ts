@@ -1,0 +1,315 @@
+/**
+ * graphrefly-ts:EXECUTOR-LIFECYCLE-AFTER-RELEASE-TS: the shared closing suite against
+ * local-container-postgresql, and the module's own closing tests (a run's termination waits its
+ * stop grace only while the run has not settled; a late driver reply after the dispose's abort
+ * creates and starts nothing, and a container it created is removed).
+ */
+import { describe, expect, it, vi } from "vitest";
+import type { DataIssue } from "../data/index.js";
+import {
+	LOCAL_CONTAINER_POSTGRESQL_COMPATIBILITY,
+	type LocalContainerPostgresqlDriver,
+	type LocalContainerPostgresqlManifest,
+	type LocalContainerPostgresqlReadiness,
+	localContainerPostgresqlRuntime,
+} from "../executors/local-container-postgresql.js";
+import { graph } from "../graph/graph.js";
+import type { Node } from "../node/node.js";
+import type { ExecutorOutcome, ToolProviderAdapterRunRequested } from "../orchestration/index.js";
+import { type BuildOptions, type Built, closingSuite, spyWrites } from "./helpers/closing-suite.js";
+import {
+	input,
+	manifest,
+	readiness,
+	run,
+	settle,
+} from "./helpers/local-container-postgresql-fixtures.js";
+
+const turns = async (n = 5) => {
+	for (let k = 0; k < n; k += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+};
+
+/** A held driver reply: `hold()` makes the next call wait; `release()` answers it (and later ones). */
+function gate() {
+	let held = false;
+	let answer: (() => void) | undefined;
+	return {
+		hold() {
+			held = true;
+		},
+		release() {
+			held = false;
+			answer?.();
+		},
+		async wait() {
+			if (held)
+				await new Promise<void>((resolve) => {
+					answer = resolve;
+				});
+		},
+	};
+}
+
+const CLOSE_CALLS = new Set(["driver.stop", "driver.kill", "driver.remove", "driver.cleanup"]);
+
+function loggedDriver(calls: string[]) {
+	const prepare = gate();
+	const create = gate();
+	const kill = gate();
+	const failures = { cleanup: false };
+	const driver: LocalContainerPostgresqlDriver = {
+		compatibility: LOCAL_CONTAINER_POSTGRESQL_COMPATIBILITY,
+		async prepare() {
+			calls.push("driver.prepare");
+			await prepare.wait();
+		},
+		async create() {
+			calls.push("driver.create");
+			await create.wait();
+			return {};
+		},
+		start() {
+			calls.push("driver.start");
+		},
+		wait() {
+			calls.push("driver.wait");
+			return { columns: [], rows: [] };
+		},
+		stop() {
+			calls.push("driver.stop");
+		},
+		async kill() {
+			calls.push("driver.kill");
+			await kill.wait();
+		},
+		remove() {
+			calls.push("driver.remove");
+		},
+		cleanup() {
+			calls.push("driver.cleanup");
+			if (failures.cleanup) throw new Error("cleanup failure");
+		},
+	};
+	return { driver, prepare, create, kill, failures };
+}
+
+async function build(opts: BuildOptions = {}): Promise<Built> {
+	const g = graph();
+	const calls: string[] = [];
+	const { driver, prepare, kill, failures } = loggedDriver(calls);
+	const inputs = g.node([], null, { name: "inputs" });
+	const manifests = g.node<LocalContainerPostgresqlManifest>([], null, { name: "manifests" });
+	const postures = g.node<LocalContainerPostgresqlReadiness>([], null, { name: "postures" });
+	const admitted = g.node<ToolProviderAdapterRunRequested>([], null, { name: "admitted" });
+	const runtime = localContainerPostgresqlRuntime(g, {
+		name: "container",
+		inputs: (opts.firstInput ?? inputs) as never,
+		admittedRunRequests: [admitted],
+		manifests: [manifests],
+		readiness: [postures],
+		driver,
+		now: () => 10,
+	});
+	const issues: DataIssue[] = [];
+	spyWrites(runtime.issues, issues);
+	const outcomes: ExecutorOutcome[] = [];
+	spyWrites(runtime.outcomes, outcomes);
+	const statuses: { status: string }[] = [];
+	spyWrites(runtime.runStatus as Node<{ status: string }>, statuses);
+	inputs.set(input());
+	manifests.set(manifest());
+	postures.set(readiness());
+	await settle();
+	let admittedOnce = false;
+	return {
+		g,
+		dispose: () => runtime.dispose(),
+		memberId: "container/issues",
+		member: runtime.issues as Node<unknown>,
+		issues,
+		calls,
+		closeCalls: () => calls.filter((call) => CLOSE_CALLS.has(call)),
+		lateInput() {
+			// An admitted run reaches driver.prepare; a second one for the same run would be refused.
+			if (admittedOnce) return;
+			admittedOnce = true;
+			admitted.set(run());
+		},
+		async inFlight() {
+			// The run waits on its prepare reply, and its termination on the kill reply.
+			prepare.hold();
+			kill.hold();
+			admittedOnce = true;
+			admitted.set(run());
+			await settle();
+			return {
+				reply() {
+					prepare.release();
+					kill.release();
+				},
+			};
+		},
+		canceledMarks: () => [
+			...outcomes.filter((outcome) => outcome.kind === "canceled"),
+			...statuses.filter((status) => status.status === "canceled"),
+		],
+		async provokeIssue() {
+			// An invalid manifest (an issue written in an input's sink), then a run whose cleanup
+			// fails (an issue written by the run's async work).
+			manifests.set({ ...manifest(), stopGraceMs: -1 });
+			failures.cleanup = true;
+			admittedOnce = true;
+			admitted.set(run());
+			await settle();
+		},
+		issueState: runtime.issues as unknown as { complete(): void },
+	};
+}
+
+closingSuite({
+	module: "local-container-postgresql",
+	build,
+	notApplicable: {
+		"hung transport":
+			"no transport: the module has no transport to close, and its driver has no module-level close (each run's stop, kill, remove and cleanup is the bounded in-flight wait)",
+		"hung store":
+			"no store: the module keeps no store to close, and its driver has no module-level close (each run's stop, kill, remove and cleanup is the bounded in-flight wait)",
+	},
+});
+
+function runtimeWith(driver: LocalContainerPostgresqlDriver, stopGraceMs?: number) {
+	const g = graph();
+	const inputs = g.node([], null);
+	const manifests = g.node<LocalContainerPostgresqlManifest>([], null);
+	const postures = g.node<LocalContainerPostgresqlReadiness>([], null);
+	const admitted = g.node<ToolProviderAdapterRunRequested>([], null);
+	const runtime = localContainerPostgresqlRuntime(g, {
+		name: "container",
+		inputs: inputs as never,
+		admittedRunRequests: [admitted],
+		manifests: [manifests],
+		readiness: [postures],
+		driver,
+		now: () => 10,
+	});
+	const start = async () => {
+		inputs.set(input());
+		manifests.set(manifest(stopGraceMs === undefined ? {} : { stopGraceMs }));
+		postures.set(readiness());
+		admitted.set(run());
+		await settle();
+	};
+	return { g, runtime, start };
+}
+
+describe("local-container-postgresql: a run's termination", () => {
+	it("goes on to cleanup as soon as the run has settled, without waiting the full stop grace", async () => {
+		const calls: string[] = [];
+		const { driver } = loggedDriver(calls);
+		// The container exits on the stop request: wait rejects once the run's signal aborts.
+		const f = runtimeWith(
+			{
+				...driver,
+				wait(_binding, context) {
+					calls.push("driver.wait");
+					return new Promise((_resolve, reject) => {
+						context.signal.addEventListener("abort", () => reject(new Error("stopped")), {
+							once: true,
+						});
+					});
+				},
+			},
+			30_000,
+		);
+		await f.start();
+		vi.useFakeTimers();
+		try {
+			let ended = false;
+			const disposing = f.runtime.dispose().then(
+				() => {
+					ended = true;
+				},
+				() => {
+					ended = true;
+				},
+			);
+			await vi.advanceTimersByTimeAsync(100);
+			// The run settled on the stop request: no kill, and the close ended long before the grace.
+			expect(ended).toBe(true);
+			expect(calls.filter((call) => call === "driver.kill")).toEqual([]);
+			expect(calls.filter((call) => call === "driver.cleanup")).toEqual(["driver.cleanup"]);
+			await disposing;
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("waits the full stop grace while the run has not settled, then kills", async () => {
+		const calls: string[] = [];
+		const { driver } = loggedDriver(calls);
+		const f = runtimeWith({ ...driver, wait: () => new Promise(() => {}) }, 1_000);
+		await f.start();
+		vi.useFakeTimers();
+		try {
+			const disposing = f.runtime.dispose();
+			await vi.advanceTimersByTimeAsync(900);
+			expect(calls).not.toContain("driver.kill");
+			await vi.advanceTimersByTimeAsync(200);
+			expect(calls).toContain("driver.kill");
+			await disposing;
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
+describe("local-container-postgresql: a late driver reply after the dispose's abort", () => {
+	it("a late prepare reply creates and starts nothing", async () => {
+		const calls: string[] = [];
+		const { driver, prepare } = loggedDriver(calls);
+		prepare.hold();
+		const f = runtimeWith(driver);
+		await f.start();
+		await f.runtime.dispose();
+		prepare.release();
+		await turns();
+		expect(calls).not.toContain("driver.create");
+		expect(calls).not.toContain("driver.start");
+	});
+
+	it("a container created after the dispose's cleanup is removed, and never started", async () => {
+		const calls: string[] = [];
+		const { driver, create } = loggedDriver(calls);
+		create.hold();
+		const f = runtimeWith(driver);
+		await f.start();
+		expect(calls).toEqual(["driver.prepare", "driver.create"]);
+		await f.runtime.dispose();
+		const removesBefore = calls.filter((call) => call === "driver.remove").length;
+		create.release();
+		await turns();
+		expect(calls).not.toContain("driver.start");
+		expect(calls.filter((call) => call === "driver.remove").length).toBe(removesBefore + 1);
+	});
+
+	it("a container created during the stop grace is removed by the termination, and never started", async () => {
+		const calls: string[] = [];
+		const { driver, create } = loggedDriver(calls);
+		create.hold();
+		const f = runtimeWith(driver, 1_000);
+		await f.start();
+		vi.useFakeTimers();
+		try {
+			const disposing = f.runtime.dispose();
+			await vi.advanceTimersByTimeAsync(100);
+			create.release();
+			await vi.advanceTimersByTimeAsync(1_000);
+			await disposing;
+		} finally {
+			vi.useRealTimers();
+		}
+		await turns();
+		expect(calls).not.toContain("driver.start");
+		expect(calls.filter((call) => call === "driver.remove")).toEqual(["driver.remove"]);
+	});
+});

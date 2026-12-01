@@ -6,11 +6,12 @@ import {
 	topologyFromRender,
 } from "../graph/describe.js";
 import type { Graph } from "../graph/graph.js";
+import { moduleWrite } from "../graph/module-closing.js";
 import { moduleName } from "../graph/module-naming.js";
 import * as topologyModule from "../graph/topology.js";
 import { compoundTupleKey } from "../identity.js";
 import { strictCanonicalJsonBytes } from "../json/codec.js";
-import type { Node, StateNode, Status } from "../node/node.js";
+import type { Node, Status } from "../node/node.js";
 import type {
 	AgentRuntimeAuditRecord,
 	ExecutorOutcome,
@@ -22,6 +23,7 @@ import type {
 	ToolProviderRunAdmission,
 } from "../orchestration/index.js";
 import { buildToolProviderExecutorOutcome } from "../orchestration/index.js";
+import { moduleClosing } from "./module-closing.js";
 
 export const LOCAL_UNTRUSTED_JS_COMPUTE_COMPATIBILITY =
 	"graphrefly-local-untrusted-js-compute-v1" as const;
@@ -311,6 +313,11 @@ export interface LocalUntrustedJsComputeRuntimeOptions {
 		context: LocalUntrustedJsComputeMaterialLoadContext,
 	) => LocalUntrustedJsComputeMaterial | PromiseLike<LocalUntrustedJsComputeMaterial>;
 	readonly now?: () => number;
+	/**
+	 * The bound of `dispose()`'s wait for the running attempts, in milliseconds; 5 s when absent
+	 * (graphrefly-ts:D195 (1)).
+	 */
+	readonly closeStepBoundMs?: number;
 }
 
 export interface LocalUntrustedJsComputeRuntimeBundle {
@@ -323,6 +330,13 @@ export interface LocalUntrustedJsComputeRuntimeBundle {
 	readonly cancellations: Node<LocalUntrustedJsComputeCancellationAcknowledgement>;
 	readonly issues: Node<DataIssue>;
 	readonly audit: Node<AgentRuntimeAuditRecord>;
+	/**
+	 * Closes the runtime through the shared closing flow (graphrefly-ts:D195): stops its inputs,
+	 * aborts every running attempt, waits for them, bounded, and releases its group. Rejects with
+	 * `ReleaseRefusedError` when a holder keeps the group (a later call retries only the release)
+	 * and with `DisposeTimedOutError` when the wait's bound expired; each attempt still running then
+	 * is settled `canceled` with unverifiable cleanup.
+	 */
 	dispose(): Promise<void>;
 }
 
@@ -392,12 +406,10 @@ export function localUntrustedJsComputeRuntime(
 	const active = new Map<string, LocalUntrustedJsComputeActiveAttempt>();
 	const terminal = new Set<string>();
 	const consumedCancellationAdmissions = new Set<string>();
-	const pending = new Set<Promise<void>>();
 	const now = opts.now ?? Date.now;
-	let disposed = false;
-	let disposePromise: Promise<void> | undefined;
-	const emit = <T>(node: StateNode<T>, value: NoInfer<T>) =>
-		node.set(value as Exclude<T, (...args: never[]) => unknown>);
+	// The module's own writes end nowhere once its group is released or a holder ended the state
+	// (graphrefly-ts:D193 (8)); a holder's write is still refused by R-terminals.
+	const emit = moduleWrite(group);
 	const emitIssue = (
 		code: string,
 		message: string,
@@ -486,10 +498,44 @@ export function localUntrustedJsComputeRuntime(
 			},
 		});
 	};
-	const track = (work: Promise<void>) => {
-		pending.add(work);
-		void work.finally(() => pending.delete(work));
-	};
+	// What a canceled attempt whose driver did not answer settles with.
+	const unansweredCancellation: LocalUntrustedJsComputeDriverOutcome = Object.freeze({
+		outcome: "canceled",
+		code: "local-untrusted-js-compute-canceled",
+		cleanup: "unverifiable",
+	});
+	// The shared closing flow (graphrefly-ts:D195): its signal replaces a disposed flag. The module
+	// has no transport or store to close: each attempt's driver owns its own cleanup, inside the
+	// bounded in-flight wait. Closing aborts every running attempt; when the wait's bound expires,
+	// each attempt still running is settled the way a canceled attempt whose driver did not answer
+	// is: a `canceled` outcome and run status with unverifiable cleanup.
+	const closing = moduleClosing({
+		name,
+		release: () => group.release({ reason: `${name}:dispose` }),
+		issue: (code, message) => {
+			emitIssue(code, message);
+		},
+		stepBoundMs: opts.closeStepBoundMs,
+		onClosing: () => {
+			for (const record of active.values()) {
+				record.cancelled = true;
+				record.abortController.abort();
+			}
+		},
+		onExpired: () => {
+			for (const record of [...active.values()])
+				if (!record.settled) settle(record, unansweredCancellation);
+		},
+		onClosed: () => {
+			active.clear();
+			terminal.clear();
+			consumedCancellationAdmissions.clear();
+			inputs.clear();
+			admissions.clear();
+			manifests.clear();
+			readiness.clear();
+		},
+	});
 	const failRequest = (
 		request: ToolProviderAdapterRunRequested,
 		code: string,
@@ -518,7 +564,11 @@ export function localUntrustedJsComputeRuntime(
 					signal: record.abortController.signal,
 				}),
 			);
-			if (disposed) return;
+			// Once closing has begun, the attempt makes no driver call (graphrefly-ts:D195).
+			if (closing.closing) {
+				active.delete(runtimeAttemptKey(record.request));
+				return;
+			}
 			emitLifecycle(record, "running");
 			emitStatus(record.request, "started");
 			driverOutcome = await runLocalUntrustedJsComputeAttempt({
@@ -534,15 +584,27 @@ export function localUntrustedJsComputeRuntime(
 				now,
 			});
 		} catch {
-			driverOutcome = Object.freeze({
-				outcome: record.cancelled ? "canceled" : "failed",
-				code: record.cancelled
-					? "local-untrusted-js-compute-canceled"
-					: "local-untrusted-js-compute-runtime-failed",
-				cleanup: record.cancelled ? "unverifiable" : "failed",
-			});
+			driverOutcome = record.cancelled
+				? unansweredCancellation
+				: Object.freeze({
+						outcome: "failed",
+						code: "local-untrusted-js-compute-runtime-failed",
+						cleanup: "failed",
+					});
 		}
-		if (disposed) return;
+		// An attempt that ends once closing has begun writes nothing; one the close's expired bound
+		// already settled is not settled again.
+		if (closing.closing || record.settled) {
+			active.delete(runtimeAttemptKey(record.request));
+			return;
+		}
+		settle(record, driverOutcome);
+	};
+	/** Settles one attempt: its usage, outcome, run status, cleanup and lifecycle. */
+	const settle = (
+		record: LocalUntrustedJsComputeActiveAttempt,
+		driverOutcome: LocalUntrustedJsComputeDriverOutcome,
+	) => {
 		record.settled = true;
 		emitLifecycle(record, "cleaning");
 		const latencyMs = Math.max(0, now() - record.startedAtMs);
@@ -650,10 +712,11 @@ export function localUntrustedJsComputeRuntime(
 		active.delete(runtimeAttemptKey(record.request));
 		terminal.add(runtimeAttemptKey(record.request));
 	};
+	// Every input goes through the closing; once closing has begun a late delivery starts nothing.
 	const unsubscribes = [
 		opts.inputs.subscribe((incoming) => {
 			for (const message of incoming) {
-				if (message[0] !== "DATA" || disposed) {
+				if (message[0] !== "DATA" || closing.closing) {
 					continue;
 				}
 				const value = message[1] as ToolProviderAdapterInput<LocalUntrustedJsComputeArguments>;
@@ -670,7 +733,7 @@ export function localUntrustedJsComputeRuntime(
 		...opts.runAdmissions.map((node) =>
 			node.subscribe((incoming) => {
 				for (const message of incoming) {
-					if (message[0] !== "DATA" || disposed) {
+					if (message[0] !== "DATA" || closing.closing) {
 						continue;
 					}
 					const value = message[1] as ToolProviderRunAdmission;
@@ -688,7 +751,7 @@ export function localUntrustedJsComputeRuntime(
 		...opts.manifests.map((node) =>
 			node.subscribe((incoming) => {
 				for (const message of incoming) {
-					if (message[0] !== "DATA" || disposed) {
+					if (message[0] !== "DATA" || closing.closing) {
 						continue;
 					}
 					try {
@@ -708,7 +771,7 @@ export function localUntrustedJsComputeRuntime(
 		...opts.readiness.map((node) =>
 			node.subscribe((incoming) => {
 				for (const message of incoming) {
-					if (message[0] !== "DATA" || disposed) {
+					if (message[0] !== "DATA" || closing.closing) {
 						continue;
 					}
 					const raw = message[1] as LocalUntrustedJsComputeReadiness;
@@ -726,11 +789,14 @@ export function localUntrustedJsComputeRuntime(
 		...opts.admittedRunRequests.map((node) =>
 			node.subscribe((incoming) => {
 				for (const message of incoming) {
-					if (message[0] !== "DATA" || disposed) {
+					if (message[0] !== "DATA" || closing.closing) {
 						continue;
 					}
 					const request = message[1] as ToolProviderAdapterRunRequested;
-					const work = Promise.resolve().then(async () => {
+					// Once closing has begun no new attempt starts (graphrefly-ts:D195).
+					const work = async () => {
+						await Promise.resolve();
+						if (closing.closing) return;
 						if (!plain(request) || request.kind !== "tool-provider-adapter-run-requested") {
 							emitIssue(
 								"local-untrusted-js-compute-run-request-invalid",
@@ -801,15 +867,20 @@ export function localUntrustedJsComputeRuntime(
 								"mismatched-request",
 							);
 						}
-					});
-					track(work);
+					};
+					closing.start(work, () =>
+						emitIssue(
+							"local-untrusted-js-compute-runtime-failed",
+							"Local untrusted JS compute runtime-private operation failed.",
+						),
+					);
 				}
 			}),
 		),
 		...(opts.cancellationAdmissions ?? []).map((node) =>
 			node.subscribe((incoming) => {
 				for (const message of incoming) {
-					if (message[0] !== "DATA" || disposed) {
+					if (message[0] !== "DATA" || closing.closing) {
 						continue;
 					}
 					const admission = message[1] as LocalUntrustedJsComputeCancellationAdmission;
@@ -891,6 +962,7 @@ export function localUntrustedJsComputeRuntime(
 			}),
 		),
 	];
+	for (const unsubscribe of unsubscribes) closing.input(unsubscribe);
 	return {
 		admittedRunRequests,
 		runStatus,
@@ -901,27 +973,7 @@ export function localUntrustedJsComputeRuntime(
 		cancellations,
 		issues,
 		audit,
-		dispose() {
-			if (disposePromise === undefined) {
-				disposed = true;
-				for (const unsubscribe of unsubscribes) unsubscribe();
-				for (const record of active.values()) {
-					record.cancelled = true;
-					record.abortController.abort();
-				}
-				disposePromise = Promise.allSettled([...pending]).then(() => {
-					active.clear();
-					terminal.clear();
-					consumedCancellationAdmissions.clear();
-					inputs.clear();
-					admissions.clear();
-					manifests.clear();
-					readiness.clear();
-					group.release({ reason: `${name}:dispose` });
-				});
-			}
-			return disposePromise;
-		},
+		dispose: () => closing.dispose(),
 	};
 }
 

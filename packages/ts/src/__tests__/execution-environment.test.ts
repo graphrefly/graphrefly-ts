@@ -19,6 +19,7 @@ import {
 } from "../executors/postgresql-tool-provider.js";
 import { graphTopology } from "../graph/blueprint.js";
 import { graph } from "../graph/graph.js";
+import { ReleaseRefusedError } from "../graph/module-closing.js";
 import { renderSnapshot } from "../graph/render.js";
 import { compoundTupleKey } from "../identity.js";
 import { topology } from "../index.js";
@@ -29,7 +30,7 @@ import {
 	type ToolProviderRunAdmissionDecision,
 	toolProviderRunAdmissionProjector,
 } from "../orchestration/index.js";
-import { collectData } from "./helpers/collect.js";
+import { collectData, stopCollecting } from "./helpers/collect.js";
 
 const target = (overrides = {}) =>
 	executionEnvironmentTarget({
@@ -321,7 +322,9 @@ describe("execution environment targeting and local host gate (D603)", () => {
 		});
 		await settle();
 		expect(emissions).toBe(1);
-		gate.dispose();
+		// A holder keeps the gate: dispose() throws the refusal, and a later call retries only the
+		// release (graphrefly-ts:D195 (3)).
+		expect(() => gate.dispose()).toThrow(ReleaseRefusedError);
 		expect(g.find("localEnvironmentGate/runtime")).toBeDefined();
 		unsubscribe();
 		gate.dispose();
@@ -468,6 +471,8 @@ describe("execution environment targeting and local host gate (D603)", () => {
 		await settle();
 		expect(outcomes.at(-1)?.kind).toBe("canceled");
 		expect(JSON.stringify(graphTopology(g))).not.toContain("host_private");
+		// The test's collectors hold the runtime's outputs, which would refuse its release.
+		stopCollecting();
 		await runtime.dispose();
 		gate.dispose();
 		gate.dispose();

@@ -1,10 +1,11 @@
 /** Concrete, host-injected local-container PostgreSQL binding (D604). */
 import type { DataIssue } from "../data/index.js";
 import type { Graph } from "../graph/graph.js";
+import { moduleWrite } from "../graph/module-closing.js";
 import { moduleName } from "../graph/module-naming.js";
 import * as topology from "../graph/topology.js";
 import { canonicalTupleKey } from "../identity.js";
-import type { Node, StateNode } from "../node/node.js";
+import type { Node } from "../node/node.js";
 import type {
 	AgentRuntimeAuditRecord,
 	ExecutorOutcome,
@@ -14,6 +15,7 @@ import type {
 	ToolProviderAdapterRunRequested,
 	ToolProviderAdapterRunStatus,
 } from "../orchestration/index.js";
+import { DEFAULT_CLOSE_STEP_BOUND_MS, moduleClosing } from "./module-closing.js";
 import type {
 	PostgresqlDriverQueryResult,
 	PostgresqlQueryToolArguments,
@@ -301,6 +303,12 @@ export interface LocalContainerPostgresqlRuntimeOptions {
 	readonly cancellationDecisions?: readonly Node<LocalContainerPostgresqlCancellationDecision>[];
 	readonly driver: LocalContainerPostgresqlDriver;
 	readonly now?: () => number;
+	/**
+	 * The bound of each step of `dispose()`, in milliseconds; 5 s when absent. The in-flight wait
+	 * (each run's stop, kill and cleanup) is bounded by this plus the longest `stopGraceMs` of the
+	 * runs it stops (graphrefly-ts:D195 (1)).
+	 */
+	readonly closeStepBoundMs?: number;
 }
 
 export interface LocalContainerPostgresqlRuntimeBundle {
@@ -316,6 +324,13 @@ export interface LocalContainerPostgresqlRuntimeBundle {
 	readonly cancellationProposals: Node<LocalContainerPostgresqlCancellationProposal>;
 	readonly cancellationAdmissions: Node<LocalContainerPostgresqlCancellationAdmission>;
 	readonly cancellationAcknowledgements: Node<LocalContainerPostgresqlCancellationAcknowledgement>;
+	/**
+	 * Closes the runtime through the shared closing flow (graphrefly-ts:D195): stops its inputs,
+	 * then stops, kills when needed, and cleans up every active run, bounded by `closeStepBoundMs`
+	 * plus the longest stop grace, settles each such run `canceled` (`runtime-disposed`), and
+	 * releases its group. Rejects with `ReleaseRefusedError` when a holder keeps the group (a later
+	 * call retries only the release) and with `DisposeTimedOutError` when the bound expired.
+	 */
 	dispose(): Promise<void>;
 }
 
@@ -330,6 +345,11 @@ interface Active {
 	readonly startedAtMs: number;
 	cleanupPromise?: Promise<void>;
 	terminationPromise?: Promise<void>;
+	/** True once the run's own driver work has ended: its container exited, failed or never started. */
+	exited: boolean;
+	/** Resolves when the run's own driver work has ended. */
+	readonly exit: Promise<void>;
+	readonly markExited: () => void;
 }
 
 const SAFE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,255}$/;
@@ -956,18 +976,44 @@ export function localContainerPostgresqlRuntime(
 	const fingerprints = new Map<string, string>();
 	const sessionOwners = new Map<string, string>();
 	const proposals = new Map<string, LocalContainerPostgresqlCancellationProposal>();
-	const pending = new Set<Promise<void>>();
-	let disposed = false;
-	let disposing: Promise<void> | undefined;
-	// Once the dispose has released the group, its states have ended (graphrefly-ts:D193 (8)): work
-	// that ends after it (a stop request, a driver call of a run the dispose stopped) writes
-	// nothing, rather than throwing into a promise no one awaits.
-	const emit = <T>(node: StateNode<T>, value: NoInfer<T>) => {
-		if (group.released) return;
-		node.set(value as Exclude<T, (...args: never[]) => unknown>);
-	};
+	// The module's own writes end nowhere once its group is released or a holder ended the state
+	// (graphrefly-ts:D193 (8)): work that ends after the release (a stop request, a driver call of
+	// a run the dispose stopped) writes nothing. A holder's write is still refused by R-terminals.
+	const emit = moduleWrite(group);
 	const emitIssue = (code: string, message: string) =>
 		emit(issues, Object.freeze({ kind: "issue", code, message, severity: "error" }));
+	const closeStepBoundMs = opts.closeStepBoundMs ?? DEFAULT_CLOSE_STEP_BOUND_MS;
+	// The runs the close stops: every run active when closing began.
+	let stopping: readonly Active[] = [];
+	// The shared closing flow (graphrefly-ts:D195): its signal replaces a disposed flag. The module
+	// has no transport or store, and its driver no module-level close: the close's external work is
+	// each active run's termination (stop, kill when the run has not settled, cleanup), which is the
+	// in-flight wait. When its bound expires, each run not yet settled is settled canceled
+	// (`runtime-disposed`), the outcome and run status a dispose writes for a run it stopped.
+	const closing = moduleClosing({
+		name,
+		release: () => group.release({ reason: `${name}:dispose` }),
+		issue: emitIssue,
+		stepBoundMs: opts.closeStepBoundMs,
+		onClosing: () => {
+			stopping = [...active.values()];
+			for (const run of stopping) closing.track(terminateOnce(run).then(() => settleDisposed(run)));
+		},
+		inFlightBoundMs: () =>
+			closeStepBoundMs + Math.max(0, ...stopping.map((run) => run.manifest.stopGraceMs)),
+		onExpired: () => {
+			for (const run of stopping) settleDisposed(run);
+		},
+		onClosed: () => {
+			active.clear();
+			inputs.clear();
+			manifests.clear();
+			ready.clear();
+			proposals.clear();
+			fingerprints.clear();
+			sessionOwners.clear();
+		},
+	});
 	const phase = (run: Active, value: LocalContainerPostgresqlPhase) => {
 		emit(
 			phases,
@@ -1049,8 +1095,17 @@ export function localContainerPostgresqlRuntime(
 			void Promise.resolve()
 				.then(() => opts.driver.stop(run.binding, run.context, run.manifest.stopGraceMs))
 				.catch(() => emitIssue("local-container-stop-failed", "Container stop request failed."));
-			await new Promise<void>((resolve) => setTimeout(resolve, run.manifest.stopGraceMs));
-			if (!run.settled) {
+			// The stop grace is waited only while the run has not settled: once its own driver work has
+			// ended, the termination goes on to cleanup at once.
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			await Promise.race([
+				run.exit,
+				new Promise<void>((resolve) => {
+					timer = setTimeout(resolve, run.manifest.stopGraceMs);
+				}),
+			]);
+			clearTimeout(timer);
+			if (!run.exited && !run.settled) {
 				phase(run, "kill-requested");
 				try {
 					await opts.driver.kill(run.binding, run.context);
@@ -1105,8 +1160,17 @@ export function localContainerPostgresqlRuntime(
 		);
 		active.delete(run.request.runId);
 	};
+	/** A container created after the run's cleanup read no binding: remove it on its own. */
+	const removeLate = async (run: Active, binding: unknown) => {
+		try {
+			await opts.driver.remove(binding, run.context);
+		} catch {
+			emitIssue("local-container-cleanup-failed", "Container cleanup could not be verified.");
+		}
+	};
 	const execute = (raw: ToolProviderAdapterRunRequested) => {
-		if (disposed) return;
+		// Once closing has begun, no new run starts (graphrefly-ts:D195).
+		if (closing.closing) return;
 		if (!plain(raw)) {
 			emitIssue("local-container-run-invalid", "Admitted run was not inert plain data.");
 			return;
@@ -1285,6 +1349,10 @@ export function localContainerPostgresqlRuntime(
 				executionManifestFingerprint: manifest.fingerprint,
 			}),
 		});
+		let markExited!: () => void;
+		const exit = new Promise<void>((resolve) => {
+			markExited = resolve;
+		});
 		const run: Active = {
 			request: safeRequest,
 			context,
@@ -1293,6 +1361,9 @@ export function localContainerPostgresqlRuntime(
 			cancelled: false,
 			settled: false,
 			startedAtMs: opts.now?.() ?? Date.now(),
+			exited: false,
+			exit,
+			markExited,
 		};
 		active.set(raw.runId, run);
 		emit(admittedRunRequests, run.request);
@@ -1309,15 +1380,26 @@ export function localContainerPostgresqlRuntime(
 			}),
 		);
 		phase(run, "preparing");
+		// The run's own driver work. Its termination (a cancellation or the close) is the bounded owner
+		// of the run's stop and cleanup and is what the close waits for; this task is not waited for,
+		// so that a driver call that ignores the run's abort cannot hold the close once the container
+		// is killed and removed. Once the run is aborted, the task makes no further create, start or
+		// wait call (a late prepare or create reply starts nothing), and a container it created after
+		// the run's cleanup read no binding is removed on its own.
 		const task = (async () => {
 			let result: PostgresqlDriverQueryResult | undefined;
 			let failure: DataIssue | undefined;
 			try {
 				await opts.driver.prepare(context);
+				abortController.signal.throwIfAborted();
 				phase(run, "creating");
-				run.binding = await opts.driver.create(context, safeArguments);
+				const binding = await opts.driver.create(context, safeArguments);
+				if (run.cleanupPromise === undefined) run.binding = binding;
+				else await removeLate(run, binding);
+				abortController.signal.throwIfAborted();
 				phase(run, "starting");
 				await opts.driver.start(run.binding, context);
+				abortController.signal.throwIfAborted();
 				phase(run, "running");
 				phase(run, "waiting");
 				result = safeDriverResult(await opts.driver.wait(run.binding, context));
@@ -1331,8 +1413,10 @@ export function localContainerPostgresqlRuntime(
 					severity: "error",
 				});
 			}
+			run.exited = true;
+			run.markExited();
 			await cleanupOnce(run);
-			if (run.settled || disposed) {
+			if (run.settled || closing.closing) {
 				active.delete(raw.runId);
 				return;
 			}
@@ -1412,8 +1496,10 @@ export function localContainerPostgresqlRuntime(
 				}),
 			);
 			active.delete(raw.runId);
-		})().finally(() => pending.delete(task));
-		pending.add(task);
+		})();
+		void task.catch(() =>
+			emitIssue("local-container-execution-failed", "Container execution failed."),
+		);
 	};
 	const requestCancel = (request: LocalContainerPostgresqlCancellationRequested) => {
 		if (
@@ -1528,11 +1614,13 @@ export function localContainerPostgresqlRuntime(
 					state: "stop-requested",
 				}),
 			);
-			void terminateOnce(run);
+			closing.track(terminateOnce(run));
 		}
 	};
-	const unsubs = [
+	// Every input goes through the closing; once closing has begun a late delivery starts nothing.
+	const inputSinks = [
 		opts.inputs.subscribe((incoming) => {
+			if (closing.closing) return;
 			for (const m of incoming) {
 				if (m[0] === "DATA") {
 					try {
@@ -1549,6 +1637,7 @@ export function localContainerPostgresqlRuntime(
 		}),
 		...opts.manifests.map((n) =>
 			n.subscribe((incoming) => {
+				if (closing.closing) return;
 				for (const m of incoming) {
 					if (m[0] === "DATA") {
 						try {
@@ -1571,6 +1660,7 @@ export function localContainerPostgresqlRuntime(
 		),
 		...opts.readiness.map((n) =>
 			n.subscribe((incoming) => {
+				if (closing.closing) return;
 				for (const m of incoming) {
 					if (m[0] === "DATA") {
 						try {
@@ -1587,6 +1677,7 @@ export function localContainerPostgresqlRuntime(
 		),
 		...opts.admittedRunRequests.map((n) =>
 			n.subscribe((incoming) => {
+				if (closing.closing) return;
 				for (const m of incoming) {
 					if (m[0] === "DATA") execute(m[1] as ToolProviderAdapterRunRequested);
 				}
@@ -1594,6 +1685,7 @@ export function localContainerPostgresqlRuntime(
 		),
 		...(opts.cancellationRequests ?? []).map((n) =>
 			n.subscribe((incoming) => {
+				if (closing.closing) return;
 				for (const m of incoming) {
 					if (m[0] === "DATA") requestCancel(m[1] as LocalContainerPostgresqlCancellationRequested);
 				}
@@ -1601,12 +1693,14 @@ export function localContainerPostgresqlRuntime(
 		),
 		...(opts.cancellationDecisions ?? []).map((n) =>
 			n.subscribe((incoming) => {
+				if (closing.closing) return;
 				for (const m of incoming) {
 					if (m[0] === "DATA") decideCancel(m[1] as LocalContainerPostgresqlCancellationDecision);
 				}
 			}),
 		),
 	];
+	for (const unsubscribe of inputSinks) closing.input(unsubscribe);
 	return Object.freeze({
 		admittedRunRequests,
 		runStatus,
@@ -1620,50 +1714,8 @@ export function localContainerPostgresqlRuntime(
 		cancellationProposals,
 		cancellationAdmissions,
 		cancellationAcknowledgements,
-		// Every caller awaits the one dispose's work, bounded by the longest stop grace and 5 s,
-		// then the release, which is attempted whatever the work did (graphrefly-ts:D193 (8)); a
-		// release a holder refused is retried, alone, by a later dispose.
-		async dispose() {
-			disposed = true;
-			disposing ??= (() => {
-				for (const unsubscribe of unsubs) unsubscribe();
-				const disposingRuns = [...active.values()];
-				const boundMs =
-					5_000 + Math.max(0, ...disposingRuns.map((run) => run.manifest.stopGraceMs));
-				return boundedDispose(async () => {
-					await Promise.allSettled(disposingRuns.map((run) => terminateOnce(run)));
-					for (const run of disposingRuns) settleDisposed(run);
-					pending.clear();
-					inputs.clear();
-					manifests.clear();
-					ready.clear();
-					proposals.clear();
-					fingerprints.clear();
-					sessionOwners.clear();
-				}, boundMs);
-			})();
-			await disposing;
-			try {
-				group.release({ reason: `${name}:dispose` });
-			} catch {}
-		},
+		dispose: () => closing.dispose(),
 	});
-}
-
-/**
- * A dispose's work, ended at `boundMs` if it has not ended by then; its failure is swallowed, so
- * the release that follows is attempted whatever the work did.
- */
-function boundedDispose(work: () => Promise<void>, boundMs: number): Promise<void> {
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	return Promise.race([
-		Promise.resolve()
-			.then(work)
-			.catch(() => undefined),
-		new Promise<void>((resolve) => {
-			timer = setTimeout(resolve, boundMs);
-		}),
-	]).finally(() => clearTimeout(timer));
 }
 
 function refs(value: readonly SourceRef[]): readonly SourceRef[] {

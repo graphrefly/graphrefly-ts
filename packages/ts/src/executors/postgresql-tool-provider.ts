@@ -1,3 +1,4 @@
+import { moduleWrite } from "../graph/module-closing.js";
 import { moduleName } from "../graph/module-naming.js";
 import * as topologyModule from "../graph/topology.js";
 /**
@@ -25,6 +26,7 @@ import type {
 	ToolProviderCatalog,
 	ToolProviderCatalogEntry,
 } from "../orchestration/index.js";
+import { IN_FLIGHT_STEP, moduleClosing } from "./module-closing.js";
 
 export interface PostgresqlCoordinate {
 	readonly id: string;
@@ -231,6 +233,11 @@ export interface PostgresqlToolProviderRuntimeOptions extends PostgresqlToolProv
 	readonly driver: PostgresqlToolProviderDriver;
 	readonly driverOwnership?: PostgresqlDriverOwnership;
 	readonly now?: () => number;
+	/**
+	 * The bound of each step of `dispose()` (the wait for running queries, and driver.close when
+	 * the driver is runtime-owned), in milliseconds; 5 s when absent (graphrefly-ts:D195 (1)).
+	 */
+	readonly closeStepBoundMs?: number;
 }
 
 export interface PostgresqlToolProviderRuntimeBundle {
@@ -242,6 +249,12 @@ export interface PostgresqlToolProviderRuntimeBundle {
 	readonly audit: Node<AgentRuntimeAuditRecord>;
 	readonly cancellationProposals: Node<PostgresqlRunCancellationProposal>;
 	readonly cancellationAdmissions: Node<PostgresqlRunCancellationAdmission>;
+	/**
+	 * Closes the runtime through the shared closing flow (graphrefly-ts:D195): stops its inputs,
+	 * aborts and waits for running queries, closes a runtime-owned driver, each step bounded, and
+	 * releases its group. Rejects with `ReleaseRefusedError` when a holder keeps the group (a later
+	 * call retries only the release) and with `DisposeTimedOutError` when a step's bound expired.
+	 */
 	dispose(): Promise<void>;
 }
 
@@ -448,20 +461,59 @@ export function postgresqlToolProviderRuntime(
 	const runFingerprints = new Map<string, string>();
 	const active = new Map<string, ActiveRun>();
 	const proposals = new Map<string, PostgresqlRunCancellationProposal>();
-	const pending = new Set<Promise<void>>();
 	let auditSeq = 0;
-	let disposed = false;
-	let shutdownPromise: Promise<void> | undefined;
-	let topologyReleased = false;
-
-	const publishIssue = (next: DataIssue): void => issues.set(next);
+	// The module's own writes end nowhere once its group is released or a holder ended the state
+	// (graphrefly-ts:D193 (8)); a holder's write is still refused by R-terminals.
+	const emit = moduleWrite(topology);
+	const publishIssue = (next: DataIssue): void => emit(issues, next);
+	// The shared closing flow (graphrefly-ts:D195): its signal replaces a disposed flag. Output
+	// subscribers are caller-owned: while one holds a member, the release is refused, dispose()
+	// rejects with ReleaseRefusedError and the disposed views stay inspectable (D124); a later
+	// dispose() retries only the release.
+	const closing = moduleClosing({
+		name,
+		release: () => topology.release({ reason: `${name}:dispose` }),
+		issue: (code, message) => publishIssue(issue(code, message)),
+		stepBoundMs: opts.closeStepBoundMs,
+		// Aborts every running query; each ends on its own (its outcome is not published).
+		onClosing: () => {
+			for (const run of active.values()) {
+				if (run.cancelKind === undefined) run.cancelKind = "dispose";
+				run.controller.abort();
+			}
+		},
+		// The one external resource: a runtime-owned driver is closed; a caller-owned one is the
+		// caller's to close, so there is no resource step for it.
+		resources: () =>
+			(opts.driverOwnership ?? "caller-owned") === "runtime-owned"
+				? [{ name: "driver.close", run: () => opts.driver.close?.() }]
+				: [],
+		// A query still running past the in-flight bound is marked with the outcome its abort
+		// gives (canceled "runtime-disposed" for a run the close aborted), while the states are open.
+		onExpired: (step) => {
+			if (step !== IN_FLIGHT_STEP) return;
+			for (const run of [...active.values()]) {
+				active.delete(run.request.runId);
+				publishOutcome(
+					run,
+					canceledOrTimeout(run, opts, executorId, profileId, limits.statementTimeoutMs),
+				);
+			}
+		},
+		onClosed: () => {
+			active.clear();
+			inputs.clear();
+			proposals.clear();
+			runFingerprints.clear();
+		},
+	});
 	const publishAudit = (
 		kind: string,
 		subjectId: string,
 		metadata?: Record<string, unknown>,
 	): void => {
 		auditSeq += 1;
-		audit.set({
+		emit(audit, {
 			id: compoundTupleKey("postgresql-runtime-audit", [name, String(auditSeq)]),
 			kind,
 			subjectId,
@@ -474,7 +526,7 @@ export function postgresqlToolProviderRuntime(
 		outcomeId?: string,
 		nextIssues?: readonly DataIssue[],
 	): void => {
-		runStatus.set({
+		emit(runStatus, {
 			kind: "tool-provider-adapter-run-status",
 			runId: request.runId,
 			adapterInputId: request.adapterInputId,
@@ -497,7 +549,7 @@ export function postgresqlToolProviderRuntime(
 		activeRun: ActiveRun,
 		outcome: ExecutorOutcome<PostgresqlQueryToolResult>,
 	): void {
-		outcomes.set(outcome);
+		emit(outcomes, outcome);
 		publishRunStatus(activeRun.request, outcome.kind, outcome.outcomeId, outcome.issues);
 		const requestStatus =
 			outcome.kind === "result"
@@ -505,7 +557,7 @@ export function postgresqlToolProviderRuntime(
 				: outcome.kind === "failure"
 					? "failed"
 					: outcome.kind;
-		status.set({
+		emit(status, {
 			kind: "status",
 			requestId: activeRun.request.requestId,
 			operationId: activeRun.request.operationId,
@@ -522,7 +574,7 @@ export function postgresqlToolProviderRuntime(
 	}
 
 	function execute(rawRequest: ToolProviderAdapterRunRequested): void {
-		if (disposed) return;
+		if (closing.closing) return;
 		const sourceRefs = snapshotSourceRefs(rawRequest.sourceRefs);
 		if (rawRequest.sourceRefs !== undefined && sourceRefs === undefined) {
 			publishIssue(issue("postgresql-run-invalid-evidence", "Admitted run refs are invalid."));
@@ -641,30 +693,35 @@ export function postgresqlToolProviderRuntime(
 			adapterVersion: opts.adapterVersion,
 			driverCompatibility: opts.driverCompatibility,
 		});
-		const task = runQuery(run, args!, opts, limits, executorId, profileId)
-			.catch(() =>
-				failureOutcome(
-					run,
-					"artifact-failure",
-					"PostgreSQL checked-out client release failed.",
-					false,
-					opts,
-					executorId,
-					profileId,
-				),
-			)
-			.then((outcome) => {
-				if (!disposed || run.cancelKind !== "dispose") publishOutcome(run, outcome);
-			})
-			.finally(() => {
-				active.delete(request.runId);
-				pending.delete(task);
-			});
-		pending.add(task);
+		closing.start(
+			async () => {
+				try {
+					const outcome = await runQuery(run, args!, opts, limits, executorId, profileId).catch(
+						() =>
+							failureOutcome(
+								run,
+								"artifact-failure",
+								"PostgreSQL checked-out client release failed.",
+								false,
+								opts,
+								executorId,
+								profileId,
+							),
+					);
+					// Once closing has begun a run's outcome is not published: the close aborted it, or
+					// marked it when the in-flight bound expired.
+					if (!closing.closing && active.get(request.runId) === run) publishOutcome(run, outcome);
+				} finally {
+					if (active.get(request.runId) === run) active.delete(request.runId);
+				}
+			},
+			() =>
+				publishIssue(issue("postgresql-runtime-failed", "PostgreSQL runtime operation failed.")),
+		);
 	}
 
 	function requestCancellation(request: PostgresqlRunCancellationRequested): void {
-		if (disposed) return;
+		if (closing.closing) return;
 		if (
 			request === null ||
 			typeof request !== "object" ||
@@ -739,11 +796,11 @@ export function postgresqlToolProviderRuntime(
 			]),
 		});
 		proposals.set(proposal.proposalId, proposal);
-		cancellationProposals.set(proposal);
+		emit(cancellationProposals, proposal);
 	}
 
 	function decideCancellation(decision: PostgresqlRunCancellationDecision): void {
-		if (disposed) return;
+		if (closing.closing) return;
 		if (
 			decision === null ||
 			typeof decision !== "object" ||
@@ -798,14 +855,14 @@ export function postgresqlToolProviderRuntime(
 			state: admitted ? "admitted" : "blocked",
 			sourceRefs: decisionSourceRefs,
 		});
-		cancellationAdmissions.set(admission);
+		emit(cancellationAdmissions, admission);
 		if (admitted && run !== undefined) {
 			run.cancelKind = "user";
 			run.controller.abort();
 		}
 	}
 
-	const unsubscribers = [
+	closing.input(
 		opts.inputs.subscribe((incoming) => {
 			for (const msg of incoming) {
 				if (msg[0] === "DATA") {
@@ -816,28 +873,31 @@ export function postgresqlToolProviderRuntime(
 				}
 			}
 		}),
-		...opts.admittedRunRequests.map((node) =>
+	);
+	for (const node of opts.admittedRunRequests)
+		closing.input(
 			node.subscribe((incoming) => {
 				for (const msg of incoming) {
 					if (msg[0] === "DATA") execute(msg[1] as ToolProviderAdapterRunRequested);
 				}
 			}),
-		),
-		...(opts.cancellationRequests ?? []).map((node) =>
+		);
+	for (const node of opts.cancellationRequests ?? [])
+		closing.input(
 			node.subscribe((incoming) => {
 				for (const msg of incoming) {
 					if (msg[0] === "DATA") requestCancellation(msg[1] as PostgresqlRunCancellationRequested);
 				}
 			}),
-		),
-		...(opts.cancellationDecisions ?? []).map((node) =>
+		);
+	for (const node of opts.cancellationDecisions ?? [])
+		closing.input(
 			node.subscribe((incoming) => {
 				for (const msg of incoming) {
 					if (msg[0] === "DATA") decideCancellation(msg[1] as PostgresqlRunCancellationDecision);
 				}
 			}),
-		),
-	];
+		);
 
 	return Object.freeze({
 		catalogs: Object.freeze([catalog]),
@@ -848,38 +908,7 @@ export function postgresqlToolProviderRuntime(
 		audit,
 		cancellationProposals,
 		cancellationAdmissions,
-		dispose() {
-			if (shutdownPromise === undefined) {
-				disposed = true;
-				for (const unsubscribe of unsubscribers) unsubscribe();
-				for (const run of active.values()) {
-					run.cancelKind = "dispose";
-					run.controller.abort();
-				}
-				shutdownPromise = Promise.allSettled([...pending]).then(async () => {
-					active.clear();
-					inputs.clear();
-					proposals.clear();
-					runFingerprints.clear();
-					if ((opts.driverOwnership ?? "caller-owned") === "runtime-owned")
-						await opts.driver.close?.();
-				});
-			}
-			const releaseTopology = (): void => {
-				if (topologyReleased) return;
-				try {
-					topology.release({ reason: `${name}:dispose` });
-					topologyReleased = true;
-				} catch {
-					// Public output subscribers are caller-owned. D124 correctly keeps the
-					// disposed views inspectable until those subscriptions are released.
-				}
-			};
-			return shutdownPromise.then(releaseTopology, (error: unknown) => {
-				releaseTopology();
-				throw error;
-			});
-		},
+		dispose: () => closing.dispose(),
 	});
 }
 
@@ -912,9 +941,13 @@ async function runQuery(
 ): Promise<ExecutorOutcome<PostgresqlQueryToolResult>> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let client: PostgresqlToolProviderClient | undefined;
+	// Once the run is aborted (an admitted cancellation, the module's close) its statement timer
+	// no longer fires: a timeout never overwrites the cancellation that came first.
+	const stopTimer = () => clearTimeout(timer);
+	run.controller.signal.addEventListener("abort", stopTimer, { once: true });
 	try {
 		timer = setTimeout(() => {
-			run.cancelKind = "timeout";
+			if (run.cancelKind === undefined) run.cancelKind = "timeout";
 			run.controller.abort();
 		}, limits.statementTimeoutMs);
 		const resolved = await opts.resolvePlan(args, {
@@ -938,6 +971,9 @@ async function runQuery(
 				profileId,
 			);
 		}
+		// After each await, an aborted run makes no further driver call.
+		if (run.controller.signal.aborted)
+			return canceledOrTimeout(run, opts, executorId, profileId, limits.statementTimeoutMs);
 		client = await opts.driver.acquire({
 			signal: run.controller.signal,
 			connectionTimeoutMs: limits.connectionTimeoutMs,
@@ -953,6 +989,8 @@ async function runQuery(
 				executorId,
 				profileId,
 			);
+		if (run.controller.signal.aborted)
+			return canceledOrTimeout(run, opts, executorId, profileId, limits.statementTimeoutMs);
 		const raw = await client.query({
 			statement: resolved.statement,
 			parameters: Object.freeze([...(resolved.parameters ?? args.parameters ?? [])]),
@@ -978,7 +1016,10 @@ async function runQuery(
 			profileId,
 		);
 	} finally {
-		if (timer !== undefined) clearTimeout(timer);
+		stopTimer();
+		run.controller.signal.removeEventListener("abort", stopTimer);
+		// A checked-out client is released even once the run was aborted, so no pool connection
+		// leaks: the one driver call a run still makes after the module's close began.
 		await client?.release();
 	}
 }

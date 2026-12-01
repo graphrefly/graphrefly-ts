@@ -1,9 +1,10 @@
 /** Concrete customer-hosted outbound PostgreSQL endpoint binding (D606). */
 import type { DataIssue } from "../data/index.js";
 import type { Graph } from "../graph/graph.js";
+import { moduleWrite } from "../graph/module-closing.js";
 import { moduleName } from "../graph/module-naming.js";
 import * as topology from "../graph/topology.js";
-import type { Node, StateNode } from "../node/node.js";
+import type { Node } from "../node/node.js";
 import type {
 	AgentRuntimeAuditRecord,
 	ExecutorOutcome,
@@ -11,6 +12,7 @@ import type {
 	ToolProviderAdapterInput,
 	ToolProviderAdapterRunRequested,
 } from "../orchestration/index.js";
+import { moduleClosing } from "./module-closing.js";
 
 export const CUSTOMER_HOSTED_POSTGRESQL_COMPATIBILITY = "customer-hosted-postgresql-v1" as const;
 export const CUSTOMER_HOSTED_POSTGRESQL_PROTOCOL =
@@ -548,13 +550,14 @@ export async function customerHostedPostgresqlWorkerExecute(
 	claim: Extract<CustomerHostedPostgresqlControlMessage, { kind: "claim-granted" }>,
 	driver: CustomerHostedPostgresqlWorkerDriver,
 	settlementId: string,
+	/** Aborted when the workload should stop (the runtime passes its closing signal). */
+	signal: AbortSignal = new AbortController().signal,
 ): Promise<Extract<CustomerHostedPostgresqlAgentMessage, { kind: "settle" }>> {
 	validateLease(claim);
-	const controller = new AbortController();
 	const result = await driver.execute({
 		workloadRef: claim.envelope.workloadRef,
 		credentialBindingRevision: claim.envelope.credentialBindingRevision,
-		signal: controller.signal,
+		signal,
 	});
 	return snapshot({
 		kind: "settle",
@@ -703,6 +706,11 @@ export interface CustomerHostedPostgresqlRuntimeOptions {
 	readonly trust: CustomerHostedPostgresqlTrustVerifier;
 	readonly workerDriver: CustomerHostedPostgresqlWorkerDriver;
 	readonly now?: () => number;
+	/**
+	 * The bound of each step of `dispose()` (the in-flight wait, transport.close, the worker stop,
+	 * store.close), in milliseconds; 5 s when absent (graphrefly-ts:D195 (1)).
+	 */
+	readonly closeStepBoundMs?: number;
 }
 export interface CustomerHostedPostgresqlRuntimeBundle {
 	readonly admittedEnvelopes: Node<CustomerHostedPostgresqlAdmittedEnvelope>;
@@ -712,6 +720,15 @@ export interface CustomerHostedPostgresqlRuntimeBundle {
 	readonly issues: Node<DataIssue>;
 	readonly audit: Node<AgentRuntimeAuditRecord>;
 	expire(): Promise<void>;
+	/**
+	 * Closes the runtime through the shared closing flow (graphrefly-ts:D195): stops its inputs and
+	 * aborts the running workloads' signal, waits for in-flight message handling and workloads,
+	 * closes the transport, stops the worker when a lease is active, closes the store, each step
+	 * bounded, and releases its group. A lease the store granted whose workload is not settled
+	 * because of the close is named by a `customer-hosted-lease-abandoned-on-close` issue. Rejects
+	 * with `ReleaseRefusedError` when a holder keeps the group (a later call retries only the
+	 * release) and with `DisposeTimedOutError` when a step's bound expired.
+	 */
 	dispose(): Promise<void>;
 }
 
@@ -754,23 +771,68 @@ export function customerHostedPostgresqlRuntime(
 		audit = node<AgentRuntimeAuditRecord>("audit", "customerHostedPostgresqlAudit");
 	let release: CustomerHostedPostgresqlRelease | undefined,
 		enrollment: CustomerHostedPostgresqlEnrollment | undefined,
-		readiness: CustomerHostedPostgresqlReadiness | undefined,
-		disposed = false,
-		disposing: Promise<void> | undefined;
+		readiness: CustomerHostedPostgresqlReadiness | undefined;
 	const active = new Map<string, CustomerHostedPostgresqlLeaseCoordinates>();
-	const activeExecutions = new Map<string, Promise<void>>();
+	// The granted leases whose customer workload is running, by run and attempt.
+	const activeExecutions = new Map<string, CustomerHostedPostgresqlLeaseCoordinates>();
 	const inputs = new Map<string, ToolProviderAdapterInput>();
 	let enrollmentTail: Promise<void> = Promise.resolve();
-	const unsubs: (() => void)[] = [];
-	// Once the dispose has released the group, its states have ended (graphrefly-ts:D193 (8)): work
-	// that ends after it (a transport start, an enrollment or a worker execution) writes nothing,
-	// rather than throwing into a promise no one awaits.
-	const emit = <T>(n: StateNode<T>, v: NoInfer<T>) => {
-		if (group.released) return;
-		n.set(v as Exclude<T, (...args: never[]) => unknown>);
-	};
+	// The module's own writes end nowhere once its group is released or a holder ended the state
+	// (graphrefly-ts:D193 (8)); a holder's write is still refused by R-terminals.
+	const emit = moduleWrite(group);
 	const issue = (code: string, message: string) =>
 		emit(issues, { code, message, severity: "error" } as DataIssue);
+	// A lease the store granted whose workload is not settled because the runtime is closing. The
+	// store keeps it claimed until the lease expires, so the record names it rather than drop it.
+	const abandoned = (lease: CustomerHostedPostgresqlLeaseCoordinates, why: string) =>
+		emit(issues, {
+			kind: "issue",
+			code: "customer-hosted-lease-abandoned-on-close",
+			message: `Customer-hosted lease ${lease.leaseId} (run ${lease.runId}, attempt ${lease.attempt}) was abandoned on close: ${why}.`,
+			severity: "warning",
+			subjectId: lease.runId,
+			metadata: {
+				runId: lease.runId,
+				attempt: lease.attempt,
+				leaseId: lease.leaseId,
+				fencingToken: lease.fencingToken,
+				sessionEpoch: lease.sessionEpoch,
+			},
+		});
+	// The shared closing flow (graphrefly-ts:D195): its signal replaces a disposed flag and is the
+	// signal every customer workload runs under, so closing asks the driver to stop them.
+	const closing = moduleClosing({
+		name,
+		release: () => group.release({ reason: `${name}:dispose` }),
+		issue,
+		stepBoundMs: opts.closeStepBoundMs,
+		resources: () => [
+			{ name: "transport.close", run: () => opts.transport.close() },
+			// The worker runs only while a lease is active.
+			...(active.size > 0
+				? [
+						{
+							name: "worker.stop",
+							run: () => stopCustomerHostedWorkerOnDisconnect(opts.workerDriver),
+						},
+					]
+				: []),
+			{ name: "store.close", run: () => opts.store.close() },
+		],
+		// A workload still running past its bound is not marked with a canceled outcome: only the
+		// store writes a canonical outcome (by its settlement CAS), and no store call is made once
+		// closing has begun. Its record is an issue naming the abandoned lease.
+		onExpired: () => {
+			for (const lease of activeExecutions.values())
+				abandoned(lease, "its workload did not end within the close's bound");
+			activeExecutions.clear();
+		},
+		onClosed: () => {
+			active.clear();
+			activeExecutions.clear();
+			inputs.clear();
+		},
+	});
 	const emitLife = (f: CustomerHostedPostgresqlLifecycleFact) => {
 		const value = snapshot(f);
 		emit(lifecycleNode, value);
@@ -787,10 +849,13 @@ export function customerHostedPostgresqlRuntime(
 		if (value.runId && value.attempt && ["lost", "expired", "settled"].includes(value.state))
 			active.delete(`${value.runId}:${value.attempt}`);
 	};
-	const run = (p: Promise<void>, code: string) =>
-		void p.catch(() => issue(code, "Customer-hosted runtime-private operation failed."));
+	// Once closing has begun no new work starts (graphrefly-ts:D195); work that finds it begun after
+	// an await stops there (stopIfClosing) and makes no further store, transport or driver call.
+	const runAsync = (work: () => Promise<void>, code: string) =>
+		closing.start(work, () => issue(code, "Customer-hosted runtime-private operation failed."));
+	const stopIfClosing = () => closing.signal.throwIfAborted();
 	for (const n of opts.releaseNodes)
-		unsubs.push(
+		closing.input(
 			n.subscribe((incoming) => {
 				for (const m of incoming) {
 					if (m[0] === "DATA")
@@ -803,7 +868,7 @@ export function customerHostedPostgresqlRuntime(
 			}),
 		);
 	for (const n of opts.enrollmentNodes)
-		unsubs.push(
+		closing.input(
 			n.subscribe((incoming) => {
 				for (const m of incoming) {
 					if (m[0] === "DATA")
@@ -811,26 +876,33 @@ export function customerHostedPostgresqlRuntime(
 							const next = customerHostedPostgresqlEnrollment(
 								m[1] as CustomerHostedPostgresqlEnrollment,
 							);
-							const work = enrollmentTail.then(async () => {
-								const result = validateStoreResult(await opts.store.upsertEnrollment(next, now()));
-								if (!result.accepted) throw new TypeError("Enrollment persistence rejected.");
-								enrollment = next;
-								if (next.state === "revoked") {
-									for (const fact of await opts.store.revoke(next, now())) {
-										const value = storeLifecycle(fact);
-										if (!sameEndpoint(value as EndpointPin, next))
-											throw new TypeError("Revocation endpoint mismatch.");
-										assertCurrentTerminal(value, active);
-										emitLife(value);
-									}
-									await stopCustomerHostedWorkerOnDisconnect(opts.workerDriver);
-								} else {
-									emitLife(lifecycle("enrolled", now(), undefined, next));
-								}
-							});
-							enrollmentTail = work.catch(() => {});
-							run(
-								work,
+							runAsync(
+								() => {
+									const work = enrollmentTail.then(async () => {
+										stopIfClosing();
+										const result = validateStoreResult(
+											await opts.store.upsertEnrollment(next, now()),
+										);
+										if (!result.accepted) throw new TypeError("Enrollment persistence rejected.");
+										enrollment = next;
+										if (next.state === "revoked") {
+											stopIfClosing();
+											for (const fact of await opts.store.revoke(next, now())) {
+												const value = storeLifecycle(fact);
+												if (!sameEndpoint(value as EndpointPin, next))
+													throw new TypeError("Revocation endpoint mismatch.");
+												assertCurrentTerminal(value, active);
+												emitLife(value);
+											}
+											stopIfClosing();
+											await stopCustomerHostedWorkerOnDisconnect(opts.workerDriver);
+										} else {
+											emitLife(lifecycle("enrolled", now(), undefined, next));
+										}
+									});
+									enrollmentTail = work.catch(() => {});
+									return work;
+								},
 								next.state === "revoked"
 									? "customer-hosted-revoke-failed"
 									: "customer-hosted-enrollment-persist-failed",
@@ -842,7 +914,7 @@ export function customerHostedPostgresqlRuntime(
 			}),
 		);
 	for (const n of opts.readinessNodes)
-		unsubs.push(
+		closing.input(
 			n.subscribe((incoming) => {
 				for (const m of incoming) {
 					if (m[0] === "DATA")
@@ -856,7 +928,7 @@ export function customerHostedPostgresqlRuntime(
 				}
 			}),
 		);
-	unsubs.push(
+	closing.input(
 		opts.inputs.subscribe((incoming) => {
 			for (const m of incoming) {
 				if (m[0] !== "DATA") {
@@ -872,7 +944,7 @@ export function customerHostedPostgresqlRuntime(
 		}),
 	);
 	for (const n of opts.approvedRunRequestNodes)
-		unsubs.push(
+		closing.input(
 			n.subscribe((incoming) => {
 				for (const m of incoming) {
 					if (m[0] !== "DATA") {
@@ -895,43 +967,40 @@ export function customerHostedPostgresqlRuntime(
 						);
 						continue;
 					}
-					run(
-						(async () => {
-							if (
-								!release ||
-								!enrollment ||
-								!readiness ||
-								!ready(release, enrollment, readiness, now())
-							) {
-								issue(
-									"customer-hosted-admission-not-ready",
-									"Customer-hosted admission failed closed.",
-								);
-								return;
-							}
-							if (!sameEndpoint(envelope, enrollment))
-								throw new TypeError("Admission endpoint mismatch.");
-							const result = validateStoreResult(await opts.store.admit(envelope, now()));
-							if (!result.accepted) {
-								issue(result.code, "Customer-hosted admission was rejected.");
-								return;
-							}
-							if (
-								!result.lifecycle ||
-								result.lifecycle.state !== "queued" ||
-								!sameCoordinates(result.lifecycle as CustomerHostedPostgresqlCoordinates, envelope)
-							)
-								throw new TypeError("Admission store result omitted exact queued lifecycle.");
-							emit(admittedEnvelopes, envelope);
-							emitLife(result.lifecycle ?? lifecycle("queued", now(), undefined, envelope));
-						})(),
-						"customer-hosted-admission-failed",
-					);
+					runAsync(async () => {
+						if (
+							!release ||
+							!enrollment ||
+							!readiness ||
+							!ready(release, enrollment, readiness, now())
+						) {
+							issue(
+								"customer-hosted-admission-not-ready",
+								"Customer-hosted admission failed closed.",
+							);
+							return;
+						}
+						if (!sameEndpoint(envelope, enrollment))
+							throw new TypeError("Admission endpoint mismatch.");
+						const result = validateStoreResult(await opts.store.admit(envelope, now()));
+						if (!result.accepted) {
+							issue(result.code, "Customer-hosted admission was rejected.");
+							return;
+						}
+						if (
+							!result.lifecycle ||
+							result.lifecycle.state !== "queued" ||
+							!sameCoordinates(result.lifecycle as CustomerHostedPostgresqlCoordinates, envelope)
+						)
+							throw new TypeError("Admission store result omitted exact queued lifecycle.");
+						emit(admittedEnvelopes, envelope);
+						emitLife(result.lifecycle ?? lifecycle("queued", now(), undefined, envelope));
+					}, "customer-hosted-admission-failed");
 				}
 			}),
 		);
 	for (const n of opts.cancellationNodes ?? [])
-		unsubs.push(
+		closing.input(
 			n.subscribe((incoming) => {
 				for (const m of incoming) {
 					if (m[0] !== "DATA") {
@@ -949,67 +1018,114 @@ export function customerHostedPostgresqlRuntime(
 						);
 						continue;
 					}
-					run(
-						(async () => {
-							const current = active.get(`${r.runId}:${r.attempt}`);
-							if (!current || !sameLease(current, r)) {
-								emit(cancellations, {
-									kind: "customer-hosted-postgresql-cancellation-posture",
-									cancellationId: r.cancellationId,
-									runId: r.runId,
-									attempt: r.attempt,
-									state: "rejected",
-									code: "stale-session",
-								});
-								return;
-							}
-							const result = validateStoreResult(await opts.store.persistCancellation(r, now()));
-							if (!result.accepted) {
-								emit(cancellations, {
-									kind: "customer-hosted-postgresql-cancellation-posture",
-									cancellationId: r.cancellationId,
-									runId: r.runId,
-									attempt: r.attempt,
-									state: "rejected",
-									code: result.code,
-								});
-								return;
-							}
-							if (
-								!result.lifecycle ||
-								result.lifecycle.state !== "cancel-pending" ||
-								!sameLease(result.lifecycle as CustomerHostedPostgresqlLeaseCoordinates, r)
-							)
-								throw new TypeError("Cancellation persistence omitted exact lifecycle.");
+					runAsync(async () => {
+						const current = active.get(`${r.runId}:${r.attempt}`);
+						if (!current || !sameLease(current, r)) {
 							emit(cancellations, {
 								kind: "customer-hosted-postgresql-cancellation-posture",
 								cancellationId: r.cancellationId,
 								runId: r.runId,
 								attempt: r.attempt,
-								state: "persisted-pending",
+								state: "rejected",
+								code: "stale-session",
 							});
-							await opts.transport.send(r.tenantId, r.endpointId, r.sessionEpoch, {
-								kind: "cancel",
-								messageId: `cancel:${r.cancellationId}`,
-								cancellationId: r.cancellationId,
-								...coordinates(r),
-							});
-							await opts.workerDriver.stop();
+							return;
+						}
+						const result = validateStoreResult(await opts.store.persistCancellation(r, now()));
+						if (!result.accepted) {
 							emit(cancellations, {
 								kind: "customer-hosted-postgresql-cancellation-posture",
 								cancellationId: r.cancellationId,
 								runId: r.runId,
 								attempt: r.attempt,
-								state: "dispatched-unconfirmed",
+								state: "rejected",
+								code: result.code,
 							});
-						})(),
-						"customer-hosted-cancel-failed",
-					);
+							return;
+						}
+						if (
+							!result.lifecycle ||
+							result.lifecycle.state !== "cancel-pending" ||
+							!sameLease(result.lifecycle as CustomerHostedPostgresqlLeaseCoordinates, r)
+						)
+							throw new TypeError("Cancellation persistence omitted exact lifecycle.");
+						emit(cancellations, {
+							kind: "customer-hosted-postgresql-cancellation-posture",
+							cancellationId: r.cancellationId,
+							runId: r.runId,
+							attempt: r.attempt,
+							state: "persisted-pending",
+						});
+						stopIfClosing();
+						await opts.transport.send(r.tenantId, r.endpointId, r.sessionEpoch, {
+							kind: "cancel",
+							messageId: `cancel:${r.cancellationId}`,
+							cancellationId: r.cancellationId,
+							...coordinates(r),
+						});
+						// Once closing has begun the close's own worker step stops the worker.
+						if (!closing.closing) await opts.workerDriver.stop();
+						emit(cancellations, {
+							kind: "customer-hosted-postgresql-cancellation-posture",
+							cancellationId: r.cancellationId,
+							runId: r.runId,
+							attempt: r.attempt,
+							state: "dispatched-unconfirmed",
+						});
+					}, "customer-hosted-cancel-failed");
 				}
 			}),
 		);
+	/** Runs a granted lease's customer workload under the closing signal, then settles it. */
+	const execute = (
+		lease: NonNullable<CustomerHostedPostgresqlStoreResult["lease"]>,
+		messageId: string,
+	) => {
+		const key = `${lease.runId}:${lease.attempt}`;
+		activeExecutions.set(key, lease);
+		runAsync(async () => {
+			try {
+				let settlement: Extract<CustomerHostedPostgresqlAgentMessage, { kind: "settle" }>;
+				try {
+					settlement = await customerHostedPostgresqlWorkerExecute(
+						{ kind: "claim-granted", messageId, ...lease },
+						opts.workerDriver,
+						`driver:${lease.runId}:${lease.attempt}`,
+						closing.signal,
+					);
+				} catch (error) {
+					if (!closing.closing) throw error;
+					if (activeExecutions.has(key)) abandoned(lease, "its workload stopped on close");
+					return;
+				}
+				// Once closing has begun the store is not called: the workload's result is not settled.
+				if (closing.closing) {
+					if (activeExecutions.has(key))
+						abandoned(
+							lease,
+							"its workload ended once closing had begun; its result was not settled",
+						);
+					return;
+				}
+				const accepted = validateStoreResult(await opts.store.settle(settlement, now()));
+				if (!accepted.accepted) throw new TypeError("Driver-derived settlement CAS rejected.");
+				if (
+					!accepted.lifecycle ||
+					accepted.lifecycle.state !== "settled" ||
+					!sameLease(accepted.lifecycle as CustomerHostedPostgresqlLeaseCoordinates, settlement) ||
+					!accepted.outcome
+				)
+					throw new TypeError("Settlement omitted exact canonical evidence.");
+				assertOutcomeForSettlement(accepted.outcome, settlement, lease.envelope);
+				if (accepted.lifecycle) emitLife(accepted.lifecycle);
+				if (accepted.outcome) emit(outcomes, snapshot(accepted.outcome));
+			} finally {
+				activeExecutions.delete(key);
+			}
+		}, "customer-hosted-worker-execution-failed");
+	};
 	const onMessage = (raw: unknown) => {
-		if (disposed) return;
+		if (closing.closing) return;
 		let m: CustomerHostedPostgresqlAgentMessage;
 		try {
 			m = agentMessage(raw);
@@ -1017,157 +1133,133 @@ export function customerHostedPostgresqlRuntime(
 			issue("customer-hosted-message-invalid", "Customer-hosted message is invalid.");
 			return;
 		}
-		run(
-			(async () => {
-				let result: CustomerHostedPostgresqlStoreResult;
-				if (m.kind === "claim") {
-					if (
-						!release ||
-						!enrollment ||
-						!readiness ||
-						!ready(release, enrollment, readiness, now()) ||
-						!sameEndpoint(m, enrollment) ||
-						!(await opts.trust.verifyEnrollment(enrollment, release, m.authAttestationRef))
-					) {
-						issue("customer-hosted-not-ready", "Customer-hosted claim failed closed.");
+		runAsync(async () => {
+			let result: CustomerHostedPostgresqlStoreResult;
+			if (m.kind === "claim") {
+				if (
+					!release ||
+					!enrollment ||
+					!readiness ||
+					!ready(release, enrollment, readiness, now()) ||
+					!sameEndpoint(m, enrollment) ||
+					!(await opts.trust.verifyEnrollment(enrollment, release, m.authAttestationRef))
+				) {
+					issue("customer-hosted-not-ready", "Customer-hosted claim failed closed.");
+					return;
+				}
+				// Once closing has begun a claim makes no store call, sends no grant and starts no
+				// customer workload: the transport, worker and store are being closed.
+				stopIfClosing();
+				result = validateStoreResult(await opts.store.claim(m, enrollment, now()));
+				if (result.accepted && !result.lease)
+					throw new TypeError("Accepted claim omitted exact lease.");
+				if (result.accepted && result.lease) {
+					validateLease(result.lease);
+					const lease = result.lease;
+					if (!sameEndpoint(lease, m) || lease.sessionEpoch !== m.sessionEpoch)
+						throw new TypeError("Claim store lease/session mismatch.");
+					if (closing.closing) {
+						abandoned(lease, "the store granted it once closing had begun; no grant was sent");
 						return;
 					}
-					// Once the dispose has begun, a claim whose reply lands later grants nothing and
-					// starts no customer workload: the transport, worker and store are being closed.
-					if (disposed) return;
-					result = validateStoreResult(await opts.store.claim(m, enrollment, now()));
-					if (disposed) return;
-					if (result.accepted && !result.lease)
-						throw new TypeError("Accepted claim omitted exact lease.");
-					if (result.accepted && result.lease) {
-						validateLease(result.lease);
-						const lease = result.lease;
-						if (!sameEndpoint(lease, m) || lease.sessionEpoch !== m.sessionEpoch)
-							throw new TypeError("Claim store lease/session mismatch.");
-						const key = `${lease.runId}:${lease.attempt}`;
-						if (active.has(key)) throw new TypeError("Duplicate active customer execution.");
-						active.set(key, lease);
-						await opts.transport.send(m.tenantId, m.endpointId, m.sessionEpoch, {
-							kind: "claim-granted",
-							messageId: m.messageId,
-							...lease,
-						});
-						if (
-							!result.lifecycle ||
-							result.lifecycle.state !== "claimed" ||
-							!sameLease(result.lifecycle as CustomerHostedPostgresqlLeaseCoordinates, lease)
-						)
-							throw new TypeError("Claim store result omitted exact lifecycle.");
-						emitLife(result.lifecycle);
-						// The grant was sent, so its claim is written; a dispose that began meanwhile
-						// still starts no workload.
-						if (disposed) {
-							active.delete(key);
-							return;
-						}
-						const execution = (async () => {
-							const settlement = await customerHostedPostgresqlWorkerExecute(
-								{ kind: "claim-granted", messageId: m.messageId, ...lease },
-								opts.workerDriver,
-								`driver:${lease.runId}:${lease.attempt}`,
-							);
-							const accepted = validateStoreResult(await opts.store.settle(settlement, now()));
-							if (!accepted.accepted)
-								throw new TypeError("Driver-derived settlement CAS rejected.");
-							if (
-								!accepted.lifecycle ||
-								accepted.lifecycle.state !== "settled" ||
-								!sameLease(
-									accepted.lifecycle as CustomerHostedPostgresqlLeaseCoordinates,
-									settlement,
-								) ||
-								!accepted.outcome
-							)
-								throw new TypeError("Settlement omitted exact canonical evidence.");
-							assertOutcomeForSettlement(accepted.outcome, settlement, lease.envelope);
-							if (accepted.lifecycle) emitLife(accepted.lifecycle);
-							if (accepted.outcome) emit(outcomes, snapshot(accepted.outcome));
-						})().finally(() => activeExecutions.delete(key));
-						activeExecutions.set(key, execution);
-						run(execution, "customer-hosted-worker-execution-failed");
-					}
-				} else if (m.kind === "heartbeat")
-					result = validateStoreResult(await opts.store.heartbeat(m, now() + 10_000, now()));
-				else if (m.kind === "cancel-ack")
-					result = validateStoreResult(await opts.store.acknowledgeCancellation(m, now()));
-				else if (m.kind === "settle") {
-					issue(
-						"customer-hosted-direct-settlement-rejected",
-						"Only driver-derived settlement is accepted.",
-					);
-					return;
-				} else result = validateStoreResult(await opts.store.acceptOfflineEvidence(m, now()));
-				if (!result.accepted) {
-					issue(result.code, "Customer-hosted mutation was rejected.");
-					return;
-				}
-				if (
-					m.kind === "heartbeat" &&
-					(!result.lifecycle ||
-						result.lifecycle.state !== "heartbeat-current" ||
-						!sameLease(result.lifecycle as CustomerHostedPostgresqlLeaseCoordinates, m))
-				)
-					throw new TypeError("Heartbeat omitted exact current lifecycle.");
-				if (
-					m.kind === "cancel-ack" &&
-					(!result.lifecycle ||
-						result.lifecycle.state !== "cancel-acknowledged" ||
-						!sameLease(result.lifecycle as CustomerHostedPostgresqlLeaseCoordinates, m))
-				)
-					throw new TypeError("Cancellation acknowledgement omitted exact lifecycle.");
-				if (
-					m.kind === "offline-evidence" &&
-					(!result.lifecycle ||
-						result.lifecycle.state !== "offline-evidence-accepted" ||
-						!sameCoordinates(result.lifecycle as CustomerHostedPostgresqlCoordinates, m))
-				)
-					throw new TypeError("Offline evidence acknowledgement omitted exact pins.");
-				if (result.lifecycle) emitLife(result.lifecycle);
-				if (m.kind === "cancel-ack")
-					emit(cancellations, {
-						kind: "customer-hosted-postgresql-cancellation-posture",
-						cancellationId: m.cancellationId,
-						runId: m.runId,
-						attempt: m.attempt,
-						state: "acknowledged",
+					const key = `${lease.runId}:${lease.attempt}`;
+					if (active.has(key)) throw new TypeError("Duplicate active customer execution.");
+					active.set(key, lease);
+					await opts.transport.send(m.tenantId, m.endpointId, m.sessionEpoch, {
+						kind: "claim-granted",
+						messageId: m.messageId,
+						...lease,
 					});
-			})(),
-			"customer-hosted-message-failed",
-		);
+					if (
+						!result.lifecycle ||
+						result.lifecycle.state !== "claimed" ||
+						!sameLease(result.lifecycle as CustomerHostedPostgresqlLeaseCoordinates, lease)
+					)
+						throw new TypeError("Claim store result omitted exact lifecycle.");
+					emitLife(result.lifecycle);
+					// The grant was sent, so its claim is written; once closing has begun no workload starts.
+					if (closing.closing) {
+						active.delete(key);
+						abandoned(lease, "its grant was sent once closing had begun; no workload started");
+						return;
+					}
+					execute(lease, m.messageId);
+				}
+				// A claim the store refused once closing had begun granted nothing: nothing to record.
+				if (closing.closing) return;
+			} else if (m.kind === "heartbeat")
+				result = validateStoreResult(await opts.store.heartbeat(m, now() + 10_000, now()));
+			else if (m.kind === "cancel-ack")
+				result = validateStoreResult(await opts.store.acknowledgeCancellation(m, now()));
+			else if (m.kind === "settle") {
+				issue(
+					"customer-hosted-direct-settlement-rejected",
+					"Only driver-derived settlement is accepted.",
+				);
+				return;
+			} else result = validateStoreResult(await opts.store.acceptOfflineEvidence(m, now()));
+			if (!result.accepted) {
+				issue(result.code, "Customer-hosted mutation was rejected.");
+				return;
+			}
+			if (
+				m.kind === "heartbeat" &&
+				(!result.lifecycle ||
+					result.lifecycle.state !== "heartbeat-current" ||
+					!sameLease(result.lifecycle as CustomerHostedPostgresqlLeaseCoordinates, m))
+			)
+				throw new TypeError("Heartbeat omitted exact current lifecycle.");
+			if (
+				m.kind === "cancel-ack" &&
+				(!result.lifecycle ||
+					result.lifecycle.state !== "cancel-acknowledged" ||
+					!sameLease(result.lifecycle as CustomerHostedPostgresqlLeaseCoordinates, m))
+			)
+				throw new TypeError("Cancellation acknowledgement omitted exact lifecycle.");
+			if (
+				m.kind === "offline-evidence" &&
+				(!result.lifecycle ||
+					result.lifecycle.state !== "offline-evidence-accepted" ||
+					!sameCoordinates(result.lifecycle as CustomerHostedPostgresqlCoordinates, m))
+			)
+				throw new TypeError("Offline evidence acknowledgement omitted exact pins.");
+			if (result.lifecycle) emitLife(result.lifecycle);
+			if (m.kind === "cancel-ack")
+				emit(cancellations, {
+					kind: "customer-hosted-postgresql-cancellation-posture",
+					cancellationId: m.cancellationId,
+					runId: m.runId,
+					attempt: m.attempt,
+					state: "acknowledged",
+				});
+		}, "customer-hosted-message-failed");
 	};
 	const onDisconnect = (tenant: string, endpoint: string, epoch: string) =>
-		run(
-			(async () => {
-				for (const raw of await opts.store.disconnect(tenant, endpoint, epoch, now())) {
-					const f = storeLifecycle(raw);
-					if (
-						f.tenantId &&
-						(f.tenantId !== tenant || f.endpointId !== endpoint || f.sessionEpoch !== epoch)
-					)
-						throw new TypeError("Disconnect correlation mismatch.");
-					assertCurrentTerminal(f, active);
-					emitLife(f);
-				}
-				await stopCustomerHostedWorkerOnDisconnect(opts.workerDriver);
-				for (const value of active.values())
-					if (
-						value.tenantId === tenant &&
-						value.endpointId === endpoint &&
-						value.sessionEpoch === epoch
-					)
-						active.delete(`${value.runId}:${value.attempt}`);
-			})(),
-			"customer-hosted-disconnect-failed",
-		);
-	run(
-		Promise.resolve(opts.transport.start(onMessage, onDisconnect)).then(() => {}),
-		"customer-hosted-transport-failed",
-	);
+		runAsync(async () => {
+			for (const raw of await opts.store.disconnect(tenant, endpoint, epoch, now())) {
+				const f = storeLifecycle(raw);
+				if (
+					f.tenantId &&
+					(f.tenantId !== tenant || f.endpointId !== endpoint || f.sessionEpoch !== epoch)
+				)
+					throw new TypeError("Disconnect correlation mismatch.");
+				assertCurrentTerminal(f, active);
+				emitLife(f);
+			}
+			// Once closing has begun the close's own worker step stops the worker.
+			stopIfClosing();
+			await stopCustomerHostedWorkerOnDisconnect(opts.workerDriver);
+			for (const value of active.values())
+				if (
+					value.tenantId === tenant &&
+					value.endpointId === endpoint &&
+					value.sessionEpoch === epoch
+				)
+					active.delete(`${value.runId}:${value.attempt}`);
+		}, "customer-hosted-disconnect-failed");
+	runAsync(async () => {
+		await opts.transport.start(onMessage, onDisconnect);
+	}, "customer-hosted-transport-failed");
 	return {
 		admittedEnvelopes,
 		lifecycle: lifecycleNode,
@@ -1175,32 +1267,21 @@ export function customerHostedPostgresqlRuntime(
 		outcomes,
 		issues,
 		audit,
-		async expire() {
-			const facts = (await opts.store.expire(now())).map(storeLifecycle);
-			for (const fact of facts) assertCurrentTerminal(fact, active);
-			if (facts.length > 0) await stopCustomerHostedWorkerOnDisconnect(opts.workerDriver);
-			for (const f of facts) emitLife(f);
-		},
-		// Every caller awaits the one dispose, whose release happens once after its work
-		// (graphrefly-ts:D193 (8)); a release a holder refused rejects it for every caller.
-		dispose() {
-			disposed = true;
-			disposing ??= (async () => {
-				for (const u of unsubs) u();
-				await Promise.resolve(opts.transport.close()).catch(() => {});
-				if (active.size > 0)
-					await stopCustomerHostedWorkerOnDisconnect(opts.workerDriver).catch(() => {});
-				await Promise.race([
-					Promise.allSettled(activeExecutions.values()),
-					new Promise<void>((resolve) => setTimeout(resolve, 5_000)),
-				]);
-				await Promise.resolve(opts.store.close()).catch(() => {});
-				active.clear();
-				inputs.clear();
-				group.release({ reason: `${name}:dispose` });
+		// Once closing has begun it makes no store or driver call; while it runs, the close waits
+		// for it as in-flight work.
+		expire() {
+			if (closing.closing) return Promise.resolve();
+			const work = (async () => {
+				const facts = (await opts.store.expire(now())).map(storeLifecycle);
+				for (const fact of facts) assertCurrentTerminal(fact, active);
+				if (facts.length > 0 && !closing.closing)
+					await stopCustomerHostedWorkerOnDisconnect(opts.workerDriver);
+				for (const f of facts) emitLife(f);
 			})();
-			return disposing;
+			closing.track(work);
+			return work;
 		},
+		dispose: () => closing.dispose(),
 	};
 }
 

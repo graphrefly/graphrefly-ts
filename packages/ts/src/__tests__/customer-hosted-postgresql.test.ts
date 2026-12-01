@@ -1,15 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import {
 	authenticatedOutboundCustomerHostedTransport,
-	CUSTOMER_HOSTED_POSTGRESQL_AGENT_PLATFORM,
-	CUSTOMER_HOSTED_POSTGRESQL_COMPATIBILITY,
 	CUSTOMER_HOSTED_POSTGRESQL_CONTROL_STORE,
 	CUSTOMER_HOSTED_POSTGRESQL_PROTOCOL,
 	CUSTOMER_HOSTED_POSTGRESQL_SCHEMA_REVISION,
 	type CustomerHostedPostgresqlAdmittedEnvelope,
 	type CustomerHostedPostgresqlControlStoreDriver,
 	type CustomerHostedPostgresqlEnrollment,
-	type CustomerHostedPostgresqlLeaseCoordinates,
 	type CustomerHostedPostgresqlLifecycleFact,
 	type CustomerHostedPostgresqlOutboxEntry,
 	type CustomerHostedPostgresqlReadiness,
@@ -28,200 +25,23 @@ import {
 import { graphTopology } from "../graph/blueprint.js";
 import { Graph } from "../graph/index.js";
 import type {
-	ExecutorOutcome,
 	ToolProviderAdapterInput,
 	ToolProviderAdapterRunRequested,
 } from "../orchestration/index.js";
-
-const digest = `sha256:${"a".repeat(64)}` as const;
-const keyDigest = `sha256:${"b".repeat(64)}` as const;
-const now = 1_000;
-
-const release: CustomerHostedPostgresqlRelease = {
-	kind: "customer-hosted-postgresql-release",
-	compatibilityRevision: CUSTOMER_HOSTED_POSTGRESQL_COMPATIBILITY,
-	platformRevision: CUSTOMER_HOSTED_POSTGRESQL_AGENT_PLATFORM,
-	agentRevision: "agent-v1",
-	agentDigest: digest,
-	signatureIssuerRevision: "issuer-v1",
-	signatureRef: { kind: "attestation", id: "signature-1" },
-	sbomRef: { kind: "attestation", id: "sbom-1" },
-	provenanceRef: { kind: "attestation", id: "provenance-1" },
-};
-
-const enrollment: CustomerHostedPostgresqlEnrollment = {
-	kind: "customer-hosted-postgresql-enrollment",
-	tenantId: "tenant-1",
-	endpointId: "endpoint-1",
-	enrollmentRevision: "enrollment-v1",
-	keyGeneration: 1,
-	publicKeyFingerprint: keyDigest,
-	agentRevision: "agent-v1",
-	agentDigest: digest,
-	policyRevision: "policy-v1",
-	credentialBindingRevision: "binding-v1",
-	state: "active",
-	issuedAtMs: 100,
-	expiresAtMs: 10_000,
-	attestationRefs: [{ kind: "attestation", id: "enrollment-1" }],
-};
-
-const readiness: CustomerHostedPostgresqlReadiness = {
-	kind: "customer-hosted-postgresql-readiness",
-	tenantId: enrollment.tenantId,
-	endpointId: enrollment.endpointId,
-	enrollmentRevision: enrollment.enrollmentRevision,
-	keyGeneration: enrollment.keyGeneration,
-	agentRevision: enrollment.agentRevision,
-	agentDigest: enrollment.agentDigest,
-	state: "ready",
-	observedAtMs: 900,
-	expiresAtMs: 2_000,
-	signatureVerified: true,
-	sbomVerified: true,
-	provenanceVerified: true,
-	serverTrustReady: true,
-	outboundTlsReady: true,
-	proxyPolicyReady: true,
-	firewallPolicyReady: true,
-	credentialResolverReady: true,
-	artifactIngressReady: true,
-	outboxKeyReady: true,
-	attestationRefs: [{ kind: "attestation", id: "ready-1" }],
-};
-
-const input: ToolProviderAdapterInput = {
-	kind: "tool-provider-adapter-input",
-	adapterInputId: "input-1",
-	status: "ready",
-	requestId: "request-1",
-	operationId: "operation-1",
-	routeId: "route-1",
-	executorId: "executor-1",
-	profileId: "profile-1",
-	toolName: "postgresql.query",
-	sourceRefs: [{ kind: "customer-hosted-workload", id: "artifact-workload-1" }],
-};
-
-const approved: ToolProviderAdapterRunRequested = {
-	kind: "tool-provider-adapter-run-requested",
-	runId: "run-1",
-	adapterInputId: input.adapterInputId,
-	requestId: input.requestId,
-	operationId: input.operationId,
-	routeId: input.routeId,
-	executorId: input.executorId,
-	profileId: input.profileId,
-	attempt: 1,
-	reason: "initial",
-	sourceRefs: [{ kind: "tool-provider-run-admission", id: "admission-1" }],
-	metadata: {
-		executionEnvironmentLocality: "customer-hosted",
-		executionEnvironmentBindingKind: "remote-session",
-		executionEnvironmentRevision: "environment-v1",
-		executionManifestFingerprint: "deployment-v1",
-	},
-};
-
-const envelope = () =>
-	customerHostedPostgresqlAdmittedEnvelopeFromApprovedRun(approved, input, enrollment);
-const lease = (
-	value: CustomerHostedPostgresqlAdmittedEnvelope = envelope(),
-): CustomerHostedPostgresqlLeaseCoordinates & {
-	envelope: CustomerHostedPostgresqlAdmittedEnvelope;
-	leaseExpiresAtMs: number;
-	heartbeatExpiresAtMs: number;
-} => ({
-	...pins(value),
-	leaseId: "lease-1",
-	fencingToken: 1,
-	sessionEpoch: "epoch-1",
-	envelope: value,
-	leaseExpiresAtMs: 1_500,
-	heartbeatExpiresAtMs: 1_400,
-});
-
-function pins(
-	value: Pick<
-		CustomerHostedPostgresqlAdmittedEnvelope,
-		| "tenantId"
-		| "endpointId"
-		| "enrollmentRevision"
-		| "keyGeneration"
-		| "agentRevision"
-		| "agentDigest"
-		| "runId"
-		| "attempt"
-		| "environmentRevision"
-		| "deploymentFingerprint"
-	> = envelope(),
-) {
-	return {
-		tenantId: value.tenantId,
-		endpointId: value.endpointId,
-		enrollmentRevision: value.enrollmentRevision,
-		keyGeneration: value.keyGeneration,
-		agentRevision: value.agentRevision,
-		agentDigest: value.agentDigest,
-		runId: value.runId,
-		attempt: value.attempt,
-		environmentRevision: value.environmentRevision,
-		deploymentFingerprint: value.deploymentFingerprint,
-	};
-}
-
-function life(
-	state: CustomerHostedPostgresqlLifecycleFact["state"],
-	coordinates: CustomerHostedPostgresqlLeaseCoordinates = lease(),
-): CustomerHostedPostgresqlLifecycleFact {
-	return {
-		...pins(coordinates),
-		leaseId: coordinates.leaseId,
-		fencingToken: coordinates.fencingToken,
-		sessionEpoch: coordinates.sessionEpoch,
-		kind: "customer-hosted-postgresql-lifecycle-fact",
-		state,
-		occurredAtMs: now,
-	};
-}
-
-function outcome(
-	value = envelope(),
-	settlement?: CustomerHostedPostgresqlLeaseCoordinates & {
-		settlementId: string;
-		issueRefs: readonly { kind: string; id: string }[];
-	},
-): ExecutorOutcome {
-	return {
-		kind: "result",
-		outcomeId: settlement?.settlementId ?? "settlement-1",
-		requestId: value.requestId,
-		operationId: value.operationId,
-		routeId: value.routeId,
-		executorId: value.executorId,
-		profileId: value.profileId,
-		attempt: value.attempt,
-		inputId: value.adapterInputId,
-		inputKind: "tool-call",
-		result: {
-			kind: "customer-hosted-result-refs",
-			value: { outcomeRefs: [{ kind: "artifact", id: "result-1" }] },
-		},
-		metadata: {
-			runId: value.runId,
-			tenantId: value.tenantId,
-			endpointId: value.endpointId,
-			enrollmentRevision: value.enrollmentRevision,
-			keyGeneration: value.keyGeneration,
-			agentRevision: value.agentRevision,
-			agentDigest: value.agentDigest,
-			leaseId: settlement?.leaseId ?? "lease-1",
-			fencingToken: settlement?.fencingToken ?? 1,
-			sessionEpoch: settlement?.sessionEpoch ?? "epoch-1",
-			issueRefs: settlement?.issueRefs ?? [],
-		},
-	};
-}
+import {
+	approved,
+	type digest,
+	enrollment,
+	envelope,
+	input,
+	lease,
+	life,
+	now,
+	outcome,
+	pins,
+	readiness,
+	release,
+} from "./helpers/customer-hosted-fixtures.js";
 
 describe("D606 customer-hosted PostgreSQL", () => {
 	it("strictly snapshots release, enrollment and readiness without runtime-private material", () => {
@@ -1121,7 +941,10 @@ describe("phase 4 review repairs", () => {
 		await f.runtime.dispose();
 	});
 
-	it("a claim whose store reply lands after the dispose sends no grant and starts no workload", async () => {
+	// The dispose waits for the claim as in-flight work (graphrefly-ts:D195), so the reply lands
+	// once closing began and before the release: it sends no grant, starts no workload, and names
+	// the lease the store granted as abandoned.
+	it("a claim whose store reply lands once the dispose began sends no grant and starts no workload", async () => {
 		let reply: (value: unknown) => void = () => {};
 		const f = fixture({
 			claim: () =>
@@ -1133,15 +956,25 @@ describe("phase 4 review repairs", () => {
 		f.claim();
 		await tick();
 		const seen = await unhandled(async () => {
-			await f.runtime.dispose();
-			f.calls.push("disposed");
+			const disposing = f.runtime.dispose();
+			f.calls.push("closing");
 			const l = lease(envelope());
 			reply({ accepted: true, code: "claimed", lease: l, lifecycle: life("claimed", l) });
-			for (let k = 0; k < 3; k += 1) await tick();
+			await disposing;
 		});
 		expect(seen).toEqual([]);
 		expect(f.workerDriver.execute).not.toHaveBeenCalled();
-		expect(f.calls.slice(f.calls.indexOf("disposed"))).toEqual(["disposed"]);
+		expect(f.calls.slice(f.calls.indexOf("closing"))).toEqual([
+			"closing",
+			"transport.close",
+			"store.close",
+		]);
+		// The ended issues state gives its last value: the abandoned lease, written before the release.
+		const issues: { code: string }[] = [];
+		f.runtime.issues.subscribe((messages) => {
+			for (const m of messages) if (m[0] === "DATA") issues.push(m[1] as { code: string });
+		})();
+		expect(issues.map((issue) => issue.code)).toEqual(["customer-hosted-lease-abandoned-on-close"]);
 	});
 
 	it("a claim whose grant is still being sent when the dispose begins starts no workload", async () => {

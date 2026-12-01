@@ -1,0 +1,198 @@
+/**
+ * graphrefly-ts:EXECUTOR-LIFECYCLE-AFTER-RELEASE-TS: the shared closing suite against the
+ * PostgreSQL tool provider runtime.
+ */
+import { expect, it } from "vitest";
+import type { DataIssue } from "../data/index.js";
+import {
+	type PostgresqlQueryToolArguments,
+	type PostgresqlResolvedQuery,
+	type PostgresqlRunCancellationRequested,
+	type PostgresqlToolProviderDriver,
+	postgresqlToolProviderRuntime,
+} from "../executors/postgresql-tool-provider.js";
+import { graph } from "../graph/graph.js";
+import type { Node } from "../node/node.js";
+import type {
+	ExecutorOutcome,
+	ToolProviderAdapterInput,
+	ToolProviderAdapterRunRequested,
+} from "../orchestration/index.js";
+import {
+	type BuildOptions,
+	type Built,
+	closingSuite,
+	type SuiteInput,
+	spyWrites,
+} from "./helpers/closing-suite.js";
+import { catalogOptions, input, run } from "./helpers/postgresql-tool-provider-fixtures.js";
+
+const NAME = "pgToolProvider";
+const never = () => new Promise<never>(() => {});
+const settle = async () => {
+	for (let k = 0; k < 5; k += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+};
+
+/** A driver that logs every call; a query waits for `reply` and ignores its abort signal. */
+function loggedDriver(log: string[], hangClose: boolean) {
+	const held: Array<() => void> = [];
+	const driver: PostgresqlToolProviderDriver = {
+		compatibility: catalogOptions.driverCompatibility,
+		acquire() {
+			log.push("driver.acquire");
+			return Promise.resolve({
+				readOnlyEnforced: true as const,
+				query() {
+					log.push("client.query");
+					return new Promise((resolve) => {
+						held.push(() => resolve({ columns: ["value"], rows: [[1]] }));
+					});
+				},
+				release() {
+					log.push("client.release");
+				},
+			});
+		},
+		close() {
+			log.push("driver.close");
+			if (hangClose) return never();
+		},
+	};
+	return {
+		driver,
+		replyQuery: () =>
+			held.splice(0).forEach((reply) => {
+				reply();
+			}),
+	};
+}
+
+interface Harness {
+	readonly built: Built;
+	readonly outcomes: ExecutorOutcome[];
+	readonly admitted: { set(value: ToolProviderAdapterRunRequested): void };
+	readonly replyQuery: () => void;
+}
+
+async function harness(
+	opts: BuildOptions & { statementTimeoutMs?: number; holdPlan?: boolean } = {},
+): Promise<Harness> {
+	const g = graph();
+	const calls: string[] = [];
+	const { driver, replyQuery } = loggedDriver(calls, opts.hang === "transport");
+	const inputs = g.node<ToolProviderAdapterInput<PostgresqlQueryToolArguments>>([], null, {
+		name: "inputs",
+	});
+	const admitted = g.node<ToolProviderAdapterRunRequested>([], null, { name: "admitted" });
+	const cancellations = g.node<PostgresqlRunCancellationRequested>([], null, {
+		name: "cancellations",
+	});
+	let holdPlan = opts.holdPlan ?? false;
+	const heldPlans: Array<() => void> = [];
+	// The suite's input is the module's first input; it also carries the real adapter inputs, so
+	// a later admitted run still finds its input and would reach the driver.
+	const firstInput = opts.firstInput as SuiteInput | undefined;
+	const moduleInputs =
+		firstInput === undefined
+			? inputs
+			: ({
+					subscribe(sink: (msgs: unknown) => void) {
+						const real = inputs.subscribe(sink as never);
+						const suite = firstInput.subscribe(sink);
+						return () => {
+							real();
+							suite();
+						};
+					},
+				} as unknown as typeof inputs);
+	const runtime = postgresqlToolProviderRuntime(g, {
+		...catalogOptions,
+		statementTimeoutMs: opts.statementTimeoutMs ?? 60_000,
+		name: NAME,
+		inputs: moduleInputs,
+		admittedRunRequests: [admitted],
+		cancellationRequests: [cancellations],
+		driverOwnership: "runtime-owned",
+		resolvePlan(received) {
+			calls.push("plan.resolve");
+			const resolved: PostgresqlResolvedQuery = {
+				statement: "SELECT 1",
+				readOnly: true,
+				schemaRef: received.schemaRef,
+			};
+			if (!holdPlan) return resolved;
+			return new Promise((resolve) => {
+				heldPlans.push(() => resolve(resolved));
+			});
+		},
+		driver,
+	});
+	const issues: DataIssue[] = [];
+	const outcomes: ExecutorOutcome[] = [];
+	spyWrites(runtime.issues, issues);
+	spyWrites(runtime.outcomes as Node<ExecutorOutcome>, outcomes);
+	inputs.set(input());
+	await settle();
+	let runs = 0;
+	const built: Built = {
+		g,
+		dispose: () => runtime.dispose(),
+		memberId: `${NAME}/issues`,
+		member: runtime.issues as Node<unknown>,
+		issues,
+		calls,
+		closeCalls: () => calls.filter((call) => call.endsWith(".close")),
+		lateInput() {
+			runs += 1;
+			admitted.set(run({ runId: `run:late:${runs}` }));
+		},
+		async inFlight() {
+			// The run waits on the host's plan resolution: its reply is the one before the driver.
+			holdPlan = true;
+			admitted.set(run({ runId: "run:in-flight" }));
+			await settle();
+			if (!calls.includes("plan.resolve")) throw new Error("the in-flight work did not start");
+			return {
+				reply: () =>
+					heldPlans.splice(0).forEach((reply) => {
+						reply();
+					}),
+			};
+		},
+		canceledMarks: () =>
+			outcomes.filter(
+				(outcome) => outcome.kind === "canceled" && outcome.reason === "runtime-disposed",
+			),
+		provokeIssue() {
+			cancellations.set({ kind: "not-a-cancellation" } as never);
+		},
+		issueState: runtime.issues as unknown as { complete(): void },
+	};
+	return { built, outcomes, admitted, replyQuery };
+}
+
+closingSuite({
+	module: "postgresql-tool-provider",
+	build: async (opts) => (await harness(opts)).built,
+	notApplicable: {
+		"hung store":
+			"no store: the runtime keeps no store; its one external resource is the runtime-owned driver, closed as the hung transport step (driver.close)",
+	},
+	hangStep: { transport: "driver.close" },
+});
+
+it("postgresql-tool-provider: a run timer that fires once closing began publishes no timeout outcome", async () => {
+	const { built, outcomes, admitted, replyQuery } = await harness({ statementTimeoutMs: 20 });
+	admitted.set(run({ runId: "run:timer" }));
+	await settle();
+	expect(built.calls).toContain("client.query");
+	const disposing = Promise.resolve(built.dispose()).then(
+		() => "resolved",
+		(error: unknown) => error,
+	);
+	// The run's statement timer fires while the dispose waits for the run.
+	await new Promise<void>((resolve) => setTimeout(resolve, 40));
+	replyQuery();
+	expect(await disposing).toBe("resolved");
+	expect(outcomes).toEqual([]);
+});

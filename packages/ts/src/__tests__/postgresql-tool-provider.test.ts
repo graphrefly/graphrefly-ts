@@ -7,9 +7,7 @@ import {
 	type PostgresqlRunCancellationDecision,
 	type PostgresqlRunCancellationRequested,
 	type PostgresqlToolProviderDriver,
-	postgresqlQueryToolArgumentsFromIntent,
 	postgresqlToolProviderCatalog,
-	postgresqlToolProviderInputFromIntent,
 	postgresqlToolProviderRuntime,
 } from "../executors/postgresql-tool-provider.js";
 import { graphTopology } from "../graph/blueprint.js";
@@ -26,102 +24,14 @@ import {
 	requestToolProviderAdapterRun,
 	toolProviderRunAdmissionProjector,
 } from "../orchestration/index.js";
-import { collectData } from "./helpers/collect.js";
-
-const catalogOptions = {
-	adapterVersion: "1.0.0",
-	driverCompatibility: "postgresql-wire>=14<18",
-	argumentSchemaRef: "schema:postgresql-query-args:v1",
-	resultSchemaRef: "schema:postgresql-query-result:v1",
-	supportTier: "certified" as const,
-	limitations: ["read-only", "single-statement"],
-	rolloutCohort: "cohort:stable",
-	maxRows: 3,
-	maxColumns: 3,
-	maxCellChars: 20,
-	maxInlineRows: 2,
-	maxResultBytes: 1000,
-	statementTimeoutMs: 50,
-};
-
-const coordinate = (id: string) => ({ id, revision: "rev:1" });
-
-function args(): PostgresqlQueryToolArguments {
-	const canvasIntent = {
-		kind: "workspace-production-data-query-intent",
-		contractVersion: "1",
-		intentId: "intent:orders",
-		idempotencyKey: "idem:orders:1",
-		source: coordinate("source:orders"),
-		sourceProfile: coordinate("source-profile:postgresql"),
-		queryPlan: coordinate("query-plan:weekly-orders"),
-		executorProfile: coordinate("executor-profile:postgresql-read-only"),
-		schemaRef: "schema:orders:v1",
-		parameters: ["west", 7],
-	} as const;
-	return postgresqlQueryToolArgumentsFromIntent(canvasIntent);
-}
-
-function input(
-	overrides: Partial<ToolProviderAdapterInput<PostgresqlQueryToolArguments>> = {},
-): ToolProviderAdapterInput<PostgresqlQueryToolArguments> {
-	return {
-		...postgresqlToolProviderInputFromIntent(
-			{
-				...args(),
-				intentId: "intent:orders",
-				idempotencyKey: "idem:orders:1",
-			},
-			{
-				requestId: "request:1",
-				operationId: "operation:1",
-				effectRunId: "effect-run:1",
-				routeId: "route:postgresql:1",
-				executorId: "postgresql:tool-executor",
-				profileId: "postgresql:read-only:1.0.0",
-			},
-		),
-		requestId: "request:1",
-		operationId: "operation:1",
-		effectRunId: "effect-run:1",
-		routeId: "route:postgresql:1",
-		providerId: "postgresql",
-		executorId: "postgresql:tool-executor",
-		profileId: "postgresql:read-only:1.0.0",
-		toolName: "postgresql.query",
-		operation: "read-query",
-		toolCall: {
-			kind: "tool-call",
-			toolName: "postgresql.query",
-			operation: "read-query",
-			arguments: args(),
-		},
-		sourceRefs: [{ kind: "query-plan", id: "query-plan:weekly-orders@rev:1" }],
-		...overrides,
-	};
-}
-
-const defaultAdapterInputId = input().adapterInputId;
-
-function run(
-	overrides: Partial<ToolProviderAdapterRunRequested> = {},
-): ToolProviderAdapterRunRequested {
-	return {
-		kind: "tool-provider-adapter-run-requested",
-		runId: "run:1",
-		adapterInputId: defaultAdapterInputId,
-		requestId: "request:1",
-		operationId: "operation:1",
-		routeId: "route:postgresql:1",
-		providerId: "postgresql",
-		executorId: "postgresql:tool-executor",
-		profileId: "postgresql:read-only:1.0.0",
-		attempt: 1,
-		reason: "initial",
-		sourceRefs: [{ kind: "run-admission", id: "admission:1" }],
-		...overrides,
-	};
-}
+import { collectData, stopCollecting } from "./helpers/collect.js";
+import {
+	args,
+	catalogOptions,
+	defaultAdapterInputId,
+	input,
+	run,
+} from "./helpers/postgresql-tool-provider-fixtures.js";
 
 const settle = async (): Promise<void> => {
 	await Promise.resolve();
@@ -217,6 +127,7 @@ describe("PostgreSQL-compatible tool provider (D602)", () => {
 		expect(JSON.stringify({ outcomes, audits, topology: graphTopology(g) })).not.toContain(
 			"secret_private_sql",
 		);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -384,6 +295,7 @@ describe("PostgreSQL-compatible tool provider (D602)", () => {
 				error: expect.objectContaining({ code: "postgresql-unsafe-plan" }),
 			}),
 		);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -428,6 +340,7 @@ describe("PostgreSQL-compatible tool provider (D602)", () => {
 			await settle();
 			expect(outcomes.at(-1)).toEqual(expect.objectContaining({ kind: "failure" }));
 			if (scenario === "parameter") expect(queried).toBe(0);
+			stopCollecting();
 			await runtime.dispose();
 		}
 	});
@@ -448,7 +361,9 @@ describe("PostgreSQL-compatible tool provider (D602)", () => {
 		});
 		expect(g.find("postgresql:quiescent-release/outcomes")).toBeDefined();
 		const unsubscribe = runtime.outcomes.subscribe(() => {});
-		await runtime.dispose();
+		// A held output refuses the release: dispose() rejects and the views stay inspectable;
+		// once the holder lets go, a later dispose() retries only the release (graphrefly-ts:D195 (3)).
+		await expect(runtime.dispose()).rejects.toMatchObject({ name: "ReleaseRefusedError" });
 		expect(g.find("postgresql:quiescent-release/outcomes")).toBeDefined();
 		unsubscribe();
 		await runtime.dispose();
@@ -488,6 +403,7 @@ describe("PostgreSQL-compatible tool provider (D602)", () => {
 			}),
 		]);
 		expect(JSON.stringify(outcomes)).not.toContain("private release failure");
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -586,6 +502,7 @@ describe("PostgreSQL-compatible tool provider (D602)", () => {
 			}),
 		]);
 		expect(JSON.stringify(outcomes)).not.toContain("private");
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -646,18 +563,21 @@ describe("PostgreSQL-compatible tool provider (D602)", () => {
 		expect(outcomes).toEqual([
 			expect.objectContaining({ kind: "canceled", reason: "admitted-user-cancellation" }),
 		]);
+		stopCollecting();
 		await runtime.dispose();
 	});
 
 	it("separates timeout from user cancellation and honors runtime-owned versus shared driver lifecycle", async () => {
 		const owned = await timeoutRuntime("runtime-owned");
 		expect(owned.outcomes).toEqual([expect.objectContaining({ kind: "timeout", timeoutMs: 5 })]);
+		stopCollecting();
 		await owned.runtime.dispose();
 		await owned.runtime.dispose();
 		expect(owned.closed()).toBe(1);
 		expect(owned.released()).toBe(1);
 
 		const shared = await timeoutRuntime("caller-owned");
+		stopCollecting();
 		await shared.runtime.dispose();
 		expect(shared.closed()).toBe(0);
 		expect(shared.released()).toBe(1);

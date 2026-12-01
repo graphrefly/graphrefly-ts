@@ -1,3 +1,4 @@
+import { ModuleCloseState, syncModuleClose } from "../graph/module-closing.js";
 import { moduleName } from "../graph/module-naming.js";
 import * as topologyModule from "../graph/topology.js";
 /**
@@ -102,6 +103,12 @@ export interface LocalHostExecutionGateBundle {
 	readonly status: Node<LocalHostExecutionGateStatus>;
 	readonly issues: Node<DataIssue>;
 	readonly audit: Node<AgentRuntimeAuditRecord>;
+	/**
+	 * Closes the gate through the shared closing flow (graphrefly-ts:D195): the gate admits nothing
+	 * once it is called, and its group is released. Throws `ReleaseRefusedError` when the release is
+	 * refused (a holder still subscribes to an output, an outside node depends on one, or it ran
+	 * mid-wave); the gate stays closed and a later call retries only the release.
+	 */
 	dispose(): void;
 }
 
@@ -273,13 +280,18 @@ export function localHostExecutionGate(
 		...opts.routes,
 		...opts.admittedRunRequests,
 	];
-	const runtime = topology.node<GateFact>(deps, (ctx) => reduceGate(ctx, opts), {
+	// The shared closing flow, reduced to its synchronous part (graphrefly-ts:D195): the gate has no
+	// subscribed input (its inputs are graph deps of its runtime node, which the release
+	// disconnects), no in-flight work, no external resource and no state of its own to write (its
+	// outputs are projections of its runtime node), so its close is: mark closing, release, report.
+	const closing = new ModuleCloseState(name, () => topology.release({ reason: `${name}:dispose` }));
+	// Once closing has begun the gate admits nothing, even while a refused release keeps it.
+	const runtime = topology.node<GateFact>(deps, (ctx) => reduceGate(ctx, opts, closing), {
 		name: `${name}/runtime`,
 		factory: "localHostExecutionGateRuntime",
 		complete: "manual",
 		error: "manual",
 	});
-	let disposed = false;
 	return {
 		admittedRunRequests: topology.add(
 			project(
@@ -306,19 +318,17 @@ export function localHostExecutionGate(
 			),
 		),
 		dispose() {
-			if (disposed) return;
-			try {
-				topology.release({ reason: `${name}:dispose` });
-				disposed = true;
-			} catch {
-				// Public output subscribers are caller-owned. Keep the released gate
-				// inspectable until callers unsubscribe, then allow dispose to retry.
-			}
+			syncModuleClose(closing);
 		},
 	};
 }
 
-function reduceGate(ctx: Ctx, opts: LocalHostExecutionGateOptions): void {
+function reduceGate(
+	ctx: Ctx,
+	opts: LocalHostExecutionGateOptions,
+	closing: { readonly closing: boolean },
+): void {
+	if (closing.closing) return;
 	const state = ctx.state.get<GateState>() ?? emptyState();
 	let dep = 0;
 	for (const raw of ctx.deps[dep++].waves.flat()) {

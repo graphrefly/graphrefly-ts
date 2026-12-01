@@ -28,6 +28,7 @@ import { pause } from "../graph/gate.js";
 import { type Graph, graph, releaseGraphNodes } from "../graph/graph.js";
 import { mergeMap, switchMap } from "../graph/higher-order.js";
 import { observeTopology } from "../graph/inspect.js";
+import { ReleaseRefusedError } from "../graph/module-closing.js";
 import { define, map, reduce, restoreRegistry, scan, take } from "../graph/operators.js";
 import { pausable } from "../graph/pause.js";
 import { catchError, retry } from "../graph/recover.js";
@@ -301,7 +302,13 @@ describe("review repairs, item 2: a released module's inputs refuse later writes
 		const seen: Msgs[] = [];
 		const stopHolder = input.subscribe((msgs) => seen.push(msgs));
 		input.set(bytes);
-		expect(() => protobuf.release()).toThrow(/live subscribers/);
+		// graphrefly-ts:D195 (3): the refusal is a ReleaseRefusedError whose cause is the group's.
+		expect(() => protobuf.release()).toThrow(ReleaseRefusedError);
+		expect(() => protobuf.release()).toThrow(
+			expect.objectContaining({
+				cause: expect.objectContaining({ message: expect.stringMatching(/live subscribers/) }),
+			}),
+		);
 		// A refused release ends nothing: the input still takes a write.
 		input.set(bytes);
 		stopHolder();
@@ -1057,9 +1064,7 @@ describe("re-review repairs", () => {
 		// The release ended the issues state; the late failure wrote nothing to it: its last value is
 		// the timed-out issue the close wrote before the release.
 		const issues = record(runtime.issues as Node<unknown>);
-		expect(datas(issues)).toEqual([
-			expect.objectContaining({ code: "dispose-timed-out" }),
-		]);
+		expect(datas(issues)).toEqual([expect.objectContaining({ code: "dispose-timed-out" })]);
 		expect(flat(issues).at(-1)?.[0]).toBe("COMPLETE");
 	});
 
@@ -1090,12 +1095,21 @@ describe("re-review repairs", () => {
 			workerDriver: {} as never,
 		});
 		const seen = await unhandled(async () => {
-			await runtime.dispose();
+			// The dispose waits on the pending start at most 5 s, then releases the group and
+			// reports the expired bound (graphrefly-ts:D195 (2)).
+			vi.useFakeTimers();
+			const disposing = runtime.dispose().catch((error: unknown) => error);
+			await vi.advanceTimersByTimeAsync(5_001);
+			expect(await disposing).toMatchObject({ name: "DisposeTimedOutError" });
+			vi.useRealTimers();
+			expect(ids(g).some((id) => id.endsWith("/issues"))).toBe(false);
 			failStart(new Error("late transport failure"));
 		});
 		expect(seen).toEqual([]);
+		// The late failure wrote nothing: the issues state's last value is the timed-out issue the
+		// close wrote before the release.
 		const issues = record(runtime.issues as Node<unknown>);
-		expect(datas(issues)).toEqual([]);
+		expect(datas(issues)).toEqual([expect.objectContaining({ code: "dispose-timed-out" })]);
 		expect(flat(issues).at(-1)?.[0]).toBe("COMPLETE");
 	});
 

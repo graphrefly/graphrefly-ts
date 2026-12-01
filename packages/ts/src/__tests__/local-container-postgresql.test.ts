@@ -1,10 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-	LOCAL_CONTAINER_POSTGRESQL_BACKEND_FAMILY,
 	LOCAL_CONTAINER_POSTGRESQL_COMPATIBILITY,
 	type LocalContainerPostgresqlCancellationDecision,
 	type LocalContainerPostgresqlCancellationRequested,
-	type LocalContainerPostgresqlDockerEngineApiV0Preflight,
 	type LocalContainerPostgresqlDriver,
 	type LocalContainerPostgresqlManifest,
 	type LocalContainerPostgresqlReadiness,
@@ -13,196 +11,23 @@ import {
 	localContainerPostgresqlReadiness,
 	localContainerPostgresqlRuntime,
 } from "../executors/local-container-postgresql.js";
-import { postgresqlToolProviderInputFromIntent } from "../executors/postgresql-tool-provider.js";
 import { graphTopology } from "../graph/blueprint.js";
 import { graph } from "../graph/graph.js";
-import { StateNode } from "../node/node.js";
+import { type Node, StateNode } from "../node/node.js";
 import type { ToolProviderAdapterRunRequested } from "../orchestration/index.js";
-import { collectData } from "./helpers/collect.js";
-
-const digest = `sha256:${"a".repeat(64)}`;
-const d613DockerEngineApiV0ProofRefs = [
-	{ kind: "limitation", id: "docker-engine-api-v0-only" },
-	{ kind: "limitation", id: "digest-pinned-image" },
-	{ kind: "limitation", id: "host-injected-runtime-driver" },
-	{ kind: "limitation", id: "non-root-no-new-privileges" },
-	{ kind: "limitation", id: "read-only-bounded-filesystem" },
-	{ kind: "limitation", id: "cpu-memory-pids-time-bounds" },
-	{ kind: "policy", id: "deny-by-default-isolation" },
-	{ kind: "policy", id: "destination-pinned-egress" },
-	{ kind: "policy", id: "runtime-ephemeral-auth-material-mount" },
-	{ kind: "policy", id: "remove-on-terminal-cleanup" },
-	{ kind: "policy", id: "engine-api-not-mounted" },
-	{ kind: "policy", id: "host-mounts-denied" },
-	{ kind: "policy", id: "metadata-link-local-loopback-host-gateway-denied" },
-	{ kind: "policy", id: "dns-rebinding-resistance" },
-	{ kind: "readiness", id: "local-container-cleanup-removal-verified" },
-	{ kind: "readiness", id: "local-container-cancellation-verified" },
-	{ kind: "readiness", id: "ephemeral-auth-material-destruction-verified" },
-] as const;
-const d613DockerEngineApiV0AttestationRefs = [
-	{ kind: "attestation", id: "docker-engine-api-v0:readiness:1" },
-	{ kind: "attestation", id: "docker-engine-api-v0:containment:1" },
-	{ kind: "attestation", id: "docker-engine-api-v0:network:1" },
-	{ kind: "attestation", id: "docker-engine-api-v0:cancellation-cleanup:1" },
-] as const;
-const manifest = (): LocalContainerPostgresqlManifest =>
-	localContainerPostgresqlManifest({
-		kind: "local-container-postgresql-manifest",
-		manifestId: "manifest:pg",
-		revision: "revision:1",
-		fingerprint: "fingerprint:pg:1",
-		imageDigest: digest,
-		engineCompatibilityRevision: LOCAL_CONTAINER_POSTGRESQL_COMPATIBILITY,
-		backendFamily: LOCAL_CONTAINER_POSTGRESQL_BACKEND_FAMILY,
-		backendCertificationRevision: "docker-certification:linux-desktop:v0",
-		recipeRevision: "postgresql-read-only-query-v1",
-		sandboxRevision: "sandbox:1",
-		mountPolicyRevision: "mount:1",
-		networkPolicyRevision: "network:deny:1",
-		resourcePolicyRevision: "resources:1",
-		stopGraceMs: 10,
-		attestationRefs: [{ kind: "attestation", id: "attestation:1" }],
-	});
-const readiness = (
-	patch: Partial<LocalContainerPostgresqlReadiness> = {},
-): LocalContainerPostgresqlReadiness => ({
-	kind: "local-container-postgresql-readiness",
-	manifestFingerprint: "fingerprint:pg:1",
-	backendCertificationRevision: "docker-certification:linux-desktop:v0",
-	state: "ready",
-	observedAtMs: 1,
-	expiresAtMs: 1000,
-	backendFamily: LOCAL_CONTAINER_POSTGRESQL_BACKEND_FAMILY,
-	hostPlatform: "darwin/arm64",
-	engineApiRevision: "docker-api:1.44",
-	engineRevision: "docker-engine:24.0",
-	runtimeRevision: "docker-desktop:4.27",
-	guestPlatform: "linux/arm64",
-	vmRuntimeRevision: "docker-desktop-vm:linuxkit:1",
-	engineReachable: true,
-	compatibilityVerified: true,
-	backendFamilyVerified: true,
-	hostPlatformVerified: true,
-	imageDigestPresent: true,
-	imageDigestVerified: true,
-	recipeVerified: true,
-	isolationVerified: true,
-	nonRootUserVerified: true,
-	noNewPrivilegesVerified: true,
-	readOnlyRootFilesystemVerified: true,
-	boundedFilesystemImportVerified: true,
-	noEngineSocketMountVerified: true,
-	noHostNetworkVerified: true,
-	noHostBindMountVerified: true,
-	destinationPinnedEgressDenyVerified: true,
-	metadataEgressDenyVerified: true,
-	linkLocalEgressDenyVerified: true,
-	loopbackEgressDenyVerified: true,
-	hostGatewayEgressDenyVerified: true,
-	dnsRebindingResistanceVerified: true,
-	cpuMemoryPidsTimeBoundsVerified: true,
-	cancellationVerified: true,
-	cleanupVerified: true,
-	artifactResolverReady: true,
-	credentialResolverReady: true,
-	secretDestructionVerified: true,
-	limitationRefs: d613DockerEngineApiV0ProofRefs,
-	attestationRefs: d613DockerEngineApiV0AttestationRefs,
-	...patch,
-});
-const dockerPreflight = (
-	patch: Partial<LocalContainerPostgresqlDockerEngineApiV0Preflight> = {},
-): LocalContainerPostgresqlDockerEngineApiV0Preflight => ({
-	kind: "local-container-postgresql-docker-engine-api-v0-preflight",
-	manifestFingerprint: "fingerprint:pg:1",
-	backendCertificationRevision: "docker-certification:linux-desktop:v0",
-	detectedBackend: "docker-engine",
-	observedAtMs: 1,
-	expiresAtMs: 1000,
-	hostPlatform: "darwin/arm64",
-	engineApiRevision: "docker-api:1.44",
-	engineRevision: "docker-engine:24.0",
-	runtimeRevision: "docker-desktop:4.27",
-	guestPlatform: "linux/arm64",
-	vmRuntimeRevision: "docker-desktop-vm:linuxkit:1",
-	engineReachable: true,
-	compatibilityVerified: true,
-	hostPlatformVerified: true,
-	imageDigestPresent: true,
-	imageDigestVerified: true,
-	recipeVerified: true,
-	isolationVerified: true,
-	nonRootUserVerified: true,
-	noNewPrivilegesVerified: true,
-	readOnlyRootFilesystemVerified: true,
-	boundedFilesystemImportVerified: true,
-	noEngineSocketMountVerified: true,
-	noHostNetworkVerified: true,
-	noHostBindMountVerified: true,
-	destinationPinnedEgressDenyVerified: true,
-	metadataEgressDenyVerified: true,
-	linkLocalEgressDenyVerified: true,
-	loopbackEgressDenyVerified: true,
-	hostGatewayEgressDenyVerified: true,
-	dnsRebindingResistanceVerified: true,
-	cpuMemoryPidsTimeBoundsVerified: true,
-	cancellationVerified: true,
-	cleanupVerified: true,
-	artifactResolverReady: true,
-	credentialResolverReady: true,
-	secretDestructionVerified: true,
-	limitationRefs: d613DockerEngineApiV0ProofRefs,
-	attestationRefs: d613DockerEngineApiV0AttestationRefs,
-	...patch,
-});
-const input = () =>
-	postgresqlToolProviderInputFromIntent(
-		{
-			contractVersion: "1",
-			intentId: "intent:1",
-			idempotencyKey: "idem:1",
-			source: { id: "source:1", revision: "r:1" },
-			sourceProfile: { id: "source-profile:1", revision: "r:1" },
-			queryPlan: { id: "plan:1", revision: "r:1" },
-			executorProfile: { id: "profile-ref:1", revision: "r:1" },
-			schemaRef: "schema:1",
-		},
-		{
-			requestId: "request:1",
-			operationId: "operation:1",
-			effectRunId: "effect:1",
-			routeId: "route:1",
-			executorId: "executor:pg",
-			profileId: "profile:pg",
-		},
-	);
-const run = (): ToolProviderAdapterRunRequested => ({
-	kind: "tool-provider-adapter-run-requested",
-	runId: "run:1",
-	adapterInputId: input().adapterInputId,
-	requestId: "request:1",
-	operationId: "operation:1",
-	routeId: "route:1",
-	providerId: "postgresql",
-	executorId: "executor:pg",
-	profileId: "profile:pg",
-	attempt: 1,
-	reason: "manual",
-	metadata: {
-		executionEnvironmentId: "environment:container",
-		executionEnvironmentRevision: "environment-revision:1",
-		executionEnvironmentLocality: "local",
-		executionEnvironmentBindingKind: "local-container",
-		executionSessionEpoch: "epoch:1",
-		executionManifestFingerprint: "fingerprint:pg:1",
-	},
-});
-const settle = async () => {
-	await Promise.resolve();
-	await Promise.resolve();
-	await new Promise((r) => setTimeout(r, 0));
-};
+import { spyWrites } from "./helpers/closing-suite.js";
+import { collectData, stopCollecting } from "./helpers/collect.js";
+import {
+	d613DockerEngineApiV0AttestationRefs,
+	d613DockerEngineApiV0ProofRefs,
+	dockerPreflight,
+	inertDriver,
+	input,
+	manifest,
+	readiness,
+	run,
+	settle,
+} from "./helpers/local-container-postgresql-fixtures.js";
 
 describe("local-container PostgreSQL runtime (D604)", () => {
 	it("derives Docker Engine API v0 readiness from preflight and rejects Podman masquerade", () => {
@@ -509,6 +334,7 @@ describe("local-container PostgreSQL runtime (D604)", () => {
 		const visible = JSON.stringify({ topology: graphTopology(g), outcomes, cleanup });
 		expect(visible).not.toContain("private-container-id");
 		expect(visible).not.toContain("private-sql");
+		stopCollecting();
 		await runtime.dispose();
 		await runtime.dispose();
 		expect(calls.filter((v) => v === "remove")).toHaveLength(1);
@@ -553,6 +379,7 @@ describe("local-container PostgreSQL runtime (D604)", () => {
 		]);
 		expect(movement).toEqual([expect.not.objectContaining({ artifactRefs: expect.anything() })]);
 		expect(JSON.stringify({ outcomes, movement })).not.toContain("docker.sock");
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -614,6 +441,7 @@ describe("local-container PostgreSQL runtime (D604)", () => {
 			await settle();
 			expect(prepared).toBe(0);
 			expect(issues.at(-1)?.code).toBe("local-container-admission-blocked");
+			stopCollecting();
 			await runtime.dispose();
 		}
 	});
@@ -647,6 +475,7 @@ describe("local-container PostgreSQL runtime (D604)", () => {
 		await settle();
 		expect(prepared).toBe(0);
 		expect(issues.at(-1)?.code).toBe("local-container-admission-blocked");
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -681,6 +510,7 @@ describe("local-container PostgreSQL runtime (D604)", () => {
 		await settle();
 		expect(prepared).toBe(0);
 		expect(issues.at(-1)?.code).toBe("local-container-admission-blocked");
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -709,6 +539,7 @@ describe("local-container PostgreSQL runtime (D604)", () => {
 		await settle();
 		expect(prepared).toBe(0);
 		expect(issues.at(-1)?.code).toBe("local-container-admission-blocked");
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -795,6 +626,7 @@ describe("local-container PostgreSQL runtime (D604)", () => {
 		resolveWait({ columns: [], rows: [] });
 		await settle();
 		expect(outcomes.at(-1)).toMatchObject({ kind: "canceled" });
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -834,6 +666,7 @@ describe("local-container PostgreSQL runtime (D604)", () => {
 		await settle();
 		expect(prepared).toBe(1);
 		expect(issues.at(-1)?.code).toBe("local-container-session-reused");
+		stopCollecting();
 		await runtime.dispose();
 	});
 
@@ -871,6 +704,7 @@ describe("local-container PostgreSQL runtime (D604)", () => {
 		expect(cleanup).toEqual([expect.objectContaining({ state: "failed" })]);
 		expect(cleanupCalls).toBe(1);
 		expect(JSON.stringify({ outcomes, cleanup, issues })).not.toContain("private cleanup detail");
+		stopCollecting();
 		await runtime.dispose();
 		expect(cleanupCalls).toBe(1);
 	});
@@ -912,8 +746,11 @@ describe("local-container PostgreSQL runtime (D604)", () => {
 			},
 			now: () => 10,
 		});
-		const outcomes = collectData<{ kind: string; reason?: string }>(runtime.outcomes);
-		const statuses = collectData<{ status: string }>(runtime.runStatus);
+		// Record the module's writes without holding its outputs, which would refuse the release.
+		const outcomes: { kind: string; reason?: string }[] = [];
+		spyWrites(runtime.outcomes as Node<{ kind: string; reason?: string }>, outcomes);
+		const statuses: { status: string }[] = [];
+		spyWrites(runtime.runStatus as Node<{ status: string }>, statuses);
 		inputs.set(input());
 		manifests.set(manifest());
 		postures.set(readiness());
@@ -1087,7 +924,12 @@ describe("phase 4 review repairs", () => {
 		await settle();
 		const hold = runtime.issues.subscribe(() => {});
 		const registered = () => graphTopology(g).nodes.some((n) => n.id.endsWith("/issues"));
-		await Promise.all([runtime.dispose(), runtime.dispose()]);
+		// Both callers learn of the refusal (graphrefly-ts:D195 (3)).
+		const refused = await Promise.allSettled([runtime.dispose(), runtime.dispose()]);
+		expect(refused).toEqual([
+			{ status: "rejected", reason: expect.objectContaining({ name: "ReleaseRefusedError" }) },
+			{ status: "rejected", reason: expect.objectContaining({ name: "ReleaseRefusedError" }) },
+		]);
 		expect(registered()).toBe(true);
 		hold();
 		await runtime.dispose();
@@ -1120,14 +962,19 @@ describe("phase 4 review repairs", () => {
 		return { runtime, start, registered };
 	}
 
-	it("a cleanup that never settles: every dispose releases after the stop grace and 5 s", async () => {
+	it("a cleanup that never settles: every dispose releases after the stop grace and 5 s, then rejects", async () => {
 		const f = hungRuntime({ cleanup: () => new Promise<void>(() => {}) });
 		await f.start();
 		vi.useFakeTimers();
 		try {
 			const ended: string[] = [];
-			const first = f.runtime.dispose().then(() => ended.push("first"));
-			const second = f.runtime.dispose().then(() => ended.push("second"));
+			// The expired bound is reported to every caller (graphrefly-ts:D195 (2)).
+			const timedOut = (who: string) => (error: { name?: string }) => {
+				expect(error.name).toBe("DisposeTimedOutError");
+				ended.push(who);
+			};
+			const first = f.runtime.dispose().then(() => ended.push("resolved"), timedOut("first"));
+			const second = f.runtime.dispose().then(() => ended.push("resolved"), timedOut("second"));
 			await vi.advanceTimersByTimeAsync(4_000);
 			expect(ended).toEqual([]);
 			expect(f.registered()).toBe(true);
@@ -1149,21 +996,3 @@ describe("phase 4 review repairs", () => {
 		expect(f.registered()).toBe(false);
 	});
 });
-
-function inertDriver(onPrepare: () => void = () => {}): LocalContainerPostgresqlDriver {
-	return {
-		compatibility: LOCAL_CONTAINER_POSTGRESQL_COMPATIBILITY,
-		prepare: onPrepare,
-		create() {
-			return {};
-		},
-		start() {},
-		wait() {
-			return { columns: [], rows: [] };
-		},
-		stop() {},
-		kill() {},
-		remove() {},
-		cleanup() {},
-	};
-}

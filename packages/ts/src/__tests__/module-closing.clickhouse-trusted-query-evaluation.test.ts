@@ -1,0 +1,145 @@
+/**
+ * graphrefly-ts:EXECUTOR-LIFECYCLE-AFTER-RELEASE-TS: the shared closing suite against the
+ * ClickHouse trusted-query evaluation runtime.
+ */
+import type { DataIssue } from "../data/index.js";
+import { graph } from "../graph/graph.js";
+import type { Node } from "../node/node.js";
+import type { ToolProviderAdapterRunRequested } from "../orchestration/index.js";
+import {
+	requestToolProviderAdapterRun,
+	toolProviderRunAdmissionProjector,
+} from "../orchestration/index.js";
+import {
+	type ClickHouseTrustedQueryCancellationRequested,
+	type ClickHouseTrustedQueryHostSettlement,
+	clickHouseTrustedQueryRuntime,
+} from "../solutions/clickhouse-trusted-query-evaluation.js";
+import { adapterInput, ref } from "./helpers/clickhouse-trusted-query-fixtures.js";
+import {
+	type BuildOptions,
+	type Built,
+	closingSuite,
+	type SuiteInput,
+	spyWrites,
+} from "./helpers/closing-suite.js";
+
+const NAME = "clickhouseTrustedQuery";
+const settle = async () => {
+	for (let k = 0; k < 5; k += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+};
+
+const settlement = (): ClickHouseTrustedQueryHostSettlement => ({
+	kind: "clickhouse-trusted-query-host-settlement",
+	measurements: { correctness: 1 },
+	evidenceId: "evidence-1",
+	evidenceHighWater: 1,
+	evidenceRefs: [
+		ref("evidence-1"),
+		ref("latency-and-correctness", "scenario-r1"),
+		ref("query-plan-fingerprint"),
+		ref("source-catalog"),
+		ref("schema-fingerprint"),
+		ref("query-policy"),
+	],
+	recordedAtMs: 120,
+});
+
+async function build(opts: BuildOptions = {}): Promise<Built> {
+	const g = graph();
+	const calls: string[] = [];
+	const input = adapterInput("auto");
+	const inputs = g.node<ReturnType<typeof adapterInput>>([], null, { name: "inputs" });
+	const candidates = g.node<ToolProviderAdapterRunRequested>([], null, { name: "candidates" });
+	const cancellations = g.node<ClickHouseTrustedQueryCancellationRequested>([], null, {
+		name: "cancellations",
+	});
+	const admission = toolProviderRunAdmissionProjector(g, { inputs, runRequests: [candidates] });
+	const held: Array<() => void> = [];
+	let hold = false;
+	// The suite's input is the module's first input; it also carries the real adapter inputs, so
+	// a later admitted run still finds its input and would reach the host capability.
+	const firstInput = opts.firstInput as SuiteInput | undefined;
+	const moduleInputs =
+		firstInput === undefined
+			? inputs
+			: ({
+					subscribe(sink: (msgs: unknown) => void) {
+						const real = inputs.subscribe(sink as never);
+						const suite = firstInput.subscribe(sink);
+						return () => {
+							real();
+							suite();
+						};
+					},
+				} as unknown as typeof inputs);
+	const runtime = clickHouseTrustedQueryRuntime(g, {
+		name: NAME,
+		inputs: moduleInputs,
+		admittedRunRequests: [admission.approvedRunRequests],
+		cancellationRequests: [cancellations],
+		now: () => 120,
+		capability: {
+			execute() {
+				calls.push("capability.execute");
+				if (!hold) return settlement();
+				// Waits on the host's reply, ignoring the abort signal.
+				return new Promise((resolve) => {
+					held.push(() => resolve(settlement()));
+				});
+			},
+		},
+	});
+	const issues: DataIssue[] = [];
+	spyWrites(runtime.issues, issues);
+	inputs.set(input);
+	await settle();
+	let runs = 0;
+	const admit = () => {
+		runs += 1;
+		candidates.set(
+			requestToolProviderAdapterRun(input, { runId: `candidate:${runs}`, reason: "manual" }),
+		);
+	};
+	return {
+		g,
+		dispose: () => runtime.dispose(),
+		memberId: `${NAME}/issues`,
+		member: runtime.issues as Node<unknown>,
+		issues,
+		calls,
+		// The runtime owns no external resource: the host capability has no close.
+		closeCalls: () => [],
+		lateInput: admit,
+		async inFlight() {
+			hold = true;
+			admit();
+			await settle();
+			if (!calls.includes("capability.execute"))
+				throw new Error("the in-flight work did not start");
+			return {
+				reply: () =>
+					held.splice(0).forEach((reply) => {
+						reply();
+					}),
+			};
+		},
+		provokeIssue() {
+			cancellations.set({ kind: "not-a-cancellation" } as never);
+		},
+		issueState: runtime.issues as unknown as { complete(): void },
+	};
+}
+
+closingSuite({
+	module: "clickhouse-trusted-query-evaluation",
+	build,
+	notApplicable: {
+		"hung transport":
+			"no transport: the runtime calls a host-injected capability that has no close; it owns no external resource to close",
+		"hung store":
+			"no store: the runtime keeps no store; its run records are in-memory maps dropped when the close ends",
+		"expired bound":
+			"a run races the host's reply against its abort signal, so every run ends as soon as the close aborts it; in-flight work cannot outlast the bound, even when the host ignores the abort",
+	},
+});
