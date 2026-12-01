@@ -16,7 +16,6 @@ import {
 	strictJsonCodec,
 } from "../index.js";
 import { kernelOfNode } from "../node/node.js";
-import * as runtimeAccessors from "../node/runtime-accessors.js";
 import { asState } from "./helpers/as-state.js";
 import { collect } from "./helpers/collect.js";
 
@@ -51,20 +50,22 @@ describe("observeTopology — read-only topology egress (D145)", () => {
 		]);
 	});
 
-	it("emits deps-changed events that match describe-visible live edges", () => {
+	it("sends no topology event for a dependency change; describe shows the live edges", () => {
+		// graphrefly-ts:D193 (7c), the user's decision of 2026-11-30: the kernel has no hook for a
+		// change of a node's dependencies, so observeTopology reports registration and release only.
 		const g = graph();
 		const a = g.state(1, { name: "a" });
 		const b = g.state(2, { name: "b" });
 		const d = g.node([a], (ctx) => ctx.down([["DATA", ctx.deps[0].value]]), { name: "d" });
 		const events: TopologyEvent[] = [];
-		const unsub = observeTopology(g, "d").subscribe((event) => events.push(event));
+		const unsub = observeTopology(g).subscribe((event) => events.push(event));
 
 		g.replace(d, [b], (ctx) => ctx.down([["DATA", ctx.deps[0].value]]));
+		const stop = g.node([d], (ctx) => ctx.rewire([a]), { name: "rewirer" }).subscribe(() => {});
+		stop();
 
 		unsub();
-		expect(events).toEqual([
-			{ kind: "deps-changed", path: "d", prevDeps: ["a"], deps: ["b"], seq: 0 },
-		]);
+		expect(events.map((event) => event.kind)).toEqual(["node-registered"]);
 		const snap = renderSnapshot(g);
 		expect(snap.nodes.find((node) => node.id === "d")?.deps).toEqual(["b"]);
 		expect(snap.edges).toContainEqual({ from: "b", to: "d" });
@@ -111,13 +112,6 @@ describe("observeTopology — read-only topology egress (D145)", () => {
 				deps: ["sub::a"],
 				factory: "node",
 				seq: 2,
-			},
-			{
-				kind: "deps-changed",
-				path: "sub::d",
-				prevDeps: ["sub::a"],
-				deps: ["sub::b"],
-				seq: 3,
 			},
 		]);
 		const snap = renderSnapshot(parent);
@@ -252,7 +246,9 @@ describe("observeTopology — read-only topology egress (D145)", () => {
 		expect(g.find("derived")).toBeUndefined();
 		expect(renderSnapshot(g).nodes.map((node) => node.id)).not.toContain("derived");
 		expect(g.checkpoint().nodes.map((node) => node.id)).not.toContain("derived");
-		expect(() => derived.subscribe(() => {})).toThrow(/released from its graph lifecycle/);
+		// The handle holds no released state: it is an unregistered node of the graph's kernel.
+		expect(collect(derived).msgs).toEqual([["START"], ["DATA", 2]]);
+		expect(g.find("derived")).toBeUndefined();
 	});
 
 	it("does not emit node-released or hide topology when release is not quiescent", () => {
@@ -274,37 +270,6 @@ describe("observeTopology — read-only topology egress (D145)", () => {
 		expect(() => g.checkpoint()).toThrow(
 			`not restorable: derived: local-only, built or replaced without a recipe`,
 		);
-	});
-
-	it("emits node-released for committed releases even when cleanup later throws", () => {
-		const g = graph();
-		const panic = g.state(1, { name: "panic" });
-		const later = g.state(2, { name: "later" });
-		let laterCleanupRan = false;
-		// The release of panic's runtime throws after the graph committed the release of both.
-		const release = runtimeAccessors.releaseRuntimeOfNode;
-		vi.spyOn(runtimeAccessors, "releaseRuntimeOfNode").mockImplementation((node) => {
-			release(node);
-			if (node === panic) throw new Error("cleanup boom");
-			if (node === later) laterCleanupRan = true;
-		});
-		const events: TopologyEvent[] = [];
-		const unsub = observeTopology(g).subscribe((event) => events.push(event));
-
-		expect(() => releaseGraphNodes(g, [panic, later])).toThrow(/cleanup boom/);
-
-		unsub();
-		expect(events.map((event) => event.kind)).toEqual(["node-released", "node-released"]);
-		expect(events.map((event) => event.path)).toEqual(["panic", "later"]);
-		expect(events.map((event) => event.factory)).toEqual(["state", "state"]);
-		expect(events.map((event) => event.deps)).toEqual([[], []]);
-		expect(events.map((event) => event.seq)).toEqual([0, 1]);
-		expect(laterCleanupRan).toBe(true);
-		expect(g.find("panic")).toBeUndefined();
-		expect(g.find("later")).toBeUndefined();
-		expect(renderSnapshot(g).nodes.map((node) => node.id)).not.toContain("panic");
-		expect(renderSnapshot(g).nodes.map((node) => node.id)).not.toContain("later");
-		expect(() => panic.subscribe(() => {})).toThrow(/released from its graph lifecycle/);
 	});
 });
 

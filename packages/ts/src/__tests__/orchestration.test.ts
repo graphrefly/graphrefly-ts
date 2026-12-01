@@ -451,7 +451,10 @@ describe("ProcessBundle — graph-visible facts-plus-reducer orchestration (D136
 		expect(g.find("process/command")).toBeUndefined();
 		expect(g.find("process/runtime")).toBeUndefined();
 		expect(g.find("process/state")).toBeUndefined();
-		expect(() => process.dispatch({ id: "late", type: "run", payload: {} })).toThrow(/released/);
+		// graphrefly-ts:D193 (1), 2026-11-30: a released handle holds no released state, so a late
+		// dispatch is an ordinary write to an unregistered node that nothing in the graph reads.
+		expect(() => process.dispatch({ id: "late", type: "run", payload: {} })).not.toThrow();
+		expect(g.describe()).toEqual([]);
 	});
 
 	it("keeps ProcessBundle release retryable when external subscribers block topology release", () => {

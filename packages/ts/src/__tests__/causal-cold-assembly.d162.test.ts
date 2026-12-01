@@ -9,7 +9,7 @@ import {
 import { Graph } from "../graph/graph.js";
 import { renderSnapshot } from "../graph/render.js";
 import * as topology from "../graph/topology.js";
-import { checkpointStateOfNode, subscriberCountOfNode } from "../node/runtime-accessors.js";
+import { checkpointStateOfNode } from "../node/runtime-accessors.js";
 import {
 	assertCausalCapabilities,
 	type CausalBinding,
@@ -326,7 +326,7 @@ describe("D162 private shared cold assembly", () => {
 	it("builds real upstream and downstream nodes cold, then transfers exactly once before any execution", () => {
 		const f = combined();
 		expect(f.calls()).toBe(0);
-		expect(subscriberCountOfNode(f.a)).toBe(0);
+		expect(f.a.status.lifecycle).toBe("inactive");
 		expect(constructionOf(f.graph, "run")).toBeUndefined();
 		expect(constructionOf(f.graph, "run/causal")).toBeUndefined();
 		expect(f.built.full.startup).toBe(f.startup);

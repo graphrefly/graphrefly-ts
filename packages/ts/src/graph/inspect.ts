@@ -19,11 +19,7 @@ export interface ObserveEvent {
 	msgs: Wave;
 }
 
-export type TopologyEventKind =
-	| "node-registered"
-	| "deps-changed"
-	| "node-released"
-	| "mount-changed";
+export type TopologyEventKind = "node-registered" | "node-released" | "mount-changed";
 
 export interface TopologyEvent {
 	/** D145 graph inspection/lifecycle event kind. Not a protocol message. */
@@ -32,8 +28,6 @@ export interface TopologyEvent {
 	readonly path: string;
 	/** Current dep ids after the event, matching describe() entries. */
 	readonly deps: readonly string[];
-	/** Previous dep ids for deps-changed events. */
-	readonly prevDeps?: readonly string[];
 	/** Factory name for node-registered and node-released events. */
 	readonly factory?: string;
 	/** Graph-local monotonic sequence of topology events. */
@@ -64,7 +58,11 @@ export function graphProfile(graph: Graph): Profile {
 	return graphRegistrations.get(graph)!.profile();
 }
 
-/** Observe structural changes without adding inspection methods to Graph. */
+/**
+ * Observe node registration and release and mounts without adding inspection methods to Graph. A
+ * change of a node's dependencies (a replace or a ctx.rewire) sends no event; describe() gives the
+ * current ones.
+ */
 export function observeTopology(graph: Graph, path?: string): TopologyStream {
 	return graphRegistrations.get(graph)!.observeTopology(path);
 }

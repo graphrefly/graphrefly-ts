@@ -1,116 +1,48 @@
-import { idle, kOf, status, subscriberCount, terminalValue } from "./kernel.js";
+import { kOf, terminalValue } from "./kernel.js";
 import type { Node } from "./node.js";
-import type { RuntimeReleaseFailure } from "./owned-acquisition.js";
 
 import type { NodeCheckpointState } from "./types.js";
 
-type TopologyDepsChangedObserver = (
-	node: Node<unknown>,
-	prevDeps: readonly Node<unknown>[],
-	deps: readonly Node<unknown>[],
-) => void;
-
-// D167: exact issued identity, runtime access and optional attachments share one owner record.
-type NodeRegistration =
-	| {
-			kind: "live";
-			graphAttachment?: { owner: unknown; observer?: TopologyDepsChangedObserver };
-			backendContributor?: () => unknown;
-	  }
-	| { kind: "retired"; failures?: readonly RuntimeReleaseFailure[] };
+// D167: exact issued identity and optional attachments share one record. A node holds no
+// released state (graphrefly-ts:D193 (1), the user's decision of 2026-11-30): releasing a node
+// group is graph-layer bookkeeping, which removes the node's graph attachment.
+interface NodeRegistration {
+	graphAttachment?: { owner: unknown };
+	backendContributor?: () => unknown;
+}
 const registrations = new WeakMap<Node<unknown>, NodeRegistration>();
 
 /** Only called by the completed Node constructor; never exported through a public barrel. */
 export function issueNodeRegistration(node: Node<unknown>): void {
-	registrations.set(node, { kind: "live" });
-}
-function liveRegistration(node: Node<unknown>) {
-	const record = registrations.get(node);
-	return record?.kind === "live" ? record : undefined;
-}
-export function closeNodeRegistration(node: Node<unknown>): void {
-	registrations.set(node, { kind: "retired" });
-}
-export function setRuntimeReleaseFailures(
-	node: Node<unknown>,
-	failures: readonly RuntimeReleaseFailure[],
-): void {
-	const record = registrations.get(node);
-	if (record?.kind !== "retired") throw new Error("release: node access is not closed");
-	record.failures = failures;
-}
-export function runtimeReleaseFailuresOfNode(
-	node: Node<unknown>,
-): readonly RuntimeReleaseFailure[] | undefined {
-	const record = registrations.get(node);
-	return record?.kind === "retired" ? record.failures : undefined;
+	registrations.set(node, {});
 }
 export function setNodeBackendContributor(node: Node<unknown>, contributor: () => unknown): void {
-	const record = liveRegistration(node);
+	const record = registrations.get(node);
 	if (record === undefined) throw new Error("checkpoint: unknown node state");
 	record.backendContributor = contributor;
 }
 export function nodeBackendContributor(node: Node<unknown>): (() => unknown) | undefined {
-	return liveRegistration(node)?.backendContributor;
+	return registrations.get(node)?.backendContributor;
 }
 
-/** @internal Graph-domain ownership token for D22 intra-graph guards. */
+/** @internal Graph-domain ownership token for D22 intra-graph guards; undefined when unregistered. */
 export function getNodeOwner(n: Node<unknown>): unknown {
-	return liveRegistration(n)?.graphAttachment?.owner;
+	return registrations.get(n)?.graphAttachment?.owner;
 }
 
 /**
- * @internal D167: read release state and owner from one exact-identity lookup.
- * No user callback may run between these reads; never retain this result across checks.
- * Unissued objects retain the existing unowned result, not runtime access authority.
+ * @internal Assign graph-domain ownership at graph registration; `undefined` removes it when the
+ * graph unregisters the node (a release), so the node is again an unregistered node of its graph.
  */
-export function nodeOwnerForGraphUse(n: Node<unknown>, label: string): unknown {
-	const record = registrations.get(n);
-	if (record?.kind === "retired") {
-		throw new Error(`${label} has been released from its graph lifecycle (D122)`);
-	}
-	return record?.kind === "live" ? record.graphAttachment?.owner : undefined;
-}
-
-/** @internal Assign graph-domain ownership after graph registration. */
 export function setNodeOwner(n: Node<unknown>, owner: unknown): void {
-	const record = liveRegistration(n);
+	const record = registrations.get(n);
 	if (record === undefined) throw new Error("graph: unknown node state");
-	record.graphAttachment = { owner };
-}
-
-/** @internal Graph-layer D145 topology egress hook. */
-export function setNodeTopologyDepsChangedObserver(
-	n: Node<unknown>,
-	observer: TopologyDepsChangedObserver,
-): void {
-	const attachment = liveRegistration(n)?.graphAttachment;
-	if (attachment === undefined) throw new Error("graph: unknown node owner");
-	attachment.observer = observer;
-	bindTopologyHook(n);
-}
-
-export function notifyTopologyDepsChanged(
-	node: Node<unknown>,
-	prevDeps: readonly Node<unknown>[],
-	deps: readonly Node<unknown>[],
-): void {
-	liveRegistration(node)?.graphAttachment?.observer?.(node, prevDeps, deps);
-}
-
-/** The kernel calls a node's topology hook through its registration. */
-function bindTopologyHook(node: Node<unknown>): void {
-	kOf(node).onDepsChanged = (prev, next) =>
-		notifyTopologyDepsChanged(
-			node,
-			prev.map((d) => d.node),
-			next.map((d) => d.node),
-		);
+	record.graphAttachment = owner === undefined ? undefined : { owner };
 }
 
 /** @internal Graph checkpoint inspection, kept as a module helper so Node stays method-thin. */
 export function checkpointStateOfNode(n: Node<unknown>): NodeCheckpointState {
-	if (liveRegistration(n) === undefined) throw new Error("checkpoint: unknown node state");
+	if (!registrations.has(n)) throw new Error("checkpoint: unknown node state");
 	const k = kOf(n);
 	return {
 		values: [...k.values],
@@ -121,44 +53,6 @@ export function checkpointStateOfNode(n: Node<unknown>): NodeCheckpointState {
 		privateState: k.privateState,
 		seedNote: k.seedNote,
 	};
-}
-
-/**
- * @internal D122 graph-owned ephemeral lifecycle release (graphrefly-ts:D193 (1), until phase 3):
- * the node's registration closes, so every later use through the graph layer and the node's handle
- * is refused. The kernel holds no release state (D193 (6)); a released node is one nothing holds.
- */
-export function releaseRuntimeOfNode(n: Node<unknown>): void {
-	if (liveRegistration(n) === undefined) return;
-	closeNodeRegistration(n);
-}
-
-/** @internal The handle's guard: a released node takes no request (D122). */
-export function assertNodeNotReleased(n: Node<unknown>, label: string): void {
-	if (registrations.get(n)?.kind === "retired")
-		throw new Error(`${label} has been released from its graph lifecycle (D122)`);
-}
-
-/** @internal D124 guard for graph-owned ephemeral lifecycle release, from the kernel's reads. */
-export function isNodeRuntimeQuiescentForRelease(n: Node<unknown>): boolean {
-	if (liveRegistration(n) === undefined) return false;
-	const k = kOf(n);
-	return idle(k.kernel) && status(k).lifecycle !== "closing";
-}
-
-/** @internal D124 graph-owned release subscriber accounting (the kernel's transitional read). */
-export function subscriberCountOfNode(n: Node<unknown>): number {
-	return liveRegistration(n) === undefined ? 0 : subscriberCount(kOf(n));
-}
-
-/** @internal D124 graph-owned release internal-subscriber accounting. */
-export function isNodeActiveForRelease(n: Node<unknown>): boolean {
-	return liveRegistration(n) !== undefined && status(kOf(n)).lifecycle !== "inactive";
-}
-
-/** @internal D122 guard for graph-owned ephemeral lifecycle release. */
-export function isNodeRuntimeReleased(n: Node<unknown>): boolean {
-	return registrations.get(n)?.kind === "retired";
 }
 
 /** The graph layer's id for a node, registered by the graph module (R-invocation@3 ctx.deps[i].id). */
@@ -173,7 +67,7 @@ export function setGraphNodeIdResolver(
 
 /** @internal A node's id in its graph: its registered id, or the synthetic id describe() gives. */
 export function graphNodeIdOf(node: Node<unknown>): string {
-	const owner = liveRegistration(node)?.graphAttachment?.owner;
+	const owner = registrations.get(node)?.graphAttachment?.owner;
 	return (
 		graphNodeIdResolver?.(owner ?? kOf(node).kernel, node) ?? node.name ?? node.factory ?? "node"
 	);

@@ -9,13 +9,9 @@ import { Graph, type GraphOptions } from "../graph/graph.js";
 import { observeTopology } from "../graph/inspect.js";
 import { renderSnapshot } from "../graph/render.js";
 import * as topology from "../graph/topology.js";
-import { kernelOfNode, recordOfNode, type StateNode } from "../node/node.js";
+import { recordOfNode, type StateNode } from "../node/node.js";
 import * as runtimeAccessors from "../node/runtime-accessors.js";
-import {
-	checkpointStateOfNode,
-	isNodeRuntimeReleased,
-	subscriberCountOfNode,
-} from "../node/runtime-accessors.js";
+import { checkpointStateOfNode } from "../node/runtime-accessors.js";
 import {
 	assertCausalCapabilities,
 	type CausalBinding,
@@ -36,18 +32,8 @@ import { relayFirst } from "./helpers/relay.js";
 
 afterEach(() => vi.restoreAllMocks());
 
-/** The graph's release of each node's runtime runs `fault` first; `fault` may throw. */
-function faultRelease(
-	fault: (node: Parameters<typeof runtimeAccessors.releaseRuntimeOfNode>[0], call: number) => void,
-) {
-	const release = runtimeAccessors.releaseRuntimeOfNode;
-	let calls = 0;
-	vi.spyOn(runtimeAccessors, "releaseRuntimeOfNode").mockImplementation((node) => {
-		fault(node, ++calls);
-		release(node);
-	});
-	return () => calls;
-}
+/** How many subscribers and dependents hold `node` now (a test's read of its kernel record). */
+const holders = (node: Parameters<typeof recordOfNode>[0]) => recordOfNode(node).subs.length;
 
 /** `onRun` runs at the start of every run of the right and join functions. */
 function simple(
@@ -203,7 +189,7 @@ describe("D161 graph construction ownership", () => {
 		const f = simple("view", undefined, (node) => {
 			if (node === "join") phases.push(constructionOf(f.graph, "view")?.phase);
 		});
-		expect(subscriberCountOfNode(f.a)).toBe(0);
+		expect(holders(f.a)).toBe(0);
 		const owner = f.scope.seal(f.startup, [f.join]);
 		f.scope.transferToGraph(owner);
 		expect(phases).toEqual([]);
@@ -283,15 +269,15 @@ describe("D161 graph construction ownership", () => {
 		expect(before).toBe(6);
 		expect(() => f.scope.abort(new Error("seal failed"))).toThrow(/cleanup complete/);
 		expect(renderSnapshot(f.graph).nodes.map((n) => n.id)).toEqual(["a", "b"]);
-		expect(subscriberCountOfNode(f.a)).toBe(0);
+		expect(holders(f.a)).toBe(0);
 		expect(() => f.graph.node([], null, { name: "view/join" })).toThrow(/cannot be reused/);
 	});
 
-	it("reports cleanup failure and still attempts independent resources", () => {
+	it("reports a refused cleanup and leaves the cold nodes registered", () => {
+		// graphrefly-ts:D193 (1), 2026-11-30: cleanup is the graph's release of the registered cold
+		// nodes, refused as a whole while something outside holds one of them.
 		const f = simple();
-		const calls = faultRelease((_node, call) => {
-			if (call === 1) throw new Error("cleanup failed");
-		});
+		const stop = f.join.subscribe(() => {});
 		let failure: ColdConstructionError | undefined;
 		try {
 			f.scope.abort("original failure");
@@ -299,15 +285,21 @@ describe("D161 graph construction ownership", () => {
 			failure = e as ColdConstructionError;
 		}
 		expect(failure?.originalCause).toBe("original failure");
-		expect(failure?.cleanupErrors.length).toBeGreaterThan(0);
-		// Every registered cold node's release is attempted; only the failed one is left.
-		expect(calls()).toBe(4);
-		expect([f.startup, f.left, f.right, f.join].map(isNodeRuntimeReleased)).toEqual([
-			false,
-			true,
-			true,
-			true,
+		expect(failure?.cleanupErrors).toEqual([
+			{
+				resource: "view",
+				cause: expect.objectContaining({
+					message: expect.stringMatching(/'view\/join' still has live subscribers/),
+				}),
+			},
 		]);
+		expect(["startup", "left", "right", "join"].map((id) => f.graph.find(`view/${id}`))).toEqual([
+			f.startup,
+			f.left,
+			f.right,
+			f.join,
+		]);
+		stop();
 	});
 
 	it("records the acquired root lease when a failure is reported while the root activates", () => {
@@ -338,7 +330,7 @@ describe("D161 graph construction ownership", () => {
 		expect(owner.phase).toBe("faulted");
 		expect(owner.startupError).toEqual(new Error("side sink"));
 		expect(owner.roots.find((r) => r.node === f.join)?.unsubscribe).toBeTypeOf("function");
-		expect(subscriberCountOfNode(f.join)).toBe(1);
+		expect(holders(f.join)).toBe(1);
 		// R-subscription: activation comes before START, so the failure finds the node activated.
 		expect(recordOfNode(f.join).active).toBe(true);
 	});
@@ -367,8 +359,8 @@ describe("D161 graph construction ownership", () => {
 		startConstruction(f.graph, owner);
 		expect(owner.phase).toBe("faulted");
 		expect(String(owner.startupError)).toBe("Error: deep handshake");
-		expect(subscriberCountOfNode(f.a)).toBe(3);
-		expect(subscriberCountOfNode(f.b)).toBe(1);
+		expect(holders(f.a)).toBe(3);
+		expect(holders(f.b)).toBe(1);
 		// right holds its lease on b, its dependency at place 1.
 		expect(
 			recordOfNode(f.b).subs.some(
@@ -494,7 +486,7 @@ describe("D161 graph construction ownership", () => {
 		expect(constructionOf(f.graph, "causal")).toBeUndefined();
 	});
 
-	it("D167 retains an unpublished node release exception without persisted identity diagnostics", () => {
+	it("D167 an unpublished node needs no cleanup: the abort releases only the registered ones", () => {
 		const g = new Graph();
 		const scope = prepareConstruction(g, {
 			name: "fallback",
@@ -505,8 +497,9 @@ describe("D161 graph construction ownership", () => {
 		scope.startupSource();
 		// D167 prechecks known duplicates; a winner takes the name while the root is being built.
 		const issue = runtimeAccessors.issueNodeRegistration;
+		let winner: Parameters<typeof issue>[0] | undefined;
 		vi.spyOn(runtimeAccessors, "issueNodeRegistration").mockImplementationOnce((node) => {
-			g.state(1, { name: "fallback/root" });
+			winner = g.state(1, { name: "fallback/root" });
 			issue(node);
 		});
 		let cause: unknown;
@@ -515,39 +508,27 @@ describe("D161 graph construction ownership", () => {
 		} catch (error) {
 			cause = error;
 		}
-		const cleanup = new Error("release before persistence");
-		vi.spyOn(runtimeAccessors, "releaseRuntimeOfNode").mockImplementation(() => {
-			throw cleanup;
-		});
+		expect(String(cause)).toMatch(/duplicate node id/);
 		let failure: ColdConstructionError | undefined;
 		try {
 			scope.abort(cause);
 		} catch (error) {
 			failure = error as ColdConstructionError;
 		}
-		expect(failure?.cleanupErrors).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({
-					resource: "fallback/root:runtime",
-					cause: cleanup,
-					core: kernelOfNode(g.find("fallback/root")!),
-				}),
-			]),
-		);
+		expect(failure?.cleanupErrors).toEqual([]);
+		expect(g.find("fallback/startup")).toBeUndefined();
+		expect(g.find("fallback/root")).toBe(winner);
 	});
 
-	it("keeps a failed-release owner after an unrelated successful release", () => {
+	it("keeps an owner while one of its nodes stays registered after an unrelated release", () => {
 		const f = simple();
 		const owner = f.scope.seal(f.startup, [f.join]);
 		f.scope.transferToGraph(owner);
 		startConstruction(f.graph, owner);
 		for (const root of owner.roots) root.unsubscribe?.();
-		vi.spyOn(runtimeAccessors, "releaseRuntimeOfNode").mockImplementationOnce(() => {
-			throw new Error("residual runtime");
-		});
 		const group = topology.group(f.graph);
-		for (const node of owner.nodes) group.add(node);
-		expect(() => group.release()).toThrow(/residual/);
+		for (const node of owner.nodes) if (node !== f.join) group.add(node);
+		expect(() => group.release()).toThrow(/'view\/join' still depends/);
 		topology.group(f.graph).release();
 		expect(constructionOf(f.graph, "view")).toBe(owner);
 	});
@@ -600,7 +581,7 @@ describe("D161 graph construction ownership", () => {
 		// handshake threw is recorded (D161), so root holds it and releases it with its lifetime.
 		expect(root.status.output).toBe("open");
 		expect(root.deps).toEqual([a, b]);
-		expect(subscriberCountOfNode(b)).toBe(1);
+		expect(holders(b)).toBe(1);
 	});
 
 	it("releases a completed non-causal view without retaining its owner or disturbing shared sources", () => {
@@ -625,14 +606,14 @@ describe("D161 graph construction ownership", () => {
 			const owner = scope.seal(startup, [root]);
 			scope.transferToGraph(owner);
 			startConstruction(g, owner);
-			expect(subscriberCountOfNode(source)).toBe(2);
+			expect(holders(source)).toBe(2);
 			// This non-causal view has no business obligations and is explicitly ended by its owner.
 			for (const lease of owner.roots) lease.unsubscribe?.();
 			const group = topology.group(g);
 			for (const node of owner.nodes) group.add(node);
 			group.release();
 			expect(constructionOf(g, name)).toBeUndefined();
-			expect(subscriberCountOfNode(source)).toBe(1);
+			expect(holders(source)).toBe(1);
 		}
 		source.set(2);
 		expect(seen).toEqual([1, 2]);

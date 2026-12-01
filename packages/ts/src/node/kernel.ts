@@ -193,8 +193,6 @@ export interface KNode {
 	readonly created: number;
 	readonly name: string | undefined;
 	readonly factory: string | undefined;
-	/** Graph-layer topology hook (D145): called when the current dependencies change. */
-	onDepsChanged: ((prev: readonly KNode[], next: readonly KNode[]) => void) | undefined;
 }
 
 type Req = (() => void) & { askedIn?: number; by?: KNode | null; batchToken?: object };
@@ -446,7 +444,6 @@ export function makeKNode(k: Kernel, spec: MakeNodeSpec): KNode {
 		created: k.created++,
 		name: spec.name,
 		factory: spec.factory,
-		onDepsChanged: undefined,
 	};
 	return n;
 }
@@ -600,10 +597,8 @@ function* closeTask(n: KNode): Task {
 		release(dep, sub);
 		yield;
 	}
-	const prev = n.deps;
 	n.deps = n.declaredDeps;
 	n.inputs = n.deps.map(freshInput);
-	if (prev !== n.deps) n.onDepsChanged?.(prev, n.deps);
 	const { cleanup } = lifetime;
 	lifetime.cleanup = null;
 	if (cleanup) runCleanup(n, cleanup);
@@ -622,11 +617,9 @@ function* activateTask(n: KNode): Task {
 	openLifetime(n);
 	if (n.seedDeps !== null) {
 		const k = n.kernel;
-		const prev = n.deps;
 		n.deps = n.seedDeps.map((id) => k.resolveId?.(id) as KNode);
 		n.inputs = n.deps.map(freshInput);
 		n.seedDeps = null;
-		n.onDepsChanged?.(prev, n.deps);
 	}
 	for (let i = 0; i < n.deps.length; i++) {
 		const dep = n.deps[i] as KNode;
@@ -1052,7 +1045,6 @@ function replaceNode(n: KNode, deps: KNode[], spec: ReplaceSpec): void {
 		old.open = false;
 		old.controller?.abort();
 	}
-	const prevDeps = n.deps;
 	if (!old) n.deps = []; // inactive or ended: no connection is held
 	exchange(n, deps);
 	if (old?.cleanup) runCleanup(n, old.cleanup);
@@ -1072,7 +1064,6 @@ function replaceNode(n: KNode, deps: KNode[], spec: ReplaceSpec): void {
 		pending: false,
 	});
 	n.pendingDeps.clear();
-	if (prevDeps !== deps) n.onDepsChanged?.(prevDeps, deps);
 	if (!n.active) return;
 	openLifetime(n);
 	n.inputs = deps.map((d) => snapshotInput(d));
@@ -1100,9 +1091,7 @@ function replaceNode(n: KNode, deps: KNode[], spec: ReplaceSpec): void {
 // ---- Rewire (R-request-order@7) --------------------------------------------------------------
 
 function rewireNode(n: KNode, deps: KNode[]): void {
-	const prev = n.deps;
 	const added = exchange(n, deps);
-	n.onDepsChanged?.(prev, n.deps);
 	if (added.some((i) => (n.inputs[i] as Input).frames.length > 0)) settle(n);
 }
 
@@ -1312,15 +1301,6 @@ export function status(n: KNode): KStatus {
 		output: !n.ended ? "open" : n.ended[0] === "COMPLETE" ? "completed" : "errored",
 		lifecycle: n.lifetime && !n.lifetime.open ? "closing" : n.active ? "active" : "inactive",
 	};
-}
-
-/**
- * TRANSITIONAL (graphrefly-ts:D193 (1), (6)): how many subscribers and dependents hold the node,
- * read by the graph layer's helper release before it lets a node go. Removed with that release by
- * the end of phase 3 of graphrefly-ts:D817-KERNEL-REPORT-TS; nothing else may read it.
- */
-export function subscriberCount(n: KNode): number {
-	return n.subs.length;
 }
 
 /** Per current dependency, whether it was replaced and the function has not run since. */

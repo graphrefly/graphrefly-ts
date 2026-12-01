@@ -1,7 +1,6 @@
 import type { Ctx } from "../ctx/types.js";
 import { kOf, request } from "./kernel.js";
 import type { Node } from "./node.js";
-import { nodeOwnerForGraphUse } from "./runtime-accessors.js";
 
 /** What each lifetime has asked its node's dependencies to become, by `rewireBy`. */
 const plannedDeps = new WeakMap<AbortSignal, Node<unknown>[]>();
@@ -71,7 +70,6 @@ export function attachableInput(): AttachableInput {
 		},
 		attach(source) {
 			const target = bound();
-			nodeOwnerForGraphUse(source, "rewire"); // a released source is refused (D122)
 			const core = kOf(target).kernel;
 			if (kOf(source).kernel !== core)
 				throw new Error(

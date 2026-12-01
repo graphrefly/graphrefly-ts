@@ -13,19 +13,9 @@ import { map } from "../graph/operators.js";
 import { renderSnapshot } from "../graph/render.js";
 import { type MessageBusCommand, messageBus, toTopic } from "../messaging/index.js";
 import { attachMessageBusCommandSource } from "../messaging/internal.js";
-import { kernelOfNode, type Node, type StateNode } from "../node/node.js";
-import { ColdNodeAcquisitionError } from "../node/owned-acquisition.js";
+import type { Node, StateNode } from "../node/node.js";
 import * as runtimeAccessors from "../node/runtime-accessors.js";
-import {
-	checkpointStateOfNode,
-	getNodeOwner,
-	isNodeActiveForRelease,
-	isNodeRuntimeQuiescentForRelease,
-	isNodeRuntimeReleased,
-	releaseRuntimeOfNode,
-	subscriberCountOfNode,
-} from "../node/runtime-accessors.js";
-import { relayFirst } from "./helpers/relay.js";
+import { checkpointStateOfNode, getNodeOwner } from "../node/runtime-accessors.js";
 
 afterEach(() => vi.restoreAllMocks());
 const idle: NodeFn = () => {};
@@ -43,7 +33,9 @@ function pending(bus: ReturnType<typeof messageBus>) {
 }
 
 describe("D167 issued runtime identity and lifecycle", () => {
-	it("rejects graph use from release hooks while runtime access is still open", () => {
+	it("a release hook finds the node unregistered, its handle holding no released state", () => {
+		// graphrefly-ts:D193 (1), the user's decision of 2026-11-30: a release is graph-layer
+		// bookkeeping; the node is again an unregistered node of its graph's kernel.
 		const g = new Graph();
 		const input = g.state(2, { name: "input" });
 		let hookRan = false;
@@ -51,31 +43,28 @@ describe("D167 issued runtime identity and lifecycle", () => {
 		const stop = observeTopology(g, "input").subscribe((event) => {
 			if (event.kind !== "node-released") return;
 			hookRan = true;
+			expect(g.find("input")).toBeUndefined();
+			expect(getNodeOwner(input)).toBeUndefined();
 			expect(checkpointStateOfNode(input).cache).toBe(2);
-			expect(() => g.node([input], relayFirst, { name: "invalid" })).toThrow("has been released");
-			expect(g.find("invalid")).toBeUndefined();
 		});
 		releaseGraphNodes(g, [input]);
 		stop();
 		expect(hookRan).toBe(true);
-		expect(() => assertGraphLocalNode(g, input, "dep")).toThrow("has been released");
+		expect(() => assertGraphLocalNode(g, input, "dep")).not.toThrow();
+		expect(() => g.state(0, { name: "input" })).toThrow(/cannot be reused/);
 	});
-	it("keeps live bare access and rejects copies/prototype descendants without touching the original", () => {
-		const n = new Graph().node([], null, { initial: 3 });
+	it("keeps exact issued identity: copies and prototype descendants are not nodes", () => {
+		const g = new Graph();
+		const n = g.node([], null, { initial: 3 });
 		for (const fake of [{}, { ...n }, Object.create(n)] as Node<unknown>[]) {
 			expect(() => checkpointStateOfNode(fake)).toThrow("unknown node state");
-			expect(isNodeRuntimeReleased(fake)).toBe(false);
-			expect(isNodeRuntimeQuiescentForRelease(fake)).toBe(false);
-			expect(subscriberCountOfNode(fake)).toBe(0);
-			expect(isNodeActiveForRelease(fake)).toBe(false);
-			releaseRuntimeOfNode(fake);
+			expect(getNodeOwner(fake)).toBeUndefined();
 		}
 		expect(checkpointStateOfNode(n).cache).toBe(3);
-		releaseRuntimeOfNode(n);
-		expect(isNodeRuntimeReleased(n)).toBe(true);
-		expect(() => checkpointStateOfNode(n)).toThrow("unknown node state");
-		expect(isNodeRuntimeQuiescentForRelease(n)).toBe(false);
-		releaseRuntimeOfNode(n);
+		expect(getNodeOwner(n)).toBe(g);
+		releaseGraphNodes(g, [n]);
+		expect(checkpointStateOfNode(n).cache).toBe(3);
+		expect(getNodeOwner(n)).toBeUndefined();
 	});
 	it("keeps Graph records exact and construction maps lazy", () => {
 		const graph = new Graph();
@@ -124,31 +113,22 @@ describe("D167 known cold acquisitions", () => {
 		expect(g.find("same")).toBe(existing);
 		releaseGraphNodes(g, [existing]);
 	});
-	it("keeps original error plus residual locators when cold cleanup fails", () => {
+	it("throws the original error when a built node cannot be published; nothing is left to clean", () => {
 		const g = new Graph();
-		const cleanup = new Error("cleanup");
 		let winner: Node<unknown> | undefined;
+		let built: Node<unknown> | undefined;
 		// A winner takes the name while the node is built, so its publication fails after
-		// construction; the release of the unpublished node then throws.
+		// construction; the unpublished node is never indexed and nothing holds it.
 		const issue = runtimeAccessors.issueNodeRegistration;
 		vi.spyOn(runtimeAccessors, "issueNodeRegistration").mockImplementationOnce((node) => {
 			winner = g.state(7, { name: "same" });
+			built = node;
 			issue(node);
 		});
-		vi.spyOn(runtimeAccessors, "releaseRuntimeOfNode").mockImplementation(() => {
-			throw cleanup;
-		});
-		let caught: unknown;
-		try {
-			g.node([], idle, { name: "same" });
-		} catch (e) {
-			caught = e;
-		}
-		expect(caught).toBeInstanceOf(ColdNodeAcquisitionError);
-		expect(caught).toMatchObject({
-			cause: expect.objectContaining({ message: expect.stringMatching(/duplicate node id/) }),
-			cleanupErrors: [{ cause: cleanup, resource: "runtime", core: kernelOfNode(winner!) }],
-		});
+		expect(() => g.node([], idle, { name: "same" })).toThrow(/duplicate node id/);
+		expect(g.find("same")).toBe(winner);
+		expect(getNodeOwner(built!)).toBeUndefined();
+		expect(renderSnapshot(g).nodes).toHaveLength(1);
 		vi.restoreAllMocks();
 		releaseGraphNodes(g, [winner!]);
 	});
@@ -309,17 +289,16 @@ describe("D167 exact command binding and existing D110 batch fate", () => {
 		first();
 		expect(f.bus.commands.deps).toEqual([f.publish]);
 	});
-	it("refuses a released source before changing the bus's dependencies", () => {
+	it("attaches a released source as an unregistered node of the bus's graph", () => {
+		// graphrefly-ts:D193 (1), 2026-11-30: a released node holds no released state, so the
+		// attach takes it like any unregistered node of the same graph.
 		const f = busFixture();
 		const source = f.graph.node<MessageBusCommand>([], null);
-		const subscribe = vi.spyOn(source, "subscribe");
-		// A node released from its graph cannot be attached: the refusal comes before any change,
-		// so the bus keeps the dependencies it had (graphrefly-ts:D193 (6): the graph layer checks
-		// release; the kernel never sees the released node).
 		releaseGraphNodes(f.graph, [source]);
-		expect(() => attachMessageBusCommandSource(f.graph, f.bus, source)).toThrow(/released/);
+		const detach = attachMessageBusCommandSource(f.graph, f.bus, source);
+		expect(f.bus.commands.deps).toEqual([f.publish, source]);
+		detach();
 		expect(f.bus.commands.deps).toEqual([f.publish]);
-		expect(subscribe).not.toHaveBeenCalled();
 	});
 	it("public toTopic release survives a rolled-back remove", () => {
 		const f = busFixture();

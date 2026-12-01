@@ -2,12 +2,7 @@ import type { NodeFn } from "../ctx/types.js";
 import { assertLocalName } from "../node/naming.js";
 import type { Node, StateNode } from "../node/node.js";
 import { terminalOfNode } from "../node/node.js";
-import {
-	cleanupNodeAcquisition,
-	type NodeAcquisition,
-	type RuntimeReleaseFailure,
-} from "../node/owned-acquisition.js";
-import { isNodeRuntimeReleased, runtimeReleaseFailuresOfNode } from "../node/runtime-accessors.js";
+import type { NodeAcquisition } from "../node/owned-acquisition.js";
 import type { RenderSnapshot } from "./describe.js";
 import type { Graph } from "./graph.js";
 import { type GraphLifecycleRegistrar, graphRegistrations } from "./graph-lifecycle.js";
@@ -59,7 +54,6 @@ export class ColdConstructionError extends Error {
 		readonly cleanupErrors: readonly {
 			readonly resource: string;
 			readonly cause: unknown;
-			readonly core?: RuntimeReleaseFailure["core"];
 		}[],
 	) {
 		super(
@@ -165,7 +159,6 @@ export class ConstructionScope {
 			throw new Error("node is outside construction manifest");
 		const acquired: NodeAcquisition = {
 			name,
-			core: undefined,
 			node: undefined,
 			registered: false,
 		};
@@ -269,53 +262,18 @@ export class ConstructionScope {
 		if (this.phase === "transferred")
 			throw new Error("cannot cold-abort an owned running instance");
 		this.phase = "aborted";
+		// D161/D167: the registered cold nodes are unregistered through the graph's release, the
+		// same graph-layer path as topology.group (graphrefly-ts:D193 (1)); its refusal (an outside
+		// dependent or holder, or mid-wave) is the one residual, under the construction's name. An
+		// acquired node never registered needs nothing: the graph never indexed it, nothing holds
+		// it, and the kernel keeps no release state.
 		const errors: Array<ColdConstructionError["cleanupErrors"][number]> = [];
-		const attempt = (
-			resource: string,
-			cleanup: () => void,
-			locator: Partial<RuntimeReleaseFailure> = {},
-		) => {
-			try {
-				cleanup();
-			} catch (error) {
-				errors.push({ ...locator, resource, cause: error });
-			}
-		};
 		const registered = this.acquisitions.filter((a) => a.registered).map((a) => a.node!);
-		attempt(this.manifest.name, () =>
-			this.registrar.releaseNodes(registered, { reason: "cold construction failure" }),
-		);
-		for (const a of this.acquisitions) {
-			if (a.registered) continue; // Graph release preserves external dependency safety, even on failure.
-			for (const failure of cleanupNodeAcquisition(a)) {
-				if (a.node === undefined || runtimeReleaseFailuresOfNode(a.node) === undefined)
-					errors.push({ ...failure, resource: `${a.name}:${failure.resource}` });
-			}
+		try {
+			this.registrar.releaseNodes(registered, { reason: "cold construction failure" });
+		} catch (error) {
+			errors.push({ resource: this.manifest.name, cause: error });
 		}
-		const detailed = this.acquisitions.flatMap((a) =>
-			a.node === undefined
-				? []
-				: (runtimeReleaseFailuresOfNode(a.node) ?? []).map((failure) => ({
-						...failure,
-						resource: `${a.name}:${failure.resource}`,
-					})),
-		);
-		if (detailed.length > 0) {
-			const nodesWithFailures = new Set(
-				this.acquisitions
-					.filter((a) => a.node !== undefined && runtimeReleaseFailuresOfNode(a.node))
-					.map((a) => a.name),
-			);
-			for (let i = errors.length - 1; i >= 0; i--) {
-				if (
-					errors[i]!.resource === this.manifest.name ||
-					nodesWithFailures.has(errors[i]!.resource)
-				)
-					errors.splice(i, 1);
-			}
-			for (const error of detailed) errors.push(error);
-		}
-
 		throw new ColdConstructionError(this.manifest.name, cause, Object.freeze(errors));
 	}
 }
@@ -377,11 +335,4 @@ export function startConstruction(graph: Graph, owner: OwnedConstruction): void 
 /** Read-only maintainer resource locator; not a policy or admission input. */
 export function constructionOf(graph: Graph, name: string): OwnedConstruction | undefined {
 	return graphRegistrations.get(graph)?.existingConstructions?.get(name);
-}
-
-/** Test/maintainer assertion: does not infer business lifecycle completion or dispose an instance. */
-export function constructionResourcesReleased(owner: OwnedConstruction): boolean {
-	return owner.nodes.every(
-		(node) => isNodeRuntimeReleased(node) && !runtimeReleaseFailuresOfNode(node),
-	);
 }

@@ -11,7 +11,6 @@ import { describe, expect, it } from "vitest";
 import type { Ctx } from "../ctx/types.js";
 import { graph } from "../graph/graph.js";
 import type { Node } from "../node/node.js";
-import { subscriberCountOfNode } from "../node/runtime-accessors.js";
 import type { Wave } from "../protocol/messages.js";
 import { arraySink, collect } from "./helpers/collect.js";
 
@@ -397,7 +396,7 @@ describe("C-11: a node rewires itself from its function, for its lifetime", () =
 		expect(out.at(-1)).toEqual([["PENDING"], ["DATA", 1]]);
 		s.set("b");
 		expect(op.deps).toEqual([s, inners.get("b")]);
-		expect(subscriberCountOfNode(innerA)).toBe(0);
+		expect(innerA.status.lifecycle).toBe("inactive");
 		expect(op.cache).toBe(1); // OP keeps its value across the rewires
 		stop();
 		// The lifetime closed: back on the declared [S].

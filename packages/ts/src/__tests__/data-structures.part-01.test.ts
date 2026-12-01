@@ -572,13 +572,18 @@ describe("reactiveMap (D60 #3) — lazy TTL + LRU + delete-reason", () => {
 		]);
 		expect(m.select(isEven)).toBe(view);
 		expect(() => m.select(null as never)).toThrow(TypeError);
+		const viewIds = g
+			.describe()
+			.map((n) => n.id)
+			.filter((id) => [view.delta, view.snapshot, view.request].includes(g.find(id) as never));
 		// A graph releases a view's node group only when it is quiescent (D124).
 		deltaMsgs.stop();
 		snapshotMsgs.stop();
 		view.dispose();
 		expect(m.select(isEven)).not.toBe(view);
-		expect(() => view.delta.subscribe(() => {})).toThrow(/released from its graph lifecycle/);
-		expect(() => demand(view.request)).toThrow(/released from its graph lifecycle/);
+		// The view's nodes left the graph's index; their handles hold no released state (D193 (1)).
+		expect(viewIds).toHaveLength(3);
+		for (const id of viewIds) expect(g.find(id)).toBeUndefined();
 	});
 
 	it("select snapshot predicate failures surface as ERROR waves", () => {

@@ -478,7 +478,6 @@ describe("reactiveLog (D60 #5) — incremental view/scan + SENTINEL reject + dec
 		expect(() => g.node([], null, { name: "log/page/delta" })).toThrow(
 			/released and cannot be reused/,
 		);
-		expect(() => page.delta.subscribe(() => {})).toThrow(/released from its graph lifecycle/);
 	});
 
 	it("page viewCache evicts only memo refs, not live D121 view nodes", () => {

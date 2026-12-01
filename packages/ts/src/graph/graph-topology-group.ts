@@ -48,6 +48,13 @@ export interface TopologyGroup {
 		deps: readonly Node<TIn>[],
 		opts?: SugarOpts<TOut>,
 	): Node<TOut>;
+	/**
+	 * Unregister every member from the graph: find, describe and checkpoint no longer give them,
+	 * their ids are never reused, and observeTopology sends node-released for each. Refused, with
+	 * nothing changed, mid-wave, while a member is active (held from outside the group) and while
+	 * a registered node outside the group depends on a member. A member's handle holds no released
+	 * state: it stays an ordinary, now unregistered, node of the graph.
+	 */
 	release(opts?: TopologyGroupReleaseOptions): void;
 }
 

@@ -867,7 +867,11 @@ describe("D498 wireBridgeProtobuf focused helper", () => {
 			from: "bridge/protobuf/inboundDecoded",
 			to: "bridge/inbound",
 		});
-		expect(() => asState(protobuf.inboundBytes).set(canonicalInboundBytes())).toThrow(/released/);
+		// graphrefly-ts:D193 (1), 2026-11-30: the released handle takes the write, which no longer
+		// reaches the bridge.
+		const before = dataMessages(inbound).length;
+		asState(protobuf.inboundBytes).set(canonicalInboundBytes());
+		expect(dataMessages(inbound)).toHaveLength(before);
 
 		bridge.inbound.set(
 			wireBridgeEnvelope<WireBridgeProtobufData>({

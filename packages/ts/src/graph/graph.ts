@@ -1,4 +1,3 @@
-import { nodeOwnerForGraphUse, runtimeReleaseFailuresOfNode } from "../node/runtime-accessors.js";
 import type { OwnedConstruction } from "./construction-scope.js";
 
 /**
@@ -29,9 +28,6 @@ import {
 	getNodeOwner,
 	hostOfKernel,
 	hostWithDeps,
-	isNodeActiveForRelease,
-	isNodeRuntimeQuiescentForRelease,
-	isNodeRuntimeReleased,
 	kernelOfHost,
 	makeNode,
 	Node,
@@ -40,18 +36,11 @@ import {
 	nodeDefinition,
 	nodeReplace,
 	type OperatorHost,
-	releaseRuntimeOfNode,
 	StateNode,
 	setGraphNodeIdResolver,
 	setNodeOwner,
-	setNodeTopologyDepsChangedObserver,
-	subscriberCountOfNode,
 } from "../node/node.js";
-import {
-	constructionAcquisitions,
-	failNodeAcquisition,
-	type NodeAcquisition,
-} from "../node/owned-acquisition.js";
+import { constructionAcquisitions, type NodeAcquisition } from "../node/owned-acquisition.js";
 import type { NodeDefinition, NodeSeed, ReplaceOptions } from "../node/types.js";
 import { errorPayload, SENTINEL } from "../protocol/messages.js";
 import { normalizeTopologyMeta } from "./blueprint.js";
@@ -132,7 +121,7 @@ function nodeOwner(n: Node<unknown>): Graph | undefined {
 }
 
 export function assertGraphLocalNode(owner: Graph, n: Node<unknown>, label: string): void {
-	const existing = nodeOwnerForGraphUse(n, label);
+	const existing = nodeOwner(n);
 	if (existing !== undefined && existing !== owner) {
 		throw new Error(
 			`${label} belongs to a different graph; cross-graph deps require a wire bridge`,
@@ -227,9 +216,6 @@ export class Graph {
 			}
 			this._profileFn(n);
 			return n;
-		} catch (cause) {
-			if (supplied !== undefined || acquired.registered) throw cause;
-			failNodeAcquisition(acquired, cause);
 		} finally {
 			constructionAcquisitions.delete(nodeOpts);
 		}
@@ -273,7 +259,6 @@ export class Graph {
 		setNodeOwner(n as Node<unknown>, this);
 		this._byId.set(id, n as Node<unknown>);
 		if (acquired !== undefined) acquired.registered = true;
-		setNodeTopologyDepsChangedObserver(n as Node<unknown>, emitRegisteredDepsChanged);
 		const seqMatch = /#(\d+)$/.exec(id);
 		if (seqMatch) this._seq = Math.max(this._seq, Number(seqMatch[1]) + 1);
 		this._emitTopologyNodeRegistered(n as Node<unknown>);
@@ -341,91 +326,73 @@ export class Graph {
 		const childPath = id.slice(separator + 2);
 		return this._mounts.find((mount) => mount.at === mountPath)?.graph.find(childPath);
 	}
+	/**
+	 * D122/D124/D152, graphrefly-ts:D193 (1) and the user's decision of 2026-11-30: releasing a node
+	 * group is graph-layer bookkeeping only. The graph removes the nodes from its index, keeps their
+	 * ids retired and sends node-released; the kernel holds no release state and the handles stay
+	 * ordinary nodes of the kernel, now unregistered. Nodes not registered here are skipped.
+	 *
+	 * Refused, with nothing changed: while a registered node outside the group depends on a member;
+	 * mid-wave (the kernel is not between waves); and while a member is active. The last replaces a
+	 * count of each member's subscribers less those from active members, and refuses the same
+	 * cases. At a wave boundary a node is active exactly while it has a subscriber or an active
+	 * dependent (R-lifetime: the first subscriber activates it, the last one leaving deactivates
+	 * it). So a member held from outside the group (a subscriber, or an active node that is not a
+	 * member) is active, and the count refused it. Conversely, if some member is active, follow
+	 * active dependents inside the group upward: dependencies have no cycles, so the walk ends at
+	 * an active member with no active member depending on it, and that member is held from outside,
+	 * which the count refused. When no member is active nothing outside holds the group.
+	 */
 	// biome-ignore lint/correctness/noUnusedPrivateClassMembers: accessed through the checked internal runtime host.
 	private _releaseNodes(nodes: readonly Node<unknown>[], _opts: { reason?: string } = {}): void {
-		const seen = new Set<Node<unknown>>();
-		const entries: Array<{ node: Node<unknown>; entry: Entry }> = [];
-		for (const node of nodes) {
-			if (seen.has(node)) continue;
-			seen.add(node);
+		const entries: Entry[] = [];
+		for (const node of new Set(nodes)) {
 			const entry = this._entries.get(node);
-			if (entry === undefined) continue;
-			entries.push({ node, entry });
+			if (entry !== undefined) entries.push(entry);
 		}
-		const releaseSet = new Set(entries.map(({ node }) => node));
-		const releaseIds = new Map(entries.map(({ node, entry }) => [node, entry.id] as const));
+		if (entries.length === 0) return;
+		const releaseIds = new Map(entries.map((entry) => [entry.node, entry.id] as const));
 		for (const entry of this._entries.values()) {
-			if (releaseSet.has(entry.node)) continue;
+			if (releaseIds.has(entry.node)) continue;
 			for (const dep of entry.node.deps) {
-				if (!releaseSet.has(dep)) continue;
-				const depId = releaseIds.get(dep) ?? dep.name ?? dep.factory ?? "released node";
+				const depId = releaseIds.get(dep);
+				if (depId === undefined) continue;
 				throw new Error(
 					`graph: cannot release node group; '${entry.id}' still depends on '${depId}' (D122)`,
 				);
 			}
 		}
-		let internalSubscriberCounts: Map<Node<unknown>, number> | undefined;
-		for (const { node, entry } of entries) {
-			if (!isNodeRuntimeQuiescentForRelease(node)) {
-				throw new Error(
-					`graph: cannot release node group; '${entry.id}' is not runtime-quiescent (D124)`,
-				);
-			}
-			// D124: count once in this read-only release attempt; retain ordered guard errors.
-			if (internalSubscriberCounts === undefined && entries.length > 1) {
-				internalSubscriberCounts = new Map();
-				for (const { node: dependent } of entries) {
-					if (!isNodeActiveForRelease(dependent)) continue;
-					for (const dep of dependent.deps) {
-						if (dep !== dependent && releaseSet.has(dep)) {
-							internalSubscriberCounts.set(dep, (internalSubscriberCounts.get(dep) ?? 0) + 1);
-						}
-					}
-				}
-			}
-			const internalSubscribers = internalSubscriberCounts?.get(node) ?? 0;
-			if (subscriberCountOfNode(node) > internalSubscribers) {
-				throw new Error(
-					`graph: cannot release node group; '${entry.id}' still has live subscribers (D124)`,
-				);
-			}
+		if (!idle(this._core))
+			throw new Error("graph: cannot release node group mid-wave; release it between waves (D124)");
+		const active = entries.filter((entry) => entry.node.status.lifecycle !== "inactive");
+		if (active.length > 0) {
+			// Name a member held from outside: one no active member depends on (see above).
+			const held =
+				active.find((entry) => !active.some((other) => other.node.deps.includes(entry.node))) ??
+				active[0]!;
+			throw new Error(
+				`graph: cannot release node group; '${held.id}' still has live subscribers (D124)`,
+			);
 		}
 		const releasedEvents =
 			this._topologyObservers.size === 0
 				? []
-				: entries.map(({ node, entry }) => ({
+				: entries.map((entry) => ({
 						path: entry.id,
 						factory: entry.factory,
-						deps: this._topologyDeps(node.deps),
+						deps: this._topologyDeps(entry.node.deps),
 					}));
-		for (const { node, entry } of entries) {
-			this._entries.delete(node);
+		for (const entry of entries) {
+			this._entries.delete(entry.node);
 			this._byId.delete(entry.id);
 			this._retiredIds.add(entry.id);
+			setNodeOwner(entry.node, undefined);
 		}
-		let releaseError: unknown;
-		let releaseFailed = false;
-		for (const { node } of entries) {
-			try {
-				releaseRuntimeOfNode(node);
-			} catch (error) {
-				if (!releaseFailed) releaseError = error;
-				releaseFailed = true;
-			}
-		}
-		if (!releaseFailed) {
-			const constructions = graphRegistrations.get(this)!.existingConstructions;
-			for (const [name, owner] of constructions ?? []) {
-				if (
-					owner.nodes.every(
-						(node) => isNodeRuntimeReleased(node) && !runtimeReleaseFailuresOfNode(node),
-					)
-				)
-					constructions!.delete(name);
-			}
-		}
+		// D161: a construction whose nodes are all unregistered owns nothing in this graph.
+		const constructions = graphRegistrations.get(this)!.existingConstructions;
+		for (const [name, owner] of constructions ?? [])
+			if (owner.nodes.every((node) => !this._entries.has(node))) constructions!.delete(name);
 		for (const event of releasedEvents) this._emitTopologyNodeReleased(event);
-		if (releaseFailed) throw releaseError;
 	}
 
 	// ── 8 verbs (core: node/state/batch + sugar: producer/derived/effect/mount) ──
@@ -703,23 +670,6 @@ export class Graph {
 			seq: this._clock++,
 		});
 	}
-	// biome-ignore lint/correctness/noUnusedPrivateClassMembers: accessed through the checked internal runtime host.
-	private _emitTopologyDepsChanged(
-		node: Node<unknown>,
-		prevDeps: readonly Node<unknown>[],
-		nextDeps: readonly Node<unknown>[],
-	): void {
-		if (this._topologyObservers.size === 0) return;
-		const entry = this._entries.get(node);
-		if (entry === undefined) return;
-		this._emitTopologyEvent({
-			kind: "deps-changed",
-			path: entry.id,
-			prevDeps: this._topologyDeps(prevDeps),
-			deps: this._topologyDeps(nextDeps),
-			seq: this._clock++,
-		});
-	}
 	private _emitTopologyNodeReleased(event: {
 		path: string;
 		factory: string;
@@ -773,9 +723,6 @@ export class Graph {
 			kind: event.kind,
 			path: prefixTopologyPath(mountPath, event.path),
 			deps: event.deps.map((dep) => prefixTopologyPath(mountPath, dep)),
-			...(event.prevDeps !== undefined
-				? { prevDeps: event.prevDeps.map((dep) => prefixTopologyPath(mountPath, dep)) }
-				: {}),
 			...(event.factory !== undefined ? { factory: event.factory } : {}),
 			seq: this._clock++,
 		});
@@ -1205,6 +1152,15 @@ setGraphNodeIdResolver((owner, node) => {
 			);
 });
 
+/**
+ * @internal Whether `node` is registered in its graph: false for a node its graph released and for
+ * an unregistered helper (a graph-layer lookup; the node holds no released state).
+ */
+export function isRegisteredGraphNode(node: Node<unknown>): boolean {
+	const graph = nodeOwner(node);
+	return graph !== undefined && (graph as unknown as GraphRuntimeHost)._entries.has(node);
+}
+
 /** @internal D122 graph-owned ephemeral node-group release. */
 export function releaseGraphNodes(
 	graph: Graph,
@@ -1284,11 +1240,6 @@ interface GraphRuntimeHost {
 	_ensureMountedTopologyForwarders(): void;
 	_emitTopologyMountChanged(at: string): void;
 	_releaseMountedTopologyForwarders(): void;
-	_emitTopologyDepsChanged(
-		node: Node<unknown>,
-		prev: readonly Node<unknown>[],
-		deps: readonly Node<unknown>[],
-	): void;
 	_createRegistered<T, N extends Node<T> = Node<T>>(
 		factory: string,
 		deps: readonly Node<unknown>[],
@@ -1452,14 +1403,4 @@ class GraphRegistration implements GraphLifecycleRegistrar {
 		);
 	}
 }
-function emitRegisteredDepsChanged(
-	node: Node<unknown>,
-	prev: readonly Node<unknown>[],
-	deps: readonly Node<unknown>[],
-): void {
-	const graph = nodeOwner(node);
-	if (graph !== undefined)
-		(graph as unknown as GraphRuntimeHost)._emitTopologyDepsChanged(node, prev, deps);
-}
-
 export { StateNode };

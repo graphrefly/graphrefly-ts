@@ -5,14 +5,13 @@
  * checkpoint captures it. Within a lifetime the runtime's private state is the working copy: the
  * setup seeds it from the ledger only when the lifetime has none (a restored working copy is newer
  * than the ledger), and the lifetime's cleanup writes it back, a queued request that lands before
- * any later lifetime starts. A ledger released with its graph has nothing to keep.
+ * any later lifetime starts. A ledger its graph no longer registers (released) has nothing to keep.
  */
 
 import type { Ctx } from "../ctx/types.js";
 
 import type { Node, StateNode } from "../node/node.js";
-import { isNodeRuntimeReleased } from "../node/runtime-accessors.js";
-import type { Graph } from "./graph.js";
+import { type Graph, isRegisteredGraphNode } from "./graph.js";
 
 export interface DeclaredLedger<S> {
 	/** The ledger state; declare it as one of the runtime's dependencies. */
@@ -39,7 +38,7 @@ export function declaredLedger<S>(
 				ctx.state.set(copyOf((ctx.deps[ledgerIndex].value as S | undefined) ?? opts.initial()));
 			return () => {
 				const state = ctx.state.get<S>();
-				if (state !== undefined && !isNodeRuntimeReleased(ledger as Node<unknown>))
+				if (state !== undefined && isRegisteredGraphNode(ledger as Node<unknown>))
 					ledger.set(copyOf(state));
 			};
 		},

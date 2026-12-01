@@ -1,13 +1,12 @@
 /** D651 focused keyed rate-limit contracts and graph-visible admission correlation. */
 import type { Ctx, NodeFn } from "../ctx/types.js";
 import { eachInputArray } from "../graph/each-input-array.js";
-import type { Graph } from "../graph/graph.js";
+import { type Graph, isRegisteredGraphNode } from "../graph/graph.js";
 import { moduleName } from "../graph/module-naming.js";
 import type { GraphRecipeFactory } from "../graph/restore.js";
 import { compoundTupleKey } from "../identity.js";
 import { strictCanonicalJsonBytes, strictJsonCodec } from "../json/codec.js";
 import { type Node, StateNode } from "../node/node.js";
-import { isNodeRuntimeReleased } from "../node/runtime-accessors.js";
 
 const textDecoder = new TextDecoder();
 const textEncoder = new TextEncoder();
@@ -1074,8 +1073,8 @@ function keyedRateLimitRuntimeBuild(
 			);
 		return () => {
 			const state = ctx.state.get<KeyedRateLimitRuntimeState>();
-			// A ledger released with its graph has nothing to keep.
-			if (state !== undefined && !isNodeRuntimeReleased(ledger as Node<unknown>))
+			// A ledger its graph no longer registers (released) has nothing to keep.
+			if (state !== undefined && isRegisteredGraphNode(ledger as Node<unknown>))
 				ledger.set(copyRuntimeState(state));
 		};
 	};

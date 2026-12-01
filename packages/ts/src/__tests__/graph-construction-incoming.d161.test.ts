@@ -7,11 +7,9 @@ import { renderSnapshot } from "../graph/render.js";
 import * as topology from "../graph/topology.js";
 import type { Kernel } from "../node/kernel.js";
 import { Node } from "../node/node.js";
-import { releaseRuntimeOfNode } from "../node/runtime-accessors.js";
 import { relayFirst } from "./helpers/relay.js";
 
 const graphs: Graph[] = [];
-const bare: Node<unknown>[] = [];
 const stops: Array<() => void> = [];
 
 function graph() {
@@ -23,7 +21,6 @@ function graph() {
 function hidden(g: Graph, deps: Node<unknown>[] = []) {
 	const core = (g as unknown as { _core: Kernel })._core;
 	const n = new Node(core, deps, deps.length === 0 ? null : relayFirst, { factory: "hidden" });
-	bare.push(n);
 	return n;
 }
 function fixture(g = graph()) {
@@ -48,7 +45,6 @@ afterEach(() => {
 		});
 		releaseGraphNodes(g, nodes);
 	}
-	for (const n of bare.splice(0)) releaseRuntimeOfNode(n);
 });
 
 describe("D161 B1 incoming inspection", () => {
@@ -117,6 +113,6 @@ describe("D161 B1 incoming inspection", () => {
 	it("rejects a released acquired member instead of returning an empty successful snapshot", () => {
 		const f = fixture();
 		releaseGraphNodes(f.g, [f.root]);
-		expect(() => f.scope.readIncoming()).toThrow(/released from its graph lifecycle/);
+		expect(() => f.scope.readIncoming()).toThrow(/not a registered graph node/);
 	});
 });

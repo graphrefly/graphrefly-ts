@@ -21,25 +21,15 @@ import {
 	subscribe,
 	terminalValue,
 } from "./kernel.js";
-import {
-	constructionAcquisitions,
-	failNodeAcquisition,
-	type NodeAcquisition,
-} from "./owned-acquisition.js";
-import { assertNodeNotReleased, issueNodeRegistration } from "./runtime-accessors.js";
+import { constructionAcquisitions } from "./owned-acquisition.js";
+import { issueNodeRegistration } from "./runtime-accessors.js";
 import type { NodeDefinition, NodeOptions, ReplaceOptions, Status } from "./types.js";
 
 export {
 	checkpointStateOfNode,
 	getNodeOwner,
-	isNodeActiveForRelease,
-	isNodeRuntimeQuiescentForRelease,
-	isNodeRuntimeReleased,
-	releaseRuntimeOfNode,
 	setGraphNodeIdResolver,
 	setNodeOwner,
-	setNodeTopologyDepsChangedObserver,
-	subscriberCountOfNode,
 } from "./runtime-accessors.js";
 export type { NodeCheckpointState, NodeOptions, NodeSeed, Status } from "./types.js";
 
@@ -77,40 +67,34 @@ export class Node<T = unknown> {
 		// one is a state and has no dependencies.
 		if (fn === null && deps.length > 0)
 			throw new TypeError("node: a node with dependencies needs a function (R-node)");
-		const suppliedAcquisition = constructionAcquisitions.get(opts);
-		const acquisition: NodeAcquisition = suppliedAcquisition ?? { name: "bare node" };
+		// D161: a graph's construction accounting learns which node its acquisition built.
+		const acquisition = constructionAcquisitions.get(opts);
 		constructionAcquisitions.delete(opts);
-		try {
-			for (const d of deps)
-				if (kOf(d).kernel !== kernel)
-					throw new Error(
-						"node: dependencies belong to different graphs; cross-graph deps require a wire bridge (R-graph-domain)",
-					);
-			const record = makeKNode(kernel, {
-				node: this as Node<unknown>,
-				kind: fn === null ? "state" : "node",
-				deps: deps.map(kOf),
-				fn,
-				id: opts.id ?? opts.name,
-				complete: opts.complete,
-				error: opts.error,
-				invalidate: opts.invalidate,
-				quiet: opts.quiet,
-				setup: opts.setup,
-				recipe: opts.recipe,
-				initial: opts.initial,
-				seed: opts.seed,
-				name: opts.name,
-				factory: opts.factory,
-			});
-			bindKNode(this as Node<unknown>, record);
-			acquisition.core = kernel;
-			issueNodeRegistration(this as Node<unknown>);
-			acquisition.node = this as Node<unknown>;
-		} catch (cause) {
-			if (suppliedAcquisition !== undefined) throw cause; // D161 owner retains this journal.
-			failNodeAcquisition(acquisition, cause);
-		}
+		for (const d of deps)
+			if (kOf(d).kernel !== kernel)
+				throw new Error(
+					"node: dependencies belong to different graphs; cross-graph deps require a wire bridge (R-graph-domain)",
+				);
+		const record = makeKNode(kernel, {
+			node: this as Node<unknown>,
+			kind: fn === null ? "state" : "node",
+			deps: deps.map(kOf),
+			fn,
+			id: opts.id ?? opts.name,
+			complete: opts.complete,
+			error: opts.error,
+			invalidate: opts.invalidate,
+			quiet: opts.quiet,
+			setup: opts.setup,
+			recipe: opts.recipe,
+			initial: opts.initial,
+			seed: opts.seed,
+			name: opts.name,
+			factory: opts.factory,
+		});
+		bindKNode(this as Node<unknown>, record);
+		issueNodeRegistration(this as Node<unknown>);
+		if (acquisition !== undefined) acquisition.node = this as Node<unknown>;
 	}
 
 	get cache(): T | undefined {
@@ -142,7 +126,6 @@ export class Node<T = unknown> {
 	 * a wave it waits for the wave to end. Returns the unsubscribe.
 	 */
 	subscribe(sink: Sink): () => void {
-		assertNodeNotReleased(this as Node<unknown>, "subscribe");
 		return subscribe(kOf(this as Node<unknown>), sink);
 	}
 }
@@ -277,7 +260,6 @@ export function nodeReplace(
 	fn: NodeFn,
 	opts: ReplaceOptions = {},
 ): void {
-	assertNodeNotReleased(node, "replace");
 	const n = kOf(node);
 	for (const d of deps)
 		if (kOf(d).kernel !== n.kernel)
@@ -322,25 +304,21 @@ export class StateNode<T> extends Node<T> {
 	 * function as a value, wrap it: `set(() => fn)`.
 	 */
 	set(v: T | ((prev: T | undefined) => T)): void {
-		assertNodeNotReleased(this as Node<unknown>, "set");
 		hostSet(kOf(this as Node<unknown>), v);
 	}
 
 	/** Host input (R-invalidation): drop the retained value; effective only while one is held. */
 	invalidate(): void {
-		assertNodeNotReleased(this as Node<unknown>, "invalidate");
 		hostInput(kOf(this as Node<unknown>), ["INVALIDATE"], "invalidate");
 	}
 
 	/** Host input (R-terminals): end this state with COMPLETE. */
 	complete(): void {
-		assertNodeNotReleased(this as Node<unknown>, "complete");
 		hostInput(kOf(this as Node<unknown>), ["COMPLETE"], "complete");
 	}
 
 	/** Host input (R-terminals): end this state with ERROR carrying `error`. */
 	error(error: unknown): void {
-		assertNodeNotReleased(this as Node<unknown>, "error");
 		hostInput(kOf(this as Node<unknown>), ["ERROR", error], "error");
 	}
 }

@@ -36,12 +36,10 @@ export function prefixTopologyPath(prefix: string, path: string): string {
 
 export function cloneTopologyEvent(event: TopologyEvent): TopologyEvent {
 	const deps = Object.freeze([...event.deps]);
-	const prevDeps = event.prevDeps === undefined ? undefined : Object.freeze([...event.prevDeps]);
 	return Object.freeze({
 		kind: event.kind,
 		path: event.path,
 		deps,
-		...(prevDeps !== undefined ? { prevDeps } : {}),
 		...(event.factory !== undefined ? { factory: event.factory } : {}),
 		seq: event.seq,
 	});

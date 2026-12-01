@@ -13,7 +13,6 @@
 import { describe, expect, it } from "vitest";
 import type { Ctx } from "../ctx/types.js";
 import { graph } from "../graph/graph.js";
-import { subscriberCountOfNode } from "../node/runtime-accessors.js";
 import type { Wave } from "../protocol/messages.js";
 import { arraySink, collect, types } from "./helpers/collect.js";
 
@@ -264,7 +263,7 @@ describe("C-34: terminal fanout, the ended node's lifetime closing, and acquirin
 		expect(s.cache).toBe(1);
 		expect(cleanups).toBe(1);
 		// The lifetime released T, which has no other dependent.
-		expect(subscriberCountOfNode(t)).toBe(0);
+		expect(t.status.lifecycle).toBe("inactive");
 		expect(runs).toBe(1);
 		// S never runs again.
 		expect(() => t.set(2)).not.toThrow();
