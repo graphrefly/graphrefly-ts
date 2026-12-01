@@ -15,7 +15,7 @@ import type { Ctx, CtxDep, NodeFn } from "../ctx/types.js";
 import type { Node, StateNode } from "../node/node.js";
 import type { Message } from "../protocol/messages.js";
 import type { Graph } from "./graph.js";
-import { moduleName } from "./module-naming.js";
+import { assertModuleBuild, moduleName } from "./module-naming.js";
 import type { GraphRecipeFactory } from "./restore.js";
 
 /** A lock state and the writes to it (R-pause@2): the state node is the only copy of the locks. */
@@ -120,9 +120,16 @@ export function pausable<T>(
 	opts: { readonly name?: string; readonly locks?: PauseLocks } = {},
 ): Pausable<T> {
 	const name = moduleName(graph, opts.name, "pausable");
-	const control = opts.locks ?? pauseLocks(graph, { name });
-	if ((input as unknown) === control.locks)
+	if (opts.locks !== undefined && (input as unknown) === opts.locks.locks)
 		throw new RangeError(`pausable ${name}: its inputs are distinct nodes`);
+	// Checked before any node is built: a refused build registers nothing.
+	assertModuleBuild(
+		graph,
+		opts.locks === undefined ? [name, `${name}/locks`] : [name],
+		opts.locks === undefined ? [input] : [input, opts.locks.locks],
+		`pausable ${name}`,
+	);
+	const control = opts.locks ?? pauseLocks(graph, { name });
 	const node = graph.node<T>([input as Node<unknown>, control.locks as Node<unknown>], pausableFn, {
 		name,
 		complete: "manual",
@@ -142,5 +149,18 @@ export function pausableOf<T>(graph: Graph, node: Node<T>): Pausable<T> {
 /** The restore registry entry of the pausable. */
 export const pausableRestoreDescriptor: GraphRecipeFactory<undefined> = {
 	ref: PAUSABLE_RECIPE.ref,
-	build: () => ({ fn: pausableFn }),
+	validateConfig(config) {
+		if (config !== undefined)
+			throw new Error(`restoreGraph: '${PAUSABLE_RECIPE.ref}' recipe does not accept config`);
+		return undefined;
+	},
+	build(_config, ctx) {
+		// Its inputs, as building it checks them: an input and a lock state, distinct.
+		const [input, locks] = ctx.host.deps;
+		if (ctx.host.deps.length !== 2 || input === locks)
+			throw new Error(
+				`restoreGraph: '${PAUSABLE_RECIPE.ref}' depends on an input and a lock state, distinct`,
+			);
+		return { fn: pausableFn };
+	},
 };

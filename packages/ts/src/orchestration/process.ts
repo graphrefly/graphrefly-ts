@@ -213,6 +213,10 @@ export function processBundle<
 		errors,
 		cursor,
 		dispatch(next) {
+			// After release the dispatch input is no longer in the graph: refuse rather than write
+			// where nothing reads (the group's own released flag, graph-layer bookkeeping).
+			if (topology.released)
+				throw new Error(`processBundle ${name}: dispatch refused, the process was released (D152)`);
 			dispatchInput.set(next);
 			return next;
 		},

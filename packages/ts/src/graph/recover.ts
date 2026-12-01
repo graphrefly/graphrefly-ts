@@ -23,21 +23,34 @@
 
 import type { Ctx, CtxDep } from "../ctx/types.js";
 import { Node, type OperatorHost } from "../node/node.js";
-import { type Graph, graphOfHost } from "./graph.js";
-import { INNER_REF, relay } from "./higher-order.js";
+import { type Graph, graphOfHost, hostOfGraph } from "./graph.js";
+import { freeSlotsAtClose, innerSlotCheck, placeSlot } from "./higher-order.js";
 import { moduleName } from "./module-naming.js";
-import { type Callback, callbackParts, type Operator, sendArrays } from "./operators.js";
+import {
+	type Callback,
+	callbackParts,
+	checkOperatorInputs,
+	type Operator,
+	sendArrays,
+} from "./operators.js";
 import { ownedInner, type Restartable, type RestartRetry } from "./restart.js";
 import type { Timers } from "./sources.js";
 
-/** The handler of a catchError: the Node to follow after the source's ERROR. */
+/**
+ * The handler of a catchError: the Node to follow after the source's ERROR. It is given the host of
+ * the graph the operator runs in; a handler that must be restorable (a `define()` definition) finds
+ * its nodes through `host.find(id)` and must not capture graph nodes in its closure, so that a
+ * restored catchError, run in the restored graph, finds them there.
+ */
 export type ErrorHandler<T> = (error: unknown, host: OperatorHost) => Node<T>;
 
 /**
  * catchError(handler): follow the source; at its ERROR call `handler(error)` once and follow the
  * Node it returns, which gives its snapshot, its values and its terminal (O-catchError@1). The
  * DATA that came before the ERROR, in the same wave included, stays sent; a normal COMPLETE passes
- * without the handler. It switches at most once: a second fallback is a second catchError.
+ * without the handler. It switches at most once: a second fallback is a second catchError. It
+ * follows the replacement through its slot `<id>/inner`, which it frees when it deactivates and
+ * which the graph releases with it; an id another node holds is refused.
  *
  * A throw from the handler, a result that is not a Node, or the replacement's ERROR ends it with
  * that new ERROR; a throw drops what that run had sent (R-failure). An INVALIDATE of the branch it
@@ -46,18 +59,21 @@ export type ErrorHandler<T> = (error: unknown, host: OperatorHost) => Node<T>;
  * that deactivated has forgotten that it switched.
  *
  * @param handler - Gives the replacement Node for the source's error, or a `define()` definition
- *   of such a function, which gives the operator a recipe (R-checkpoint).
+ *   of such a function, which gives the operator a recipe (R-checkpoint). A restorable handler
+ *   finds its replacement through `host.find(id)`, never through a node its closure captured.
  * @returns An operator over one source.
  * @category operators
  * @example
  * ```ts
+ * import type { Node } from "@graphrefly/ts";
  * import { graph } from "@graphrefly/ts/graph";
- * import { catchError } from "@graphrefly/ts/operators";
+ * import { catchError, define } from "@graphrefly/ts/operators";
  *
  * const g = graph();
- * const fallback = g.state("cached");
+ * g.state("cached", { name: "fallback" });
  * const live = g.state("live");
- * const shown = g.initNode(catchError(() => fallback), [live], { name: "shown" });
+ * const toFallback = define("toFallback", (_error: unknown, host) => host.find("fallback") as Node<string>);
+ * const shown = g.initNode(catchError(toFallback), [live], { name: "shown" });
  * ```
  */
 export function catchError<S>(handler: Callback<ErrorHandler<S>>): Operator<S, S> {
@@ -96,10 +112,7 @@ export function catchError<S>(handler: Callback<ErrorHandler<S>>): Operator<S, S
 				"catchError: its node must be registered in a graph, which keeps its replacement under its id",
 			);
 		const slot = `${id}/inner`;
-		const recipe = { ref: INNER_REF };
-		if (g.find(slot) === undefined)
-			g.node([next as Node<unknown>], relay, { name: slot, factory: "inner", recipe });
-		else g.replace(slot, [next as Node<unknown>], relay, { recipe });
+		placeSlot("catchError", g, id, slot, [next as Node<unknown>]);
 		ctx.state.set({ switched: true });
 		ctx.rewire([g.find(slot) as Node<unknown>]);
 	};
@@ -108,6 +121,9 @@ export function catchError<S>(handler: Callback<ErrorHandler<S>>): Operator<S, S
 		inputs: 1,
 		...(ref === undefined ? {} : { recipe: { ref: "catchError", config: { handler: ref } } }),
 		opts: { complete: "manual", error: "manual", invalidate: "manual" },
+		checkId: innerSlotCheck("catchError"),
+		// Its slot follows nothing once it deactivates: the next lifetime has not switched.
+		setup: (_ctx, host) => freeSlotsAtClose("catchError", host, (id) => [`${id}/inner`]),
 		body,
 	};
 }
@@ -153,6 +169,11 @@ function owned<T>(
 		rounds,
 		retry,
 		timers: opts.timers,
+		// The inner operator's inputs and ids, checked before any node is built.
+		check: (innerName) => {
+			checkOperatorInputs(opts.of, opts.deps);
+			opts.of.checkId?.(innerName, hostOfGraph(graph));
+		},
 		inner: (deps, innerName) =>
 			graph.initNode(opts.of, deps, {
 				name: innerName,

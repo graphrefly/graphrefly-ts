@@ -37,7 +37,7 @@ function mergeMap(
 
 | Parameter | Type | Description |
 |---|---|---|
-| `project` | `Callback<Project<TIn, TOut>>` | Gives the inner Node for an outer value, or a `define()` definition of one. |
+| `project` | `Callback<Project<TIn, TOut>>` | Gives the inner Node for an outer value, or a `define()` definition of one; a restorable project finds its nodes through `host.find(id)`, never through captured nodes. |
 | `opts` | `MergeMapOptions` | `concurrent`: the capacity, a positive integer; none is no bound. |
 
 ## Returns
@@ -47,15 +47,16 @@ An operator over one outer node.
 ## Example
 
 ```ts
+import type { Node } from "@graphrefly/ts";
 import { graph } from "@graphrefly/ts/graph";
-import { mergeMap } from "@graphrefly/ts/operators";
+import { define, mergeMap } from "@graphrefly/ts/operators";
 
 const g = graph();
-const feeds = { a: g.state(1), b: g.state(2) };
+g.state(1, { name: "a" });
+g.state(2, { name: "b" });
 const pick = g.state<"a" | "b">("a");
-const all = g.initNode(mergeMap((k: "a" | "b") => feeds[k], { concurrent: 2 }), [pick], {
-  name: "all",
-});
+const feed = define("feed", (k: "a" | "b", host) => host.find(k) as Node<number>);
+const all = g.initNode(mergeMap(feed, { concurrent: 2 }), [pick], { name: "all" });
 ```
 
 ## Source

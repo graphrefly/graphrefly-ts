@@ -39,7 +39,7 @@ import type { Ctx, CtxDep } from "../ctx/types.js";
 import type { OperatorHost } from "../node/node.js";
 import type { Message } from "../protocol/messages.js";
 import type { GraphCheckpointJson } from "./checkpoint.js";
-import { type Operator, operatorNodeFn, operatorSetup } from "./operators.js";
+import { checkOperatorInputs, type Operator, operatorNodeFn, operatorSetup } from "./operators.js";
 import type { GraphRecipeBuild, GraphRecipeFactory } from "./restore.js";
 import { hostTimers, type Timers } from "./sources.js";
 
@@ -503,6 +503,7 @@ export function timeRecipes(
 		build(config, ctx): GraphRecipeBuild {
 			const op = timeOperator(ref, config.ms, { timers });
 			const host: OperatorHost = ctx.host;
+			checkOperatorInputs(op, host.deps);
 			const setup = operatorSetup(op, host);
 			return setup === undefined
 				? { fn: operatorNodeFn(op, host) }

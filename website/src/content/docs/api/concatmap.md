@@ -26,7 +26,7 @@ function concatMap(project: Callback<Project<TIn, TOut>>): Operator<TIn, TOut>
 
 | Parameter | Type | Description |
 |---|---|---|
-| `project` | `Callback<Project<TIn, TOut>>` | Gives the inner Node for an outer value, or a `define()` definition of one. |
+| `project` | `Callback<Project<TIn, TOut>>` | Gives the inner Node for an outer value, or a `define()` definition of one; a restorable project finds its nodes through `host.find(id)`, never through captured nodes. |
 
 ## Returns
 
@@ -35,13 +35,16 @@ An operator over one outer node.
 ## Example
 
 ```ts
+import type { Node } from "@graphrefly/ts";
 import { graph } from "@graphrefly/ts/graph";
-import { concatMap } from "@graphrefly/ts/operators";
+import { concatMap, define } from "@graphrefly/ts/operators";
 
 const g = graph();
-const jobs = { a: g.state(1), b: g.state(2) };
+g.state(1, { name: "a" });
+g.state(2, { name: "b" });
 const next = g.state<"a" | "b">("a");
-const inTurn = g.initNode(concatMap((k: "a" | "b") => jobs[k]), [next], { name: "inTurn" });
+const job = define("job", (k: "a" | "b", host) => host.find(k) as Node<number>);
+const inTurn = g.initNode(concatMap(job), [next], { name: "inTurn" });
 ```
 
 ## Source

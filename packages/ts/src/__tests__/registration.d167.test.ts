@@ -289,15 +289,15 @@ describe("D167 exact command binding and existing D110 batch fate", () => {
 		first();
 		expect(f.bus.commands.deps).toEqual([f.publish]);
 	});
-	it("attaches a released source as an unregistered node of the bus's graph", () => {
-		// graphrefly-ts:D193 (1), 2026-11-30: a released node holds no released state, so the
-		// attach takes it like any unregistered node of the same graph.
+	it("refuses a released source (the user's decision, 2026-11-30)", () => {
+		// A released node holds no released state (graphrefly-ts:D193 (8)); the graph refuses its
+		// retired id as a command source, so it never re-enters the topology.
 		const f = busFixture();
 		const source = f.graph.node<MessageBusCommand>([], null);
 		releaseGraphNodes(f.graph, [source]);
-		const detach = attachMessageBusCommandSource(f.graph, f.bus, source);
-		expect(f.bus.commands.deps).toEqual([f.publish, source]);
-		detach();
+		expect(() => attachMessageBusCommandSource(f.graph, f.bus, source)).toThrow(
+			/was released from this graph/,
+		);
 		expect(f.bus.commands.deps).toEqual([f.publish]);
 	});
 	it("public toTopic release survives a rolled-back remove", () => {

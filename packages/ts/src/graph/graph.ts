@@ -39,6 +39,7 @@ import {
 	StateNode,
 	setGraphNodeIdResolver,
 	setNodeOwner,
+	setOperatorHostFinder,
 } from "../node/node.js";
 import { constructionAcquisitions, type NodeAcquisition } from "../node/owned-acquisition.js";
 import type { NodeDefinition, NodeSeed, ReplaceOptions } from "../node/types.js";
@@ -157,6 +158,13 @@ export class Graph {
 	private readonly _entries = new Map<Node<unknown>, Entry>();
 	private readonly _byId = new Map<string, Node<unknown>>();
 	private readonly _retiredIds = new Set<string>();
+	/**
+	 * The nodes this graph released, by the id they had (graph bookkeeping, not node state): a
+	 * released node is refused as a dependency of a new node and as a retain target.
+	 */
+	private readonly _releasedNodes = new WeakMap<Node<unknown>, string>();
+	/** The ids of the nodes an operator keeps for itself (its inner slots), by its id. */
+	private readonly _ownedIds = new Map<string, Set<string>>();
 	private readonly _mounts: MountedGraph[] = [];
 	private _seq = 0;
 	private _clock = 0; // graph-local monotonic clock for topology event seq (D145)
@@ -266,7 +274,16 @@ export class Graph {
 	}
 
 	private _assertDepsLocal(deps: readonly Node<unknown>[], label: string): void {
-		for (const dep of deps) assertGraphLocalNode(this, dep, label);
+		for (const dep of deps) {
+			assertGraphLocalNode(this, dep, label);
+			this._assertNotReleased(dep, label);
+		}
+	}
+	/** A node this graph released is no dependency and no retain target (D152, D193 (8)). */
+	private _assertNotReleased(node: Node<unknown>, label: string): void {
+		const id = this._releasedNodes.get(node);
+		if (id !== undefined)
+			throw new Error(`${label}: '${id}' was released from this graph (D152) and is refused`);
 	}
 	// biome-ignore lint/correctness/noUnusedPrivateClassMembers: accessed through the checked internal runtime host.
 	private _assertRegisteredNode(node: Node<unknown>, label: string): void {
@@ -330,10 +347,12 @@ export class Graph {
 	 * D122/D124/D152, graphrefly-ts:D193 (1) and the user's decision of 2026-11-30: releasing a node
 	 * group is graph-layer bookkeeping only. The graph removes the nodes from its index, keeps their
 	 * ids retired and sends node-released; the kernel holds no release state and the handles stay
-	 * ordinary nodes of the kernel, now unregistered. Nodes not registered here are skipped.
+	 * ordinary nodes of the kernel, now unregistered. Nodes not registered here are skipped; the
+	 * inner slots a member operator keeps (adoptOwnedId) are released with it. The graph remembers
+	 * each released node by its retired id and refuses it as a dependency or a retain target.
 	 *
-	 * Refused, with nothing changed: while a registered node outside the group depends on a member;
-	 * mid-wave (the kernel is not between waves); and while a member is active. The last replaces a
+	 * Refused, with nothing changed: while a registered node outside the group depends on a member
+	 * through its declared, its current or its seed's dependencies; mid-wave (the kernel is not between waves); and while a member is active. The last replaces a
 	 * count of each member's subscribers less those from active members, and refuses the same
 	 * cases. At a wave boundary a node is active exactly while it has a subscriber or an active
 	 * dependent (R-lifetime: the first subscriber activates it, the last one leaving deactivates
@@ -346,21 +365,36 @@ export class Graph {
 	// biome-ignore lint/correctness/noUnusedPrivateClassMembers: accessed through the checked internal runtime host.
 	private _releaseNodes(nodes: readonly Node<unknown>[], _opts: { reason?: string } = {}): void {
 		const entries: Entry[] = [];
-		for (const node of new Set(nodes)) {
+		// The nodes an operator made for itself go with it.
+		const group = new Set(nodes);
+		for (const node of group) {
+			const id = this._entries.get(node)?.id;
+			for (const ownedId of (id === undefined ? undefined : this._ownedIds.get(id)) ?? []) {
+				const owned = this._byId.get(ownedId);
+				if (owned !== undefined) group.add(owned);
+			}
+		}
+		for (const node of group) {
 			const entry = this._entries.get(node);
 			if (entry !== undefined) entries.push(entry);
 		}
 		if (entries.length === 0) return;
 		const releaseIds = new Map(entries.map((entry) => [entry.node, entry.id] as const));
+		const releasedIds = new Set(releaseIds.values());
+		// A registered node outside the group that depends on a member through its declared, its
+		// current or its seed's (first lifetime's) dependencies.
 		for (const entry of this._entries.values()) {
 			if (releaseIds.has(entry.node)) continue;
-			for (const dep of entry.node.deps) {
-				const depId = releaseIds.get(dep);
-				if (depId === undefined) continue;
+			const slot = slotOf(entry.node);
+			const depIds = [
+				...[...slot.declaredDeps, ...slot.deps].map((dep) => releaseIds.get(dep)),
+				...(slot.seedDeps ?? []).filter((id) => releasedIds.has(id)),
+			];
+			const depId = depIds.find((id) => id !== undefined);
+			if (depId !== undefined)
 				throw new Error(
 					`graph: cannot release node group; '${entry.id}' still depends on '${depId}' (D122)`,
 				);
-			}
 		}
 		if (!idle(this._core))
 			throw new Error("graph: cannot release node group mid-wave; release it between waves (D124)");
@@ -386,6 +420,8 @@ export class Graph {
 			this._entries.delete(entry.node);
 			this._byId.delete(entry.id);
 			this._retiredIds.add(entry.id);
+			this._releasedNodes.set(entry.node, entry.id);
+			this._ownedIds.delete(entry.id);
 			setNodeOwner(entry.node, undefined);
 		}
 		// D161: a construction whose nodes are all unregistered owns nothing in this graph.
@@ -427,7 +463,9 @@ export class Graph {
 
 	/**
 	 * ctx-level depless source; its fn runs on activation (R-lifetime). With `opts.recipe` it is
-	 * restorable: the registry entry under the recipe's ref gives this `fn` again, with no setup.
+	 * restorable: the registry entry under the recipe's ref gives this `fn` again, and the `setup`,
+	 * when it has one; a restored producer's setup runs at its first activation and reopens what
+	 * it had opened outside the graph, such as a timer (R-checkpoint).
 	 */
 	producer<T = unknown>(fn: NodeFn, opts: SugarOpts<T> = {}): Node<T> {
 		return this._createRegistered(
@@ -549,8 +587,7 @@ export class Graph {
 		deps: readonly Node<TIn>[],
 		opts: SugarOpts<TOut> = {},
 	): Node<TOut> {
-		for (const dep of deps as readonly Node<unknown>[])
-			assertGraphLocalNode(this, dep, `dep of '${opts.name ?? op.factory}'`);
+		this._assertDepsLocal(deps as readonly Node<unknown>[], `dep of '${opts.name ?? op.factory}'`);
 		// Node<T> is invariant (T appears in NodeOptions.initial); widen the typed deps to the
 		// erased Node surface the free initNode / _add accept.
 		const erased = deps as readonly Node<unknown>[];
@@ -573,6 +610,7 @@ export class Graph {
 	retain(target: Node<unknown> | string): () => void {
 		const node = typeof target === "string" ? this._describedNode(target, "retain") : target;
 		assertGraphLocalNode(this, node, "retained node");
+		this._assertNotReleased(node, "retain");
 		// R-checkpoint: a restore returns a graph with no subscribers, so a module's hold taken
 		// while its nodes are rebuilt is not taken (graphrefly-ts:D194 (1)).
 		if (restoreSeeds.has(this)) return () => {};
@@ -773,46 +811,39 @@ export class Graph {
 			throw new Error("checkpoint: cyclic graph mount detected");
 		}
 		stack.add(this);
-		const discovered = new Map<Node<unknown>, string>();
-		const localId = (n: Node<unknown>): string => {
-			const e = this._entries.get(n);
-			if (e) return `${_prefix}${e.id}`;
-			const sid = this._idForTopologyNode(n);
-			discovered.set(n, sid);
-			return `${_prefix}${sid}`;
-		};
-		const nodes: GraphCheckpointNode[] = [];
-		for (const entry of this._entries.values()) {
-			nodes.push(
-				this._checkpointNode(entry.node, `${_prefix}${entry.id}`, localId, {
-					name: entry.name,
-					factory: entry.factory,
-					meta: entry.meta,
-				}),
-			);
+		// R-checkpoint: the topology in creation order, the registered nodes and the helpers they
+		// depend on (through declared or current dependencies) together, so a refusal names the
+		// first node in creation order that cannot be saved.
+		const visit: Node<unknown>[] = [];
+		const seen = new Set<Node<unknown>>();
+		const pending: Node<unknown>[] = [...this._entries.keys()];
+		while (pending.length > 0) {
+			const n = pending.pop() as Node<unknown>;
+			if (seen.has(n)) continue;
+			seen.add(n);
+			visit.push(n);
+			const slot = slotOf(n);
+			for (const dep of [...slot.declaredDeps, ...slot.deps]) if (!seen.has(dep)) pending.push(dep);
 		}
-		const visited = new Set<Node<unknown>>();
-		const queue: Node<unknown>[] = [...discovered.keys()];
-		for (let i = 0; i < queue.length; i += 1) {
-			const inner = queue[i];
-			if (visited.has(inner)) continue;
-			visited.add(inner);
-			const sid = discovered.get(inner);
-			if (sid === undefined) continue;
-			const slot = slotOf(inner);
-			for (const dep of [...slot.declaredDeps, ...slot.deps]) {
-				if (!this._entries.has(dep) && !visited.has(dep)) queue.push(dep);
-			}
+		visit.sort((x, y) => nodeCreationIndex(x) - nodeCreationIndex(y));
+		const localId = (n: Node<unknown>): string => `${_prefix}${this._idForTopologyNode(n)}`;
+		const nodes: GraphCheckpointNode[] = [];
+		for (const n of visit) {
+			const entry = this._entries.get(n);
 			// A live dependency found from topology was built outside the graph: it carries no
 			// recipe, so it is local-only.
 			nodes.push(
-				this._checkpointNode(inner, `${_prefix}${sid}`, localId, {
-					factory: inner.factory ?? "?",
-					unregistered: true,
-				}),
+				entry === undefined
+					? this._checkpointNode(n, localId(n), localId, {
+							factory: n.factory ?? "?",
+							unregistered: true,
+						})
+					: this._checkpointNode(n, `${_prefix}${entry.id}`, localId, {
+							name: entry.name,
+							factory: entry.factory,
+							meta: entry.meta,
+						}),
 			);
-			for (const dep of [...slot.declaredDeps, ...slot.deps])
-				if (discovered.has(dep) && !visited.has(dep)) queue.push(dep);
 		}
 		const checkpoint: GraphCheckpoint = { format: GRAPH_CHECKPOINT_FORMAT, nodes };
 		const name = graphRegistrations.get(this)!.name;
@@ -1000,8 +1031,9 @@ function sugarRecipeOpts<T>(
 ): SugarOpts<T> {
 	const recipe = opts.recipe;
 	if (recipe === undefined) return opts;
-	// A restored sugar node is rebuilt from its value callback alone, so a setup would be lost.
-	if (userSetup !== undefined)
+	// A restored derived or effect is rebuilt from its value callback alone, so a setup would be
+	// lost; a producer's recipe factory may give its setup, which reopens its work (R-checkpoint).
+	if (userSetup !== undefined && sugar !== "producer")
 		throw new TypeError(
 			`${sugar}: a node with a recipe takes no setup; the restored node could not rebuild it`,
 		);
@@ -1141,6 +1173,11 @@ export function graphOfHost(host: OperatorHost): Graph | undefined {
 	return kernel === undefined ? undefined : graphsByCore.get(kernel);
 }
 
+// An operator host's find: an id registered in the host's graph (graphrefly-ts:D193 (1)).
+setOperatorHostFinder((kernel, id) =>
+	(graphsByCore.get(kernel) as unknown as GraphRuntimeHost | undefined)?._byId.get(id),
+);
+
 // R-invocation@3: registered nodes and graph-bound helpers share describe's identity resolver.
 setGraphNodeIdResolver((owner, node) => {
 	const graph =
@@ -1159,6 +1196,28 @@ setGraphNodeIdResolver((owner, node) => {
 export function isRegisteredGraphNode(node: Node<unknown>): boolean {
 	const graph = nodeOwner(node);
 	return graph !== undefined && (graph as unknown as GraphRuntimeHost)._entries.has(node);
+}
+
+/**
+ * @internal The node registered as `ownedId` belongs to the operator node `ownerId` (an inner slot,
+ * graphrefly-ts:D193 (1)): a release of the owner takes it too and leaves no orphan. Kept by id,
+ * so a restore records it before either node is built.
+ */
+export function adoptOwnedId(graph: Graph, ownerId: string, ownedId: string): void {
+	const owners = (graph as unknown as { _ownedIds: Map<string, Set<string>> })._ownedIds;
+	const set = owners.get(ownerId) ?? new Set<string>();
+	owners.set(ownerId, set);
+	set.add(ownedId);
+}
+
+/**
+ * @internal Refuse a node `graph` released, for a module that attaches a node as a dependency
+ * outside the graph's own verbs (a bus or process command source).
+ */
+export function assertNotReleasedIn(graph: Graph, node: Node<unknown>, label: string): void {
+	(
+		graph as unknown as { _assertNotReleased(n: Node<unknown>, l: string): void }
+	)._assertNotReleased(node, label);
 }
 
 /** @internal D122 graph-owned ephemeral node-group release. */
@@ -1231,6 +1290,8 @@ interface GraphRuntimeHost {
 	_byId: Map<string, Node<unknown>>;
 	_retiredIds: Set<string>;
 	_assertRegisteredNode(node: Node<unknown>, label: string): void;
+	_assertAvailableId(id: string): void;
+	_assertDepsLocal(deps: readonly Node<unknown>[], label: string): void;
 	_releaseNodes(nodes: readonly Node<unknown>[], opts?: { reason?: string }): void;
 	_entries: Map<Node<unknown>, Entry>;
 	_mounts: MountedGraph[];
@@ -1321,8 +1382,8 @@ class GraphRegistration implements GraphLifecycleRegistrar {
 	mounts(): readonly { at: string; graph: Graph }[] {
 		return this.host._mounts;
 	}
-	operatorHost(deps: readonly Node<unknown>[]): OperatorHost {
-		return hostWithDeps(hostOfKernel(this.host._core), deps);
+	operatorHost(deps: readonly Node<unknown>[], id?: () => string | undefined): OperatorHost {
+		return hostWithDeps(hostOfKernel(this.host._core), deps, id);
 	}
 	profile(): Profile {
 		const nodes: Record<string, NodeProfile> = {};
@@ -1357,6 +1418,12 @@ class GraphRegistration implements GraphLifecycleRegistrar {
 
 	releaseNodes(nodes: readonly Node<unknown>[], opts?: { reason?: string }): void {
 		this.host._releaseNodes(nodes, opts);
+	}
+	assertModuleBuild(ids: readonly string[], deps: readonly Node<unknown>[], label: string): void {
+		if (new Set(ids).size !== ids.length)
+			throw new Error(`${label}: its node ids repeat one (${ids.join(", ")})`);
+		for (const id of ids) this.host._assertAvailableId(id);
+		this.host._assertDepsLocal(deps, `dep of '${label}'`);
 	}
 	assertAvailableName(name: string): void {
 		if (this.host._byId.has(name) || this.host._retiredIds.has(name))

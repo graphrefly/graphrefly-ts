@@ -26,7 +26,7 @@ function exhaustMap(project: Callback<Project<TIn, TOut>>): Operator<TIn, TOut>
 
 | Parameter | Type | Description |
 |---|---|---|
-| `project` | `Callback<Project<TIn, TOut>>` | Gives the inner Node for an outer value, or a `define()` definition of one. |
+| `project` | `Callback<Project<TIn, TOut>>` | Gives the inner Node for an outer value, or a `define()` definition of one; a restorable project finds its nodes through `host.find(id)`, never through captured nodes. |
 
 ## Returns
 
@@ -35,13 +35,16 @@ An operator over one outer node.
 ## Example
 
 ```ts
+import type { Node } from "@graphrefly/ts";
 import { graph } from "@graphrefly/ts/graph";
-import { exhaustMap } from "@graphrefly/ts/operators";
+import { define, exhaustMap } from "@graphrefly/ts/operators";
 
 const g = graph();
-const runs = { a: g.state(1), b: g.state(2) };
+g.state(1, { name: "a" });
+g.state(2, { name: "b" });
 const click = g.state<"a" | "b">("a");
-const busy = g.initNode(exhaustMap((k: "a" | "b") => runs[k]), [click], { name: "busy" });
+const run = define("run", (k: "a" | "b", host) => host.find(k) as Node<number>);
+const busy = g.initNode(exhaustMap(run), [click], { name: "busy" });
 ```
 
 ## Source

@@ -15,7 +15,11 @@
  * the run and made after the wave (R-request-order), so what an inner holds when it is attached
  * arrives as a wave of its own. No node is released: a slot it no longer holds stays in the graph,
  * inactive, and is replaced to follow nothing until it is used again, so it keeps no ended or
- * released inner in the graph's topology or in a checkpoint.
+ * released inner in the graph's topology or in a checkpoint. When the operator deactivates, its
+ * lifetime's cleanup frees every slot the same way (its next lifetime holds none). A slot is made
+ * only by the operator, after every project call of the run returned (a run that throws changes no
+ * slot); an id another node holds is refused when the operator is built, or ends it with an ERROR
+ * naming the slot. The graph releases the slots with the operator (a topology group release).
  *
  *   switch   holds the inner of the latest outer value. The new selection is applied first: what
  *            the inner it supersedes delivers in that wave, DATA or ERROR, is not sent; its
@@ -44,15 +48,18 @@
  */
 
 import type { Ctx, CtxDep, NodeFn } from "../ctx/types.js";
-import { Node, nodeDefinition, type OperatorHost } from "../node/node.js";
+import { Node, nodeDefinition, type OperatorHost, StateNode } from "../node/node.js";
 import type { Message } from "../protocol/messages.js";
-import { type Graph, graphOfHost } from "./graph.js";
+import { adoptOwnedId, type Graph, graphOfHost } from "./graph.js";
 import { type Callback, callbackParts, type Operator } from "./operators.js";
 
 /**
  * Project an outer value to the inner Node to follow (O-common@2: any other result is the
- * operator's ERROR). It is given the host of the operator's graph, in which it may build an inner
- * of its own.
+ * operator's ERROR). It is given the host of the graph the operator runs in, in which it may build
+ * an inner of its own and find a registered node by id (`host.find(id)`). A project that must be
+ * restorable (a `define()` definition) finds its nodes through `host.find(id)` and must not capture
+ * graph nodes in its closure: a restored operator runs in the restored graph, and `host.find`
+ * finds them there.
  */
 export type Project<TIn, TOut> = (value: TIn, host: OperatorHost) => Node<TOut>;
 
@@ -87,6 +94,85 @@ export const relay: NodeFn = (ctx) => {
 
 /** The slot at position k of the operator node `id`: `<id>/inner`, `<id>/inner1`, ... */
 const slotId = (id: string, k: number): string => `${id}/inner${k === 0 ? "" : k}`;
+
+/** Whether `node` is an inner slot: a computed node carrying the slot's recipe. */
+function isInnerSlot(node: Node<unknown>): boolean {
+	if (node instanceof StateNode) return false;
+	const recipe = nodeDefinition(node).recipe as { ref?: unknown } | undefined;
+	return recipe?.ref === INNER_REF;
+}
+
+/** Refuse a slot id that a node the operator did not make holds (graphrefly-ts:D193 (1)). */
+function assertSlotFree(factory: string, slot: string, node: Node<unknown> | undefined): void {
+	if (node !== undefined && !isInnerSlot(node))
+		throw new Error(
+			`${factory}: its inner slot id '${slot}' is held by a node it did not make (graphrefly-ts:D193 (1))`,
+		);
+}
+
+/** @internal The build check of an operator that keeps its inner at `<id>/inner` first. */
+export function innerSlotCheck(factory: string): (id: string, host: OperatorHost) => void {
+	return (id, host) => {
+		const slot = slotId(id, 0);
+		assertSlotFree(factory, slot, host.find(slot));
+	};
+}
+
+/**
+ * @internal Make or replace the slot `slot` of operator node `id` to follow `next` (or nothing),
+ * after checking that no node the operator did not make holds it. A slot it makes is released with
+ * the operator (adoptOwnedNode).
+ */
+export function placeSlot(
+	factory: string,
+	g: Graph,
+	id: string,
+	slot: string,
+	next: readonly Node<unknown>[],
+): void {
+	const existing = g.find(slot);
+	assertSlotFree(factory, slot, existing);
+	const recipe = { ref: INNER_REF };
+	if (existing !== undefined) g.replace(slot, next, relay, { recipe });
+	else g.node([...next], relay, { name: slot, factory: "inner", recipe });
+	adoptOwnedId(g, id, slot);
+}
+
+/** @internal The operator node id of an inner slot id `<id>/inner<N>`, or undefined. */
+export function slotOwnerId(slot: string): string | undefined {
+	return /^(.+)\/inner\d*$/.exec(slot)?.[1];
+}
+
+/**
+ * @internal The lifetime cleanup of an operator with inner slots: the slots it held follow nothing
+ * once it deactivates, since its next lifetime starts holding none (its private state is gone).
+ * The slots exist at `<id>/inner`, `<id>/inner1`, ... with no gap.
+ */
+export function freeSlotsAtClose(
+	factory: string,
+	host: OperatorHost,
+	slots: (id: string) => readonly string[] | "all",
+): () => void {
+	return () => {
+		const g = graphOfHost(host);
+		const id = host.id?.();
+		if (g === undefined || id === undefined) return;
+		const listed = slots(id);
+		const each = listed === "all" ? allSlots(g, id) : listed;
+		for (const slot of each) {
+			const node = g.find(slot);
+			if (node === undefined || !isInnerSlot(node) || nodeDefinition(node).deps.length === 0)
+				continue;
+			placeSlot(factory, g, id, slot, []);
+		}
+	};
+}
+
+function allSlots(g: Graph, id: string): string[] {
+	const out: string[] = [];
+	for (let k = 0; g.find(slotId(id, k)) !== undefined; k += 1) out.push(slotId(id, k));
+	return out;
+}
 
 /** The graph and graph id the operator keeps its inner slots under. */
 function slotsOf(factory: string, host: OperatorHost): { g: Graph; id: string } {
@@ -139,8 +225,8 @@ function higherOrder<TIn, TOut>(
 		const free = (kept: readonly string[]) => {
 			const gone = st.inners.filter((slot) => !kept.includes(slot) && !placed.has(slot));
 			if (gone.length === 0) return;
-			const { g } = slotsOf(factory, host);
-			for (const slot of gone) g.replace(slot, [], relay, { recipe: { ref: INNER_REF } });
+			const { g, id } = slotsOf(factory, host);
+			for (const slot of gone) placeSlot(factory, g, id, slot, []);
 		};
 		if (source.terminal?.kind === "error") {
 			free([]);
@@ -158,15 +244,19 @@ function higherOrder<TIn, TOut>(
 		};
 		const holds = (next: Node<unknown>) => inners.some((slot) => follows(slot) === next);
 		const project = (v: TIn) => nodeOf(factory, projectFn(v, host));
+		// A placement is only noted here, and made once every project call of the run has returned:
+		// a run that throws changes no slot (R-failure).
 		const place = (k: number, next: Node<unknown>): string => {
 			const { g, id } = slotsOf(factory, host);
 			const slot = slotId(id, k);
-			const recipe = { ref: INNER_REF };
-			if (g.find(slot) === undefined)
-				g.node([next], relay, { name: slot, factory: "inner", recipe });
-			else g.replace(slot, [next], relay, { recipe });
+			assertSlotFree(factory, slot, g.find(slot));
 			placed.set(slot, next);
 			return slot;
+		};
+		const makePlacements = () => {
+			if (placed.size === 0) return;
+			const { g, id } = slotsOf(factory, host);
+			for (const [slot, next] of placed) placeSlot(factory, g, id, slot, [next]);
 		};
 
 		// switch: the selection is settled before anything of the held inner is sent.
@@ -227,6 +317,7 @@ function higherOrder<TIn, TOut>(
 			changed = true;
 		}
 
+		makePlacements();
 		const sourceDone = st.sourceDone || source.terminal !== undefined;
 		ctx.state.set<HigherOrderState>({ inners, queue, sourceDone });
 		if (changed) {
@@ -245,6 +336,9 @@ function higherOrder<TIn, TOut>(
 		inputs: 1,
 		...(ref === undefined ? {} : { recipe: { ref: factory, config: { project: ref, ...config } } }),
 		opts: { complete: "manual", error: "manual", invalidate: "manual" },
+		checkId: innerSlotCheck(factory),
+		// Its slots follow nothing once it deactivates: the next lifetime holds none.
+		setup: (_ctx, host) => freeSlotsAtClose(factory, host, () => "all"),
 		body,
 	};
 }
@@ -262,18 +356,23 @@ function higherOrder<TIn, TOut>(
  * the inner stays attached.
  *
  * @param project - Gives the inner Node for an outer value, or a `define()` definition of such a
- *   function, which gives the operator a recipe (R-checkpoint).
+ *   function, which gives the operator a recipe (R-checkpoint). A restorable project finds its
+ *   nodes through `host.find(id)`, never through nodes its closure captured.
  * @returns An operator over one outer node.
  * @category operators
  * @example
  * ```ts
+ * import type { Node } from "@graphrefly/ts";
  * import { graph } from "@graphrefly/ts/graph";
- * import { switchMap } from "@graphrefly/ts/operators";
+ * import { define, switchMap } from "@graphrefly/ts/operators";
  *
  * const g = graph();
- * const tabs = { a: g.state("A"), b: g.state("B") };
+ * g.state("A", { name: "a" });
+ * g.state("B", { name: "b" });
  * const tab = g.state<"a" | "b">("a");
- * const view = g.initNode(switchMap((t: "a" | "b") => tabs[t]), [tab], { name: "view" });
+ * // Restorable: the project finds the tab's node by id in the graph the operator runs in.
+ * const pick = define("pickTab", (t: "a" | "b", host) => host.find(t) as Node<string>);
+ * const view = g.initNode(switchMap(pick), [tab], { name: "view" });
  * ```
  */
 export function switchMap<TIn, TOut>(project: Callback<Project<TIn, TOut>>): Operator<TIn, TOut> {
@@ -294,21 +393,23 @@ export function switchMap<TIn, TOut>(project: Callback<Project<TIn, TOut>>): Ope
  * running and waiting values stay. An inner's INVALIDATE retracts the output and the inner keeps
  * its slot.
  *
- * @param project - Gives the inner Node for an outer value, or a `define()` definition of one.
+ * @param project - Gives the inner Node for an outer value, or a `define()` definition of one; a
+ *   restorable project finds its nodes through `host.find(id)`, never through captured nodes.
  * @param opts - `concurrent`: the capacity, a positive integer; none is no bound.
  * @returns An operator over one outer node.
  * @category operators
  * @example
  * ```ts
+ * import type { Node } from "@graphrefly/ts";
  * import { graph } from "@graphrefly/ts/graph";
- * import { mergeMap } from "@graphrefly/ts/operators";
+ * import { define, mergeMap } from "@graphrefly/ts/operators";
  *
  * const g = graph();
- * const feeds = { a: g.state(1), b: g.state(2) };
+ * g.state(1, { name: "a" });
+ * g.state(2, { name: "b" });
  * const pick = g.state<"a" | "b">("a");
- * const all = g.initNode(mergeMap((k: "a" | "b") => feeds[k], { concurrent: 2 }), [pick], {
- *   name: "all",
- * });
+ * const feed = define("feed", (k: "a" | "b", host) => host.find(k) as Node<number>);
+ * const all = g.initNode(mergeMap(feed, { concurrent: 2 }), [pick], { name: "all" });
  * ```
  */
 export function mergeMap<TIn, TOut>(
@@ -327,18 +428,22 @@ export function mergeMap<TIn, TOut>(
  * outer's COMPLETE it ends when the accepted work is done. An inner's ERROR, the outer's ERROR, a
  * throw from project or a result that is not a Node ends it with ERROR.
  *
- * @param project - Gives the inner Node for an outer value, or a `define()` definition of one.
+ * @param project - Gives the inner Node for an outer value, or a `define()` definition of one; a
+ *   restorable project finds its nodes through `host.find(id)`, never through captured nodes.
  * @returns An operator over one outer node.
  * @category operators
  * @example
  * ```ts
+ * import type { Node } from "@graphrefly/ts";
  * import { graph } from "@graphrefly/ts/graph";
- * import { concatMap } from "@graphrefly/ts/operators";
+ * import { concatMap, define } from "@graphrefly/ts/operators";
  *
  * const g = graph();
- * const jobs = { a: g.state(1), b: g.state(2) };
+ * g.state(1, { name: "a" });
+ * g.state(2, { name: "b" });
  * const next = g.state<"a" | "b">("a");
- * const inTurn = g.initNode(concatMap((k: "a" | "b") => jobs[k]), [next], { name: "inTurn" });
+ * const job = define("job", (k: "a" | "b", host) => host.find(k) as Node<number>);
+ * const inTurn = g.initNode(concatMap(job), [next], { name: "inTurn" });
  * ```
  */
 export function concatMap<TIn, TOut>(project: Callback<Project<TIn, TOut>>): Operator<TIn, TOut> {
@@ -351,18 +456,22 @@ export function concatMap<TIn, TOut>(project: Callback<Project<TIn, TOut>>): Ope
  * ends, or at once when none is held. An inner's ERROR, the outer's ERROR, a throw from project or
  * a result that is not a Node ends it with ERROR.
  *
- * @param project - Gives the inner Node for an outer value, or a `define()` definition of one.
+ * @param project - Gives the inner Node for an outer value, or a `define()` definition of one; a
+ *   restorable project finds its nodes through `host.find(id)`, never through captured nodes.
  * @returns An operator over one outer node.
  * @category operators
  * @example
  * ```ts
+ * import type { Node } from "@graphrefly/ts";
  * import { graph } from "@graphrefly/ts/graph";
- * import { exhaustMap } from "@graphrefly/ts/operators";
+ * import { define, exhaustMap } from "@graphrefly/ts/operators";
  *
  * const g = graph();
- * const runs = { a: g.state(1), b: g.state(2) };
+ * g.state(1, { name: "a" });
+ * g.state(2, { name: "b" });
  * const click = g.state<"a" | "b">("a");
- * const busy = g.initNode(exhaustMap((k: "a" | "b") => runs[k]), [click], { name: "busy" });
+ * const run = define("run", (k: "a" | "b", host) => host.find(k) as Node<number>);
+ * const busy = g.initNode(exhaustMap(run), [click], { name: "busy" });
  * ```
  */
 export function exhaustMap<TIn, TOut>(project: Callback<Project<TIn, TOut>>): Operator<TIn, TOut> {

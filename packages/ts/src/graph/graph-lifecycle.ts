@@ -25,8 +25,11 @@ export interface GraphLifecycleRegistrar extends GraphRestoreRegistrar {
 		node: Node<unknown>,
 	): { name?: string; factory: string; meta?: Record<string, unknown> } | undefined;
 	mounts(): readonly { at: string; graph: Graph }[];
-	/** The graph's operator host over `deps` (graphrefly-ts:D193). */
-	operatorHost(deps: readonly Node<unknown>[]): OperatorHost;
+	/**
+	 * The graph's operator host over `deps` (graphrefly-ts:D193), whose node's graph id `id` gives
+	 * once it has one.
+	 */
+	operatorHost(deps: readonly Node<unknown>[], id?: () => string | undefined): OperatorHost;
 	profile(): Profile;
 	observeTopology(path?: string): TopologyStream;
 	assertRegisteredNode(node: Node<unknown>, label: string): void;
@@ -37,6 +40,11 @@ export interface GraphLifecycleRegistrar extends GraphRestoreRegistrar {
 	readIncoming(nodes: ReadonlySet<Node<unknown>>): Pick<RenderSnapshot, "edges">;
 	releaseNodes(nodes: readonly Node<unknown>[], opts?: { reason?: string }): void;
 	assertAvailableName(name: string): void;
+	/**
+	 * Refuse, before a module builds anything, ids it will register that are taken or retired, and
+	 * dependencies of another graph or released by this one.
+	 */
+	assertModuleBuild(ids: readonly string[], deps: readonly Node<unknown>[], label: string): void;
 	allocateModuleName(prefix: string): string;
 	createOwned<T>(
 		deps: readonly Node<unknown>[],

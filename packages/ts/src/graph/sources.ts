@@ -37,7 +37,7 @@ import type {
 } from "./environment.js";
 import type { Graph } from "./graph.js";
 import type { SugarOpts } from "./graph-types.js";
-import { initNode, type Operator } from "./operators.js";
+import { initNode, jsonOrUndefined, type Operator } from "./operators.js";
 
 /**
  * Values accepted by {@link fromAny}: an existing Node, a Promise, an (a)sync iterable, or a
@@ -858,20 +858,15 @@ function timerSource(factory: string, ms: number, opts?: TimerSourceOpts): Opera
 	});
 	// A signal is a host object, so a timer that takes one is local-only (R-checkpoint).
 	if (signal !== undefined) return op;
-	if (factory === "interval") {
-		return {
-			...op,
-			recipe: { ref: "interval", config: { ms: toCheckpointJson(ms, "interval.ms") } },
-		};
-	}
+	// A time that is not JSON (a non-finite number) leaves the source local-only (R-checkpoint).
+	const msJson = jsonOrUndefined(ms);
+	if (msJson === undefined) return op;
+	if (factory === "interval") return { ...op, recipe: { ref: "interval", config: { ms: msJson } } };
 	if (factory === "fromTimer" || factory === "timer") {
+		const periodJson = period == null ? undefined : jsonOrUndefined(period);
+		if (period != null && periodJson === undefined) return op;
 		const config: GraphCheckpointJson =
-			period == null
-				? { ms: toCheckpointJson(ms, `${factory}.ms`) }
-				: {
-						ms: toCheckpointJson(ms, `${factory}.ms`),
-						period: toCheckpointJson(period, `${factory}.period`),
-					};
+			periodJson === undefined ? { ms: msJson } : { ms: msJson, period: periodJson };
 		return { ...op, recipe: { ref: factory, config } };
 	}
 	return op;

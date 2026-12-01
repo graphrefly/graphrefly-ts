@@ -1,5 +1,5 @@
 import type { NodeFn } from "../ctx/types.js";
-import type { Graph } from "../graph/graph.js";
+import { assertNotReleasedIn, type Graph } from "../graph/graph.js";
 import type { AttachableInput } from "../node/attachable-input.js";
 import type { Node, StateNode } from "../node/node.js";
 import type { MessageBusCommand } from "./index.js";
@@ -30,6 +30,8 @@ export function attachMessageBusCommandSource(
 	const state = getMessageBusState(bus);
 	if (state === undefined) throw new Error("messageBus: unknown implementation");
 	if (state.graph !== graph) throw new Error("messageBus: command source graph must match");
+	// A node the graph released is no command source (D152, graphrefly-ts:D193 (8)).
+	assertNotReleasedIn(graph, commands as Node<unknown>, "messageBus: command source");
 	const busCommands = (bus as { readonly commands?: Node<MessageBusCommand> }).commands;
 	if (busCommands === undefined) throw new Error("messageBus: missing commands node");
 	// The bus command node rewires itself to its attached sources (no graph-level rewire). A

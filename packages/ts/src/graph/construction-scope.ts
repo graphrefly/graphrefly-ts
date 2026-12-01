@@ -1,4 +1,5 @@
 import type { NodeFn } from "../ctx/types.js";
+import { registeredGraphIdOf } from "../node/kernel.js";
 import { assertLocalName } from "../node/naming.js";
 import type { Node, StateNode } from "../node/node.js";
 import { terminalOfNode } from "../node/node.js";
@@ -171,17 +172,23 @@ export class ConstructionScope {
 		deps: readonly Node<TIn>[],
 		opts: SugarOpts<TOut> = {},
 	): Node<TOut> {
-		const host = this.registrar.operatorHost(deps);
+		// The node's graph id, once its graph has registered it, as makeInitNode gives it.
+		let made: Node<TOut> | undefined;
+		const host = this.registrar.operatorHost(deps, () =>
+			made === undefined ? undefined : registeredGraphIdOf(made as Node<unknown>),
+		);
 		const setup = operatorSetup(op, host);
 		checkOperatorInputs(op, deps);
+		if (opts.name !== undefined) op.checkId?.(opts.name, host);
 		const instance = operatorInstance(op, deps);
-		return this.node(instance.deps, operatorNodeFn(op, host), {
+		made = this.node(instance.deps, operatorNodeFn(op, host), {
 			factory: op.factory,
 			...op.opts,
 			...(instance.recipe === undefined ? {} : { recipe: instance.recipe }),
 			...(setup === undefined ? {} : { setup }),
 			...opts,
 		});
+		return made;
 	}
 
 	startupSource(): StateNode<StartupFact> {

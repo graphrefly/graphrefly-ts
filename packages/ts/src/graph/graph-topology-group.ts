@@ -52,8 +52,11 @@ export interface TopologyGroup {
 	 * Unregister every member from the graph: find, describe and checkpoint no longer give them,
 	 * their ids are never reused, and observeTopology sends node-released for each. Refused, with
 	 * nothing changed, mid-wave, while a member is active (held from outside the group) and while
-	 * a registered node outside the group depends on a member. A member's handle holds no released
-	 * state: it stays an ordinary, now unregistered, node of the graph.
+	 * a registered node outside the group depends on a member through its declared, current or
+	 * seed dependencies. The inner slots a member operator keeps for itself go with it. A member's
+	 * handle holds no released state: it stays an ordinary, now unregistered, node of the graph,
+	 * which a holder may subscribe to and write; the graph refuses it as a dependency of a new node
+	 * and as a retain target.
 	 */
 	release(opts?: TopologyGroupReleaseOptions): void;
 }

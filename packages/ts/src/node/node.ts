@@ -166,9 +166,24 @@ export interface OperatorHost {
 	 * after it (graphrefly-ts:D193 (1)).
 	 */
 	readonly id?: () => string | undefined;
+	/**
+	 * The node registered under `id` in the graph the operator runs in, or undefined: a graph-layer
+	 * lookup by graph id. A project or handler that must be restorable finds its nodes through it,
+	 * and a restored one, run in the restored graph, finds them there.
+	 */
+	find(id: string): Node<unknown> | undefined;
 }
 
 const hosts = new WeakMap<Kernel, OperatorHost>();
+/** The graph layer's lookup of an id registered in a kernel's graph (set by graph/graph.ts). */
+let registeredFinder: ((kernel: Kernel, id: string) => Node<unknown> | undefined) | undefined;
+
+/** @internal The graph module gives operator hosts its lookup of registered ids. */
+export function setOperatorHostFinder(
+	finder: (kernel: Kernel, id: string) => Node<unknown> | undefined,
+): void {
+	registeredFinder = finder;
+}
 /** The kernel each host builds in, for the graph layer (graphOfHost). */
 const hostKernels = new WeakMap<OperatorHost, Kernel>();
 
@@ -182,6 +197,7 @@ export function hostOfKernel(kernel: Kernel): OperatorHost {
 			},
 			deps: [],
 			node: (deps, fn, opts = {}) => makeNode(kernel, deps, fn, opts),
+			find: (id) => registeredFinder?.(kernel, id),
 		};
 		hosts.set(kernel, host);
 		hostKernels.set(host, kernel);
@@ -201,6 +217,7 @@ export function hostWithDeps(
 		},
 		deps: [...deps],
 		node: host.node,
+		find: host.find,
 		...(id === undefined ? {} : { id }),
 	};
 	const kernel = hostKernels.get(host);

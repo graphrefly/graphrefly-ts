@@ -31,7 +31,7 @@ import type { NodeOptions } from "../node/types.js";
 import type { Message } from "../protocol/messages.js";
 import type { GraphCheckpointJson } from "./checkpoint.js";
 import type { Graph } from "./graph.js";
-import { moduleName } from "./module-naming.js";
+import { assertModuleBuild, moduleName } from "./module-naming.js";
 import type { GraphRecipeBuild, GraphRecipeFactory } from "./restore.js";
 import { hostTimers, type Timers } from "./sources.js";
 
@@ -145,10 +145,23 @@ export function restartOwner(
 	// Starts attempt st.attempt after `delay`, unless the owner's lifetime has closed or another
 	// attempt has started by then. `end` is the terminal the owner ends with when no attempt can be
 	// made. While the timer runs st.waiting records the retry, so a checkpoint saves it.
+	// The delay that waits in each lifetime, with the abort listener that clears it.
+	const waits = new WeakMap<AbortSignal, { timer: unknown; onAbort: () => void }>();
+	const dropWait = (signal: AbortSignal) => {
+		const wait = waits.get(signal);
+		if (wait === undefined) return;
+		waits.delete(signal);
+		timers.clear(wait.timer);
+		signal.removeEventListener("abort", wait.onAbort);
+	};
 	const schedule = (ctx: Ctx, st: OwnerState, delay: number, end: Message | undefined) => {
 		const { signal } = ctx;
 		const { attempt } = st;
+		// A new attempt drops the delay of the one before it, which could not start any more.
+		dropWait(signal);
+		let mine: { timer: unknown; onAbort: () => void } | undefined;
 		const replace = () => {
+			if (mine !== undefined && waits.get(signal) === mine) dropWait(signal);
 			if (signal.aborted || st.attempt !== attempt) return;
 			st.waiting = false;
 			// An upstream may have ended while the retry waited; the ended inner no longer hears it.
@@ -161,7 +174,10 @@ export function restartOwner(
 		if (delay > 0) {
 			st.waiting = true;
 			const timer = timers.set(replace, delay);
-			signal.addEventListener("abort", () => timers.clear(timer), { once: true });
+			const onAbort = () => dropWait(signal);
+			mine = { timer, onAbort };
+			waits.set(signal, mine);
+			signal.addEventListener("abort", onAbort, { once: true });
 		} else replace();
 	};
 	const fn: NodeFn = (ctx) => {
@@ -295,6 +311,8 @@ export function ownedInner<T>(
 		readonly retry?: RestartRetry;
 		readonly timers?: Timers;
 		readonly inner: (deps: readonly Node<unknown>[], innerName: string) => Node<T>;
+		/** Refuse, before anything is built, what building the inner `innerName` would refuse. */
+		readonly check?: (innerName: string) => void;
 	},
 ): Restartable<T> {
 	const rounds = opts.rounds ?? 1;
@@ -302,6 +320,9 @@ export function ownedInner<T>(
 		throw new RangeError(`restartable ${name}: rounds is a positive integer`);
 	const retry = restartRetry(opts.retry);
 	const deps = [...given];
+	// Everything is checked before a node is built: a refused build registers nothing.
+	assertModuleBuild(graph, [name, `${name}/restart`, `${name}/inner`], deps, `restartable ${name}`);
+	opts.check?.(`${name}/inner`);
 	// No value until the first request, so activation sees none.
 	const restartState = graph.state<number>(undefined as never, { name: `${name}/restart` });
 	const inner = opts.inner(deps, `${name}/inner`);

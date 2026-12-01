@@ -11,7 +11,7 @@ import { assertLocalName } from "../node/naming.js";
  * No storage I/O.
  */
 
-import type { NodeFn } from "../ctx/types.js";
+import type { Ctx, NodeFn } from "../ctx/types.js";
 import { strictCanonicalJsonBytes } from "../json/codec.js";
 import type { Node, OperatorHost } from "../node/node.js";
 import type { NodeOptions, NodeSeed } from "../node/types.js";
@@ -49,7 +49,7 @@ import {
 	sugarNodeParts,
 } from "./graph.js";
 import { operatorRestoreRegistry } from "./operator-restore.js";
-import { operatorNodeFn, operatorSetup } from "./operators.js";
+import { checkOperatorInputs, operatorNodeFn, operatorSetup } from "./operators.js";
 import { pausableRestoreDescriptor } from "./pause.js";
 import { restartRecipes } from "./restart.js";
 import { type RestoredReceived, restoredNote } from "./restore-first-run.js";
@@ -100,14 +100,18 @@ export interface GraphRecipeFactory<C = GraphCheckpointJson | undefined> {
 
 /**
  * What a recipe factory gives for a node built with `g.derived`, `g.effect` or `g.producer`
- * (R-checkpoint): the value-level callback only, never a setup. For derived it is
- * `(...values) => value`, for effect `(...values) => cleanup | void`, for producer the `NodeFn`.
- * Restore builds the node with the same sugar and gate around it.
+ * (R-checkpoint): the value-level callback, and for a producer its setup when it has one. For
+ * derived it is `(...values) => value`, for effect `(...values) => cleanup | void`, for producer
+ * the `NodeFn`. Restore builds the node with the same sugar and gate around it.
  */
 export interface GraphSugarRecipeBuild {
 	readonly fn: (...args: any[]) => unknown;
-	/** A sugar node takes no setup from the registry; one given is refused. */
-	readonly setup?: undefined;
+	/**
+	 * A producer's setup, which runs at the restored producer's first activation and reopens its
+	 * work; a derived or an effect takes none, and one given is refused.
+	 */
+	// biome-ignore lint/suspicious/noConfusingVoidType: a setup returns its cleanup or nothing.
+	readonly setup?: (ctx: Ctx) => (() => void) | undefined | void;
 }
 
 /** A registered recipe factory for a sugar node: given its configuration, it gives the callback. */
@@ -197,6 +201,7 @@ export const timerRestoreDescriptor: GraphRecipeFactory<TimerConfig> = {
 		// The timer is opened by the setup, which runs at the restored node's first activation.
 		const op =
 			config.period === undefined ? timer(config.ms) : timer(config.ms, { period: config.period });
+		checkOperatorInputs(op, ctx.host.deps);
 		return { fn: operatorNodeFn(op, ctx.host), setup: operatorSetup(op, ctx.host) };
 	},
 };
@@ -1031,17 +1036,21 @@ function constructPrepared(
 					const build = buildRecipe(item.entry, config, recipeContext(registry, out, id, deps)) as
 						| GraphRecipeBuild
 						| GraphSugarRecipeBuild;
-					if (build.setup !== undefined)
+					// A producer's setup reopens its work at its first activation (R-checkpoint).
+					if (build.setup !== undefined && item.sugar !== "producer")
 						throw notRestorable(
 							id,
 							`its ${item.sugar} recipe '${item.entry.ref}' gives a setup; a ${item.sugar} takes none`,
 						);
+					if (build.setup !== undefined && typeof build.setup !== "function")
+						throw notRestorable(id, `its recipe '${item.entry.ref}' gives an invalid setup`);
 
 					const parts = sugarNodeParts(item.sugar, build.fn);
+					const setup = item.sugar === "producer" ? build.setup : parts.setup;
 					made = restoreNodeInGraph(out, id, node.factory, deps, parts.fn, {
 						...common,
 						...policyOptions(node.policies as GraphCheckpointPolicies),
-						...(parts.setup === undefined ? {} : { setup: parts.setup }),
+						...(setup === undefined ? {} : { setup }),
 					});
 				} else {
 					const build = buildRecipe(item.entry, config, recipeContext(registry, out, id, deps));

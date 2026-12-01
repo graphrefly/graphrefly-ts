@@ -59,9 +59,8 @@ export function restoredFirstRun(real: NodeFn): NodeFn {
 			const was = received[i];
 			const waves = dep.waves;
 			const values = waves.length === 0 ? [] : waves[waves.length - 1];
-			const terminal = terminalValue(dep.terminal);
 			const valuesSame = same([...(was?.values ?? [])], [...values]);
-			const endSame = same(was?.terminal ?? null, terminal ?? null);
+			const endSame = sameEnd(was?.terminal, dep.terminal);
 			const replaced = was?.replaced === true;
 			if (valuesSame && endSame && !replaced) return unchanged(dep, undefined, false);
 			changed = true;
@@ -129,9 +128,15 @@ function unchanged(dep: CtxDep, terminal: DepTerminal | undefined, replaced: boo
 	};
 }
 
-function terminalValue(t: DepTerminal | undefined): true | unknown | undefined {
-	if (t === undefined) return undefined;
-	return t.kind === "complete" ? true : t.error;
+/**
+ * Whether a saved terminal (`undefined` for none, `true` for COMPLETE, else the ERROR payload, which
+ * is never undefined or a boolean) and a dependency's terminal now are the same: by kind, and an
+ * ERROR's payload too, so ERROR(null) is not taken for no terminal.
+ */
+function sameEnd(saved: true | unknown | undefined, now: DepTerminal | undefined): boolean {
+	if (saved === undefined || now === undefined) return saved === undefined && now === undefined;
+	if (saved === true || now.kind === "complete") return saved === true && now.kind === "complete";
+	return same(saved, now.error);
 }
 
 /** Whether two values encode the same canonical JSON (the same one is always the same). */

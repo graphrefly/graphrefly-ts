@@ -70,6 +70,12 @@ export interface Operator<TIn = unknown, TOut = unknown> {
 	/** The fewest inputs it reads, when their number is not fixed; initNode refuses fewer. */
 	readonly minInputs?: number;
 	/**
+	 * Refuse, when the operator is built under the graph id `id`, an id it keeps its own nodes under
+	 * (an inner slot, graphrefly-ts:D193 (1)) that a node it did not make holds; `host.find` reads
+	 * the graph.
+	 */
+	readonly checkId?: (id: string, host: OperatorHost) => void;
+	/**
 	 * For an operator that depends on fewer nodes than it is given (concat, O-concat@1): the node's
 	 * declared dependencies and its recipe, from the inputs. The body's host holds every input.
 	 */
@@ -285,6 +291,8 @@ function makeInitNode<TIn, TOut>(
 	const nodeHost = hostWithDeps(host, deps, () =>
 		made === undefined ? undefined : registeredGraphIdOf(made as Node<unknown>),
 	);
+	const id = opts.id ?? opts.name;
+	if (id !== undefined) op.checkId?.(id, nodeHost);
 	const body = operatorNodeFn(op, nodeHost);
 	const setup = operatorSetup(op, nodeHost);
 	// D51: stamp the operator's real factory onto the node, so an inner the graph does not index is
@@ -347,6 +355,29 @@ export function callbackParts<F extends DefinedFn>(
 	if (typeof cb !== "function")
 		throw new TypeError(`${name}: its callback is a function or a definition`);
 	return { fn: cb, ref: undefined };
+}
+
+/**
+ * A value an operator's recipe configuration saves, or undefined when it is not JSON: the node is
+ * then local-only, and capture refuses it (O-common@2, R-checkpoint), but it is built.
+ */
+export function jsonOrUndefined(value: unknown): GraphCheckpointJson | undefined {
+	try {
+		return toCheckpointJson(value);
+	} catch {
+		return undefined;
+	}
+}
+
+/** The recipe of a seeded reducer: with a definition and a JSON seed only. */
+function seededRecipe(
+	ref: string,
+	cbRef: string | undefined,
+	seed: unknown,
+): Pick<Operator, "recipe"> {
+	if (cbRef === undefined) return {};
+	const json = jsonOrUndefined(seed);
+	return json === undefined ? {} : callbackRecipe(ref, "f", cbRef, { seed: json });
 }
 
 /** The recipe of an operator whose callback has a definition: `{ ref, config: { [key]: ref } }`. */
@@ -487,7 +518,8 @@ function seeded<T>(name: string, seed: T): void {
  * @param reducer - Reducer called with the previous accumulator and each upstream value, or a
  * `define()` definition of one; it returns the next accumulator and changes neither its argument
  * nor the seed.
- * @param seed - Initial accumulator value.
+ * @param seed - Initial accumulator value. With a `define()` reducer and a JSON seed the node
+ * carries a recipe; any other seed leaves it local-only (R-checkpoint), and it is still built.
  * @returns An operator that emits the accumulator after every input value.
  * @example
  * ```ts
@@ -506,7 +538,7 @@ export function scan<S, T>(reducer: Callback<(acc: T, v: S) => T>, seed: T): Ope
 	return {
 		factory: "scan",
 		inputs: 1,
-		...callbackRecipe("scan", "f", ref, { seed: toCheckpointJson(seed, "scan.seed") }),
+		...seededRecipe("scan", ref, seed),
 		body: (ctx) => {
 			const saved = ctx.state.get<{ acc: T }>();
 			let acc = saved === undefined ? seed : saved.acc;
@@ -531,7 +563,8 @@ export function scan<S, T>(reducer: Callback<(acc: T, v: S) => T>, seed: T): Ope
  *
  * @param reducer - Reducer called with the accumulator and each upstream DATA value, or a
  * `define()` definition of one.
- * @param seed - Initial accumulator value, required; sent if the source completes empty.
+ * @param seed - Initial accumulator value, required; sent if the source completes empty. With a
+ * `define()` reducer and a JSON seed the node carries a recipe; otherwise it is local-only.
  * @returns An operator that emits one accumulated value when the source completes.
  * @example
  * ```ts
@@ -549,7 +582,7 @@ export function reduce<S, T>(reducer: Callback<(acc: T, v: S) => T>, seed: T): O
 		factory: "reduce",
 		inputs: 1,
 		opts: { complete: "manual" },
-		...callbackRecipe("reduce", "f", ref, { seed: toCheckpointJson(seed, "reduce.seed") }),
+		...seededRecipe("reduce", ref, seed),
 		body: (ctx) => {
 			const source = ctx.deps[0];
 			const saved = ctx.state.get<{ acc: T }>();

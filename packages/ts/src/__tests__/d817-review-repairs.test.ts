@@ -1,0 +1,662 @@
+/**
+ * graphrefly-ts:D817-KERNEL-REPORT-TS phase 3: repairs of the independent before-merge review
+ * (D192) at 1395343f. Each test reproduces one finding; each failed on 1395343f before its fix.
+ */
+import { describe, expect, it } from "vitest";
+import type { Ctx } from "../ctx/types.js";
+import { markRequestFirstRun, requestWrites } from "../ctx/types.js";
+import { concat, sample, zip } from "../graph/combinators.js";
+import { prepareConstruction } from "../graph/construction-scope.js";
+import { pause } from "../graph/gate.js";
+import { type Graph, graph } from "../graph/graph.js";
+import { mergeMap, switchMap } from "../graph/higher-order.js";
+import { define, last, map, reduce, restoreRegistry, scan, take } from "../graph/operators.js";
+import { pausable } from "../graph/pause.js";
+import { catchError, retry } from "../graph/recover.js";
+import { defaultRestoreRegistry, restoreGraph } from "../graph/restore.js";
+import { fromTimer } from "../graph/sources.js";
+import * as topology from "../graph/topology.js";
+import { messageBus } from "../messaging/index.js";
+import { attachMessageBusCommandSource } from "../messaging/internal.js";
+import { type Node, StateNode } from "../node/node.js";
+import { processBundle } from "../orchestration/process.js";
+import type { Message } from "../protocol/messages.js";
+import { manualClock } from "./helpers/manual-clock.js";
+
+type Msgs = readonly Message[];
+const record = (node: Node<unknown>): Msgs[] => {
+	const seen: Msgs[] = [];
+	node.subscribe((msgs) => seen.push(msgs));
+	return seen;
+};
+const flat = (seen: Msgs[]): Message[] => seen.flat();
+const errors = (seen: Msgs[]): unknown[] =>
+	flat(seen)
+		.filter((m) => m[0] === "ERROR")
+		.map((m) => m[1]);
+const datas = (seen: Msgs[]): unknown[] =>
+	flat(seen)
+		.filter((m) => m[0] === "DATA")
+		.map((m) => m[1]);
+const ids = (g: Graph): string[] => g.describe().map((d) => d.id);
+
+describe("review finding 1: a non-JSON seed or timer config makes the node local-only", () => {
+	for (const [label, seed] of [
+		["Map", new Map()],
+		["NaN", Number.NaN],
+		["bigint", 1n],
+	] as const) {
+		it(`scan and reduce with a ${label} seed build, and capture refuses them as local-only`, () => {
+			for (const op of [scan, reduce]) {
+				const g = graph();
+				const s = g.state(1, { name: "s" });
+				// The accumulator becomes the input value, which is JSON: only the seed is not.
+				const reducer = define("latest", (_acc: unknown, v: unknown) => v);
+				const n = g.initNode(op(reducer, seed as unknown), [s], { name: "acc" });
+				record(n);
+				expect(() => g.checkpoint()).toThrow(/not restorable: acc: local-only/);
+				const plain = graph();
+				const ps = plain.state(1);
+				expect(() =>
+					plain.initNode(
+						op((acc: unknown) => acc, seed as unknown),
+						[ps],
+					),
+				).not.toThrow();
+			}
+		});
+	}
+
+	it("a JSON seed with a definition still carries a recipe", () => {
+		const g = graph();
+		const s = g.state(1, { name: "s" });
+		g.initNode(
+			scan(
+				define("sum", (a: number, v: number) => a + v),
+				0,
+			),
+			[s],
+			{ name: "acc" },
+		);
+		expect(g.definition("acc").recipe).toEqual({ ref: "scan", config: { f: "sum", seed: 0 } });
+	});
+
+	it("a timer whose ms is not JSON builds local-only", () => {
+		const g = graph();
+		expect(() => g.initNode(fromTimer(Number.POSITIVE_INFINITY), [], { name: "t" })).not.toThrow();
+		expect(g.definition("t").recipe).toBeUndefined();
+	});
+});
+
+describe("review finding 2: a restored first run compares terminals by kind", () => {
+	const ops: Array<[string, () => unknown, boolean]> = [
+		["take", () => take(5), false],
+		["pause", () => pause(), true],
+	];
+	for (const [name, make, locked] of ops) {
+		it(`${name}: an input that ended with ERROR(null) while saved ends the restored node`, () => {
+			const g = graph();
+			const s = g.state(1, { name: "s" });
+			const deps: Node<unknown>[] = [s];
+			if (locked) deps.push(g.state<string[]>([], { name: "locks" }));
+			record(g.initNode(make() as never, deps as never, { name: "op" }));
+			const g2 = restoreGraph(g.checkpoint(), { registry: defaultRestoreRegistry });
+			(g2.find("s") as StateNode<number>).error(null);
+			const seen = record(g2.find("op") as Node<unknown>);
+			expect(errors(seen)).toEqual([null]);
+			expect(g2.find("op")?.status.output).toBe("errored");
+		});
+	}
+});
+
+describe("review finding 3: host.find gives a restored project or handler the new graph", () => {
+	it("switchMap: a define()d project finds its inner through host.find after a restore", () => {
+		const g = graph();
+		g.state("A", { name: "a" });
+		g.state("B", { name: "b" });
+		g.state("a", { name: "outer" });
+		const pick = define("pick", (k: string, host) => host.find(k) as Node<string>);
+		g.initNode(switchMap(pick), [g.find("outer") as Node<string>], { name: "view" });
+		record(g.find("view") as Node<unknown>);
+		const g2 = restoreGraph(g.checkpoint(), {
+			registry: restoreRegistry([pick], defaultRestoreRegistry),
+		});
+		const seen = record(g2.find("view") as Node<unknown>);
+		// A new outer value makes the restored operator call project again, in the new graph.
+		(g2.find("outer") as StateNode<string>).set("b");
+		expect(errors(seen)).toEqual([]);
+		expect(datas(seen)).toEqual(["A", "B"]);
+		expect(g2.definition("view/inner").deps).toEqual([g2.find("b")]);
+	});
+
+	it("catchError: a define()d handler finds its replacement through host.find after a restore", () => {
+		const g = graph();
+		g.state("F", { name: "fb" });
+		const live = g.state("live", { name: "live" });
+		const fb = define("fb", (_e: unknown, host) => host.find("fb") as Node<string>);
+		g.initNode(catchError(fb), [live], { name: "shown" });
+		record(g.find("shown") as Node<unknown>);
+		const g2 = restoreGraph(g.checkpoint(), {
+			registry: restoreRegistry([fb], defaultRestoreRegistry),
+		});
+		const seen = record(g2.find("shown") as Node<unknown>);
+		// The source's ERROR in the new graph calls the restored handler.
+		(g2.find("live") as StateNode<string>).error("boom");
+		(g2.find("fb") as StateNode<string>).set("G");
+		expect(errors(seen)).toEqual([]);
+		expect(datas(seen)).toEqual(["live", "F", "G"]);
+	});
+
+	it("host.find gives only registered ids of the operator's own graph", () => {
+		const g = graph();
+		const a = g.state(1, { name: "a" });
+		const found: unknown[] = [];
+		const probe = switchMap((k: string, host) => {
+			found.push(host.find(k), host.find("nope"));
+			return a;
+		});
+		const outer = g.state("a", { name: "outer" });
+		record(g.initNode(probe, [outer], { name: "p" }));
+		expect(found).toEqual([a, undefined]);
+	});
+});
+
+describe("review finding 4a: the release guard reads declared, current and seed dependencies", () => {
+	it("refuses while an outside node declares a member it rewired away from", () => {
+		const g = graph();
+		const grp = topology.group(g, { name: "grp" });
+		const m = grp.state(1, { name: "m" });
+		const other = g.state(2, { name: "other" });
+		const x = g.node(
+			[m],
+			(ctx: Ctx) => {
+				if (ctx.state.get() === undefined) {
+					ctx.state.set(true);
+					ctx.rewire([other]);
+				}
+			},
+			{ name: "x" },
+		);
+		// x is active on [other]; m is inactive, and only x's declared dependencies name it.
+		x.subscribe(() => {});
+		expect(x.deps).toEqual([other]);
+		expect(() => grp.release()).toThrow(/'x' still depends on 'm'/);
+		expect(g.find("m")).toBe(m);
+	});
+
+	it("refuses while an outside restored node's seed names a member", () => {
+		const g = graph();
+		const m = g.state(1, { name: "m" });
+		const other = g.state(2, { name: "other" });
+		let cur: Graph = g;
+		const fn = (ctx: Ctx) => {
+			if (ctx.state.get() === undefined) {
+				ctx.state.set(true);
+				ctx.rewire([cur.find("m") as Node<unknown>]);
+			}
+		};
+		void m;
+		record(g.node([other], fn, { name: "y", recipe: { ref: "yr" } }));
+		const g2 = restoreGraph(g.checkpoint(), {
+			registry: { ...defaultRestoreRegistry, yr: { ref: "yr", build: () => ({ fn }) } },
+		});
+		cur = g2;
+		const grp = topology.group(g2, { name: "grp" });
+		grp.add(g2.find("m") as Node<unknown>);
+		expect(() => grp.release()).toThrow(/'y' still depends on 'm'/);
+		expect(() => g2.find("y")?.subscribe(() => {})).not.toThrow();
+	});
+});
+
+describe("review finding 4b: a released node is refused as a dependency or a retain target", () => {
+	const released = () => {
+		const g = graph();
+		const grp = topology.group(g, { name: "grp" });
+		const m = grp.state<unknown>(1, { name: "m" });
+		const a = g.state(0, { name: "a" });
+		const x = g.node([a], () => {}, { name: "x" });
+		grp.release();
+		return { g, m, a, x };
+	};
+	const tries: Array<[string, (f: ReturnType<typeof released>) => unknown]> = [
+		["node", ({ g, m }) => g.node([m], () => {})],
+		["derived", ({ g, m }) => g.derived([m], (v) => v)],
+		["effect", ({ g, m }) => g.effect([m], () => {})],
+		[
+			"initNode",
+			({ g, m }) =>
+				g.initNode(
+					map((v: unknown) => v),
+					[m],
+				),
+		],
+		["initNode of a concat's later source", ({ g, a, m }) => g.initNode(concat(), [a, m])],
+		["replace", ({ g, m, x }) => g.replace(x, [m], () => {})],
+		["retain", ({ g, m }) => g.retain(m)],
+	];
+	for (const [label, attempt] of tries)
+		it(`refuses it for ${label}, and adds nothing to the graph`, () => {
+			const f = released();
+			const before = ids(f.g);
+			expect(() => attempt(f)).toThrow(/released/);
+			expect(ids(f.g)).toEqual(before);
+		});
+
+	it("refuses it as a message bus command source", () => {
+		const g = graph();
+		const bus = messageBus(g, { name: "bus", topics: ["t"] });
+		const grp = topology.group(g, { name: "grp" });
+		const m = grp.node<never>([], null, { name: "m" });
+		grp.release();
+		expect(() => attachMessageBusCommandSource(g, bus, m)).toThrow(/released/);
+	});
+
+	it("still lets a holder subscribe to and write a released state (D193 (8))", () => {
+		const { m } = released();
+		const seen = record(m);
+		(m as StateNode<unknown>).set(2);
+		expect(datas(seen)).toEqual([1, 2]);
+	});
+});
+
+describe("review follow-up: a released module refuses the write it can check", () => {
+	it("processBundle.dispatch after release throws", () => {
+		const g = graph();
+		const process = processBundle(g, {
+			name: "process",
+			initialState: { count: 0 },
+			reduce: (_command, state) => ({ state }),
+		});
+		process.release();
+		expect(() => process.dispatch({ id: "late", type: "run", payload: {} })).toThrow(/released/);
+	});
+});
+
+describe("review finding 5: a fixed slot id never takes over a node the operator did not make", () => {
+	it("refuses to build a switchMap whose slot id a derived holds", () => {
+		const g = graph();
+		const src = g.state(10, { name: "src" });
+		const mine = g.derived([src], (v: number) => v + 1, { name: "view/inner" });
+		const outer = g.state("a", { name: "outer" });
+		expect(() =>
+			g.initNode(
+				switchMap((k: string) => g.find(k) as Node<unknown>),
+				[outer],
+				{
+					name: "view",
+				},
+			),
+		).toThrow(/view\/inner/);
+		expect(g.find("view")).toBeUndefined();
+		expect(g.definition(mine).deps).toEqual([src]);
+	});
+
+	it("refuses to build a switchMap whose slot id a state holds", () => {
+		const g = graph();
+		g.state(0, { name: "view/inner" });
+		const outer = g.state("a", { name: "outer" });
+		expect(() =>
+			g.initNode(
+				switchMap((k: string) => g.find(k) as Node<unknown>),
+				[outer],
+				{
+					name: "view",
+				},
+			),
+		).toThrow(/view\/inner/);
+	});
+
+	it("ends with ERROR naming the collision when the id is taken after the build", () => {
+		for (const kind of ["derived", "state"] as const) {
+			const g = graph();
+			const src = g.state(10, { name: "src" });
+			g.state("A", { name: "a" });
+			const outer = g.state("a", { name: "outer" });
+			const view = g.initNode(
+				switchMap((k: string) => g.find(k) as Node<unknown>),
+				[outer],
+				{ name: "view" },
+			);
+			const mine =
+				kind === "derived"
+					? g.derived([src], (v: number) => v + 1, { name: "view/inner" })
+					: g.state(0, { name: "view/inner" });
+			const mineSeen = record(mine);
+			const seen = record(view);
+			expect(errors(seen)).toEqual([expect.stringMatching(/view\/inner/)]);
+			expect(g.definition(mine).deps).toEqual(kind === "derived" ? [src] : []);
+			expect(datas(mineSeen)).toEqual([kind === "derived" ? 11 : 0]);
+		}
+	});
+
+	it("catchError refuses a slot id a user's node holds", () => {
+		const g = graph();
+		const src = g.state(1, { name: "src" });
+		g.derived([src], (v: number) => v * 100, { name: "shown/inner" });
+		const live = g.state("live", { name: "live" });
+		const fb = g.state("fallback", { name: "fb" });
+		expect(() =>
+			g.initNode(
+				catchError(() => fb),
+				[live],
+				{ name: "shown" },
+			),
+		).toThrow(/shown\/inner/);
+	});
+});
+
+describe("review finding 6: a deactivated higher-order operator frees its slots", () => {
+	it("frees its slots at deactivation, and a group release takes them with the operator", () => {
+		const g = graph();
+		const outer = g.state("A", { name: "outer" });
+		const grp = topology.group(g, { name: "grp" });
+		grp.state(1, { name: "A" });
+		const sw = grp.initNode(
+			switchMap((v: string) => g.find(v) as Node<unknown>),
+			[outer],
+			{ name: "sw" },
+		);
+		sw.subscribe(() => {})();
+		expect(g.definition("sw/inner").deps).toEqual([]);
+		expect(() => grp.release()).not.toThrow();
+		expect(ids(g)).toEqual(["outer"]);
+		expect(() => g.node([], null, { name: "sw/inner" })).toThrow(/released/);
+	});
+
+	it("a restored operator's slots are released with it", () => {
+		const g = graph();
+		const outer = g.state("A", { name: "outer" });
+		g.state(1, { name: "A" });
+		let cur: Graph = g;
+		const pick = define("pickA", (v: string) => cur.find(v) as Node<unknown>);
+		record(g.initNode(switchMap(pick), [outer], { name: "sw" }));
+		const g2 = restoreGraph(g.checkpoint(), {
+			registry: restoreRegistry([pick], defaultRestoreRegistry),
+		});
+		cur = g2;
+		expect(g2.definition("sw/inner").deps).toEqual([g2.find("A")]);
+		const grp = topology.group(g2, { name: "grp" });
+		grp.add(g2.find("sw") as Node<unknown>);
+		// Never activated in the restored graph: its slot still follows A, and goes with it.
+		grp.release();
+		expect(ids(g2)).toEqual(["outer", "A"]);
+		expect(g2.find("sw/inner")).toBeUndefined();
+	});
+
+	it("a catchError that switched frees its slot at deactivation", () => {
+		const g = graph();
+		const live = g.state("live", { name: "live" });
+		const fb = g.state("F", { name: "fb" });
+		const shown = g.initNode(
+			catchError(() => fb),
+			[live],
+			{ name: "shown" },
+		);
+		const stop = shown.subscribe(() => {});
+		live.error("boom");
+		expect(g.definition("shown/inner").deps).toEqual([fb]);
+		stop();
+		expect(g.definition("shown/inner").deps).toEqual([]);
+	});
+});
+
+describe("review finding 7: a refused build leaves nothing registered", () => {
+	it("retry with the wrong inputs or a taken name registers nothing", () => {
+		const g = graph();
+		const a = g.state(1, { name: "a" });
+		const b = g.state(2, { name: "b" });
+		expect(() => retry(g, { of: take(1) as never, deps: [a, b], name: "r" })).toThrow();
+		expect(() =>
+			retry(g, { of: map((v: number) => v) as never, deps: [a, a], name: "r2" }),
+		).toThrow();
+		g.state(0, { name: "r3/inner" });
+		expect(() => retry(g, { of: map((v: number) => v) as never, deps: [a], name: "r3" })).toThrow();
+		expect(ids(g)).toEqual(["a", "b", "r3/inner"]);
+		expect(() => retry(g, { of: take(1) as never, deps: [a], name: "r" })).not.toThrow();
+	});
+
+	it("pausable whose name is taken registers nothing", () => {
+		const g = graph();
+		const p = g.state(1, { name: "p" });
+		expect(() => pausable(g, p, { name: "p" })).toThrow();
+		expect(ids(g)).toEqual(["p"]);
+	});
+});
+
+describe("review finding 8: a construction scope's operator host knows its node's id", () => {
+	it("a switchMap and a catchError built in a construction scope place their slots", () => {
+		const g = graph();
+		const outer = g.state("a", { name: "outer" });
+		const a = g.state(1, { name: "a" });
+		const scope = prepareConstruction(g, {
+			name: "run",
+			epoch: 1,
+			inputs: [outer, a],
+			names: ["run/sw", "run/ce"],
+		});
+		const sw = scope.initNode(
+			switchMap((k: string) => g.find(k) as Node<unknown>),
+			[outer as Node<unknown>],
+			{ name: "run/sw" },
+		);
+		const ce = scope.initNode(
+			catchError(() => a),
+			[outer as Node<unknown>],
+			{ name: "run/ce" },
+		);
+		const seenSw = record(sw);
+		const seenCe = record(ce);
+		outer.error("boom");
+		expect(datas(seenSw)).toEqual([1]);
+		expect(errors(seenSw)).toEqual(["boom"]);
+		expect(errors(seenCe)).toEqual([]);
+		expect(datas(seenCe)).toEqual(["a", 1]);
+	});
+});
+
+describe("review finding 9: a restored first run is the marked first run of a request node", () => {
+	it("a request written while the restored node was inactive is not served at activation", () => {
+		const fn = (ctx: Ctx) => {
+			const w = requestWrites(ctx, 1);
+			if (w !== null) ctx.down([["DATA", `served:${JSON.stringify(w)}`]]);
+		};
+		const build = (g: Graph) => {
+			const src = g.state(1, { name: "src" });
+			const req = g.state<boolean>(undefined as never, { name: "req" });
+			return g.node([src, req], fn, {
+				name: "snap",
+				setup: markRequestFirstRun,
+				recipe: { ref: "snap" },
+			});
+		};
+		const g = graph();
+		record(build(g));
+		const g2 = restoreGraph(g.checkpoint(), {
+			registry: {
+				...defaultRestoreRegistry,
+				snap: { ref: "snap", build: () => ({ fn, setup: markRequestFirstRun }) },
+			},
+		});
+		(g2.find("req") as StateNode<boolean>).set(true);
+		const seen = record(g2.find("snap") as Node<unknown>);
+		expect(datas(seen)).toEqual([]);
+		(g2.find("req") as StateNode<boolean>).set(true);
+		expect(datas(seen)).toEqual(["served:[true]"]);
+	});
+});
+
+describe("review finding 10: restore checks an operator's inputs as building it does", () => {
+	const edited = (edit: (cp: { nodes: Array<Record<string, unknown>> }) => void) => {
+		const g = graph();
+		const a = g.state(1, { name: "a" });
+		const b = g.state(2, { name: "b" });
+		g.initNode(zip(), [a, b], { name: "z" });
+		g.initNode(sample(), [a, b], { name: "smp" });
+		g.initNode(take(1), [a], { name: "tk" });
+		pausable(g, a, { name: "p" });
+		const cp = JSON.parse(JSON.stringify(g.checkpoint()));
+		edit(cp);
+		return () => restoreGraph(cp, { registry: defaultRestoreRegistry });
+	};
+	const node = (cp: { nodes: Array<Record<string, unknown>> }, id: string) =>
+		cp.nodes.find((n) => n.id === id) as Record<string, unknown>;
+	it("refuses zip over [a, a], sample over [a] and take over [a, b]", () => {
+		expect(
+			edited((cp) => {
+				node(cp, "z").deps = ["a", "a"];
+			}),
+		).toThrow(/not restorable: z: .*distinct/);
+		expect(
+			edited((cp) => {
+				node(cp, "smp").deps = ["a"];
+			}),
+		).toThrow(/not restorable: smp: /);
+		expect(
+			edited((cp) => {
+				node(cp, "tk").deps = ["a", "b"];
+			}),
+		).toThrow(/not restorable: tk: /);
+	});
+
+	it("refuses a pausable recipe with a config", () => {
+		expect(
+			edited((cp) => {
+				(node(cp, "p").recipe as Record<string, unknown>).config = { anything: [1] };
+			}),
+		).toThrow(/not restorable: p: /);
+	});
+});
+
+describe("review finding 11: capture names the first node in creation order it cannot save", () => {
+	it("an earlier unregistered helper is named before a later registered node", () => {
+		const g = graph();
+		const outer = g.state(1, { name: "outer" });
+		const mk = define("mk", (v: number, host) =>
+			host.node([outer], (ctx: Ctx) => ctx.down([["DATA", v]])),
+		);
+		record(g.initNode(switchMap(mk), [outer], { name: "view" }));
+		g.state(new Map() as never, { name: "late" });
+		expect(() => g.checkpoint()).toThrow(/not restorable: ~[^:]*: local-only/);
+	});
+});
+
+describe("review finding 12: a restart owner removes the abort listener of each delay", () => {
+	it("leaves no abort listener per delayed retry", () => {
+		let live = 0;
+		const proto = AbortSignal.prototype as unknown as {
+			addEventListener: (...a: unknown[]) => void;
+			removeEventListener: (...a: unknown[]) => void;
+		};
+		const add = proto.addEventListener;
+		const rem = proto.removeEventListener;
+		proto.addEventListener = function (this: AbortSignal, ...a: unknown[]) {
+			if (a[0] === "abort") live++;
+			return add.apply(this, a);
+		};
+		proto.removeEventListener = function (this: AbortSignal, ...a: unknown[]) {
+			if (a[0] === "abort") live--;
+			return rem.apply(this, a);
+		};
+		try {
+			const clock = manualClock();
+			const g = graph();
+			const s = g.state(0, { name: "s" });
+			const r = retry(g, {
+				of: map((v: number) => {
+					if (v % 2 === 1) throw new Error("odd");
+					return v;
+				}) as never,
+				deps: [s],
+				maxAttempts: 1000,
+				initialMs: 1,
+				timers: clock.timers,
+				name: "r",
+			});
+			r.node.subscribe(() => {});
+			const base = live;
+			for (let i = 0; i < 50; i++) {
+				s.set(2 * i + 1);
+				clock.advance(1);
+				s.set(2 * i + 2);
+			}
+			expect(live - base).toBeLessThanOrEqual(1);
+		} finally {
+			proto.addEventListener = add;
+			proto.removeEventListener = rem;
+		}
+	});
+});
+
+describe("review finding 13: a restored producer reopens its work through its recipe's setup", () => {
+	it("a timer-like producer ticks again after a restore", () => {
+		const clock = manualClock();
+		let opened = 0;
+		const setup = (ctx: Ctx) => {
+			opened += 1;
+			const h = clock.timers.set(() => ctx.down([["DATA", "tick"]]), 10);
+			return () => clock.timers.clear(h);
+		};
+		const fn = () => {};
+		const g = graph();
+		const p = g.producer(fn, { name: "p", recipe: { ref: "ticker" }, setup });
+		const seen = record(p);
+		clock.advance(10);
+		expect(datas(seen)).toEqual(["tick"]);
+		const cp = g.checkpoint();
+		clock.drop();
+		const g2 = restoreGraph(cp, {
+			registry: {
+				...defaultRestoreRegistry,
+				ticker: { ref: "ticker", build: () => ({ fn, setup }) },
+			},
+		});
+		const seen2 = record(g2.find("p") as Node<unknown>);
+		expect(opened).toBe(2);
+		clock.advance(10);
+		expect(datas(seen2)).toEqual(["tick", "tick"]);
+	});
+
+	it("a derived with a recipe still refuses a setup", () => {
+		const g = graph();
+		const s = g.state(1);
+		expect(() =>
+			g.derived([s], (v) => v, { recipe: { ref: "d" }, setup: () => undefined }),
+		).toThrow(/takes no setup/);
+	});
+});
+
+describe("review finding 14: a project that throws mid-admission changes no slot", () => {
+	it("mergeMap: a slot placed for an earlier value of the same run is not made", () => {
+		const g = graph();
+		const s = g.state(0, { name: "s" });
+		const a = g.state("A", { name: "a" });
+		const src = g.node(
+			[s],
+			(ctx: Ctx) => {
+				for (const w of ctx.deps[0]!.waves)
+					for (const v of w)
+						if (v === 1)
+							ctx.down([
+								["DATA", 1],
+								["DATA", 2],
+							]);
+			},
+			{ name: "src" },
+		);
+		const mm = g.initNode(
+			mergeMap((v: number) => {
+				if (v === 2) throw new Error("no inner for 2");
+				return a;
+			}),
+			[src as Node<number>],
+			{ name: "mm" },
+		);
+		const seen = record(mm);
+		s.set(1);
+		expect(errors(seen)).toHaveLength(1);
+		const slot = g.find("mm/inner");
+		expect(slot === undefined || g.definition(slot).deps.length === 0).toBe(true);
+	});
+});
+
+void StateNode;

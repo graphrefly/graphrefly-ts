@@ -29,7 +29,7 @@ function reduce(
 | Parameter | Type | Description |
 |---|---|---|
 | `reducer` | `Callback<(acc: T, v: S) => T>` | Reducer called with the accumulator and each upstream DATA value, or a `define()` definition of one. |
-| `seed` | `T` | Initial accumulator value, required; sent if the source completes empty. |
+| `seed` | `T` | Initial accumulator value, required; sent if the source completes empty. With a `define()` reducer and a JSON seed the node carries a recipe; otherwise it is local-only. |
 
 ## Returns
 

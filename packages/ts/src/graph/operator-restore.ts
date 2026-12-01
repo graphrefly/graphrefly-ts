@@ -24,6 +24,7 @@ import {
 	zip,
 } from "./combinators.js";
 import { pause, valve } from "./gate.js";
+import { adoptOwnedId } from "./graph.js";
 import {
 	concatMap,
 	exhaustMap,
@@ -31,9 +32,11 @@ import {
 	mergeMap,
 	type Project,
 	relay,
+	slotOwnerId,
 	switchMap,
 } from "./higher-order.js";
 import {
+	checkOperatorInputs,
 	distinctUntilChanged,
 	filter,
 	first,
@@ -82,11 +85,16 @@ function finiteNumber(value: GraphCheckpointJson | undefined, ref: string, key: 
 	return value;
 }
 
-/** The function and setup an operator gives its node. */
-function built(
+/**
+ * The function and setup an operator gives its node, after the input checks building it makes
+ * (O-common@2: arity and distinct inputs), on the node's declared dependencies.
+ */
+export function built(
 	op: Operator<never, unknown> | Operator<unknown, unknown>,
 	host: OperatorHost,
+	checkInputs = true,
 ): GraphRecipeBuild {
+	if (checkInputs) checkOperatorInputs(op as Operator<unknown, unknown>, host.deps);
 	const setup = operatorSetup(op, host);
 	return setup === undefined
 		? { fn: operatorNodeFn(op, host) }
@@ -262,9 +270,11 @@ export const concatRestoreDescriptor: GraphRecipeFactory<{ sources: string[] }> 
 		const first = ctx.host.deps[0];
 		if (ctx.host.deps.length !== 1 || first === undefined || graphIdOf(first) !== config.sources[0])
 			throw new Error("restoreGraph: 'concat' depends on the first of its config.sources");
+		// concat declares only its first source; its sources are checked above.
 		return built(
 			concatOf(config.sources, (id) => ctx.graph.find(id)),
 			ctx.host,
+			false,
 		);
 	},
 };
@@ -316,6 +326,11 @@ export const higherOrderInnerRestoreDescriptor: GraphRecipeFactory<undefined> = 
 	build(_config, ctx) {
 		if (ctx.host.deps.length > 1)
 			throw new Error(`restoreGraph: '${INNER_REF}' follows one node, or none when it is free`);
+		// The restored slot belongs to its operator, and a release takes it with the operator.
+		const owner = slotOwnerId(ctx.id);
+		if (owner === undefined)
+			throw new Error(`restoreGraph: '${INNER_REF}' is kept at <operator id>/inner<N>`);
+		adoptOwnedId(ctx.graph, owner, ctx.id);
 		return { fn: relay };
 	},
 };

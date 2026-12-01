@@ -32,7 +32,7 @@ function switchMap(project: Callback<Project<TIn, TOut>>): Operator<TIn, TOut>
 
 | Parameter | Type | Description |
 |---|---|---|
-| `project` | `Callback<Project<TIn, TOut>>` | Gives the inner Node for an outer value, or a `define()` definition of such a function, which gives the operator a recipe (R-checkpoint). |
+| `project` | `Callback<Project<TIn, TOut>>` | Gives the inner Node for an outer value, or a `define()` definition of such a function, which gives the operator a recipe (R-checkpoint). A restorable project finds its nodes through `host.find(id)`, never through nodes its closure captured. |
 
 ## Returns
 
@@ -41,13 +41,17 @@ An operator over one outer node.
 ## Example
 
 ```ts
+import type { Node } from "@graphrefly/ts";
 import { graph } from "@graphrefly/ts/graph";
-import { switchMap } from "@graphrefly/ts/operators";
+import { define, switchMap } from "@graphrefly/ts/operators";
 
 const g = graph();
-const tabs = { a: g.state("A"), b: g.state("B") };
+g.state("A", { name: "a" });
+g.state("B", { name: "b" });
 const tab = g.state<"a" | "b">("a");
-const view = g.initNode(switchMap((t: "a" | "b") => tabs[t]), [tab], { name: "view" });
+// Restorable: the project finds the tab's node by id in the graph the operator runs in.
+const pick = define("pickTab", (t: "a" | "b", host) => host.find(t) as Node<string>);
+const view = g.initNode(switchMap(pick), [tab], { name: "view" });
 ```
 
 ## Source

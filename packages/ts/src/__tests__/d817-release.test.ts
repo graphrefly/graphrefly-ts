@@ -114,14 +114,14 @@ describe("D817 release: what a holder of a released handle gets (condition 5)", 
 		expect(e.status.output).toBe("errored");
 	});
 
-	it("a later registered node may take a released node as a dependency; describe shows it as a helper", () => {
-		// The helper id is ~<kernel factory>#n; a graph's state() gives the kernel no factory.
+	it("a released node is refused as a dependency of a later node (the user's decision, 2026-11-30)", () => {
+		// The review repairs: the graph keeps the released node's retired id (graph bookkeeping,
+		// not node state) and refuses it as a dependency, so it never re-enters the topology.
 		const { g, s } = released();
-		const after = g.derived([s], (x) => x! + 1, { name: "after" });
-		expect(collectData(after)).toEqual([11]);
-		const described = g.describe();
-		expect(described.map((n) => n.id)).toEqual(["source", "~?#0", "after"]);
-		expect(described.find((n) => n.id === "after")?.deps).toEqual(["~?#0"]);
+		expect(() => g.derived([s], (x) => x! + 1, { name: "after" })).toThrow(
+			/'view\/s' was released from this graph/,
+		);
+		expect(g.describe().map((n) => n.id)).toEqual(["source"]);
 		expect(g.find("view/s")).toBeUndefined();
 	});
 });

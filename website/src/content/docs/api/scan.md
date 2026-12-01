@@ -29,7 +29,7 @@ function scan(
 | Parameter | Type | Description |
 |---|---|---|
 | `reducer` | `Callback<(acc: T, v: S) => T>` | Reducer called with the previous accumulator and each upstream value, or a `define()` definition of one; it returns the next accumulator and changes neither its argument nor the seed. |
-| `seed` | `T` | Initial accumulator value. |
+| `seed` | `T` | Initial accumulator value. With a `define()` reducer and a JSON seed the node carries a recipe; any other seed leaves it local-only (R-checkpoint), and it is still built. |
 
 ## Returns
 

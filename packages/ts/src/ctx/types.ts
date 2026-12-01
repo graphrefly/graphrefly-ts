@@ -135,7 +135,7 @@ export function ctxWithDeps(ctx: Ctx, deps: readonly CtxDep[]): Ctx {
 			},
 		}),
 	);
-	return {
+	const out: Ctx = {
 		get deps() {
 			void ctx.deps;
 			return guarded;
@@ -152,7 +152,13 @@ export function ctxWithDeps(ctx: Ctx, deps: readonly CtxDep[]): Ctx {
 		down: (msgs) => ctx.down(msgs),
 		rewire: (list) => ctx.rewire(list),
 	};
+	// The same run: a request node's marked first run stays marked (markRequestFirstRun).
+	runOrigins.set(out, runOrigins.get(ctx) ?? ctx);
+	return out;
 }
+
+/** The ctx the kernel gave a run, for a ctx made from it with other dependency views. */
+const runOrigins = new WeakMap<Ctx, Ctx>();
 
 /** A node fn (R-invocation). */
 export type NodeFn = (ctx: Ctx) => void;
@@ -176,7 +182,7 @@ export function markRequestFirstRun(ctx: Ctx): void {
  * first run does not reach its function leaves no later run marked.
  */
 export function requestWrites(ctx: Ctx, depIndex: number): readonly unknown[] | null {
-	if (firstRuns.get(ctx.signal) === ctx) return null;
+	if (firstRuns.get(ctx.signal) === (runOrigins.get(ctx) ?? ctx)) return null;
 	const waves = ctx.deps[depIndex]?.waves ?? [];
 	return waves.length === 0 ? null : waves.flat();
 }
