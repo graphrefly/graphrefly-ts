@@ -1629,9 +1629,12 @@ export function managedCloudPostgresqlRuntime(
 					// The lease is checked as it is while open: one that does not match the claim is a
 					// driver failure, not an abandoned lease.
 					if (result.accepted) {
-						if (result.lease === undefined) throw new TypeError("Accepted claim requires a lease.");
+						if (result.lease === undefined || result.lifecycle === undefined)
+							throw new TypeError("Accepted claim requires exact claimed lifecycle evidence.");
+						const claimedLease = snapshotClaimLease(result.lease, message, claimManifest);
+						assertLifecycleForLease(result.lifecycle, claimedLease, "claimed");
 						abandoned(
-							snapshotClaimLease(result.lease, message, claimManifest),
+							claimedLease,
 							"the store claimed it once closing had begun; no grant was sent",
 						);
 					}
@@ -1929,14 +1932,25 @@ export function managedCloudPostgresqlRuntime(
 		expire() {
 			if (closing.closing) return Promise.resolve();
 			const work = (async () => {
-				const facts = (await opts.store.expire(now())).map(snapshotLifecycle);
-				// The store committed these, so they are recorded, also once closing has begun, until
-				// the close clears its leases (just before its release ends the writes); after that no
-				// fact can be checked against a lease and none is written. Every fact is checked before
-				// any is recorded, open or closing, so bad evidence rejects the caller and records none.
+				const facts = await opts.store.expire(now());
+				// The store committed these, so each one that checks out against its lease is recorded,
+				// open or closing, until the close clears its leases (just before its release ends the
+				// writes); after that no fact can be checked and none is written. A fact that does not
+				// check out is named by an issue and rejects the caller, after the others are recorded.
 				if (recordsCleared) return;
-				for (const fact of facts) checkLifecycle(fact);
-				for (const fact of facts) emitLifecycle(fact);
+				let invalid: unknown;
+				for (const fact of facts) {
+					try {
+						emitLifecycle(fact);
+					} catch (error) {
+						invalid ??= error;
+						issue(
+							"managed-cloud-expiry-evidence-invalid",
+							"Managed-cloud store expiry evidence did not match an active lease.",
+						);
+					}
+				}
+				if (invalid !== undefined) throw invalid;
 			})();
 			closing.track(work);
 			return work;

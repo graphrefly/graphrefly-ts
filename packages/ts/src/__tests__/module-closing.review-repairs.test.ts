@@ -195,6 +195,7 @@ class HeldClaim extends HeldStore {
 	holdClaim = false;
 	heldClaim?: () => void;
 	patch: Record<string, unknown> = {};
+	dropLifecycle = false;
 	override async claim(): ReturnType<Store["claim"]> {
 		if (this.holdClaim)
 			await new Promise<void>((r) => {
@@ -205,7 +206,7 @@ class HeldClaim extends HeldStore {
 		if (!this.holdClaim) return result;
 		return {
 			...result,
-			lifecycle: { ...result.lifecycle, leaseId: "lease:2" },
+			lifecycle: this.dropLifecycle ? undefined : { ...result.lifecycle, leaseId: "lease:2" },
 			lease: { ...result.lease, leaseId: "lease:2", ...this.patch },
 		} as unknown as Awaited<ReturnType<Store["claim"]>>;
 	}
@@ -285,21 +286,23 @@ describe("D195 (4): sends stop when closing begins; committed results are record
 		);
 	});
 
-	it("a claimed lease that does not match its claim, landing once closing began, is a driver failure", async () => {
-		const store = new HeldClaim();
-		store.patch = { workerId: "worker:OTHER" };
-		const { runtime, transport } = await claimed(store);
-		const issues: { code: string }[] = [];
-		spyWrites(runtime.issues as unknown as Node<{ code: string }>, issues);
-		store.holdClaim = true;
-		transport.onMessage?.(claimMessage("message:claim:2"));
-		await settle();
-		const disposing = runtime.dispose();
-		await settle();
-		store.heldClaim?.();
-		await disposing;
-		expect(issues.map((i) => i.code)).toEqual(["managed-cloud-worker-driver-failed"]);
-	});
+	for (const fault of ["a lease that does not match its claim", "no claimed lifecycle evidence"])
+		it(`a claim with ${fault}, landing once closing began, is a driver failure as when open`, async () => {
+			const store = new HeldClaim();
+			if (fault.startsWith("a lease")) store.patch = { workerId: "worker:OTHER" };
+			else store.dropLifecycle = true;
+			const { runtime, transport } = await claimed(store);
+			const issues: { code: string }[] = [];
+			spyWrites(runtime.issues as unknown as Node<{ code: string }>, issues);
+			store.holdClaim = true;
+			transport.onMessage?.(claimMessage("message:claim:2"));
+			await settle();
+			const disposing = runtime.dispose();
+			await settle();
+			store.heldClaim?.();
+			await disposing;
+			expect(issues.map((i) => i.code)).toEqual(["managed-cloud-worker-driver-failed"]);
+		});
 
 	for (const failed of [false, true])
 		it(`a claim rejection the store ${failed ? "fails" : "commits"} once closing began is recorded; no reply is sent`, async () => {
@@ -372,7 +375,7 @@ describe("D195 (4): sends stop when closing begins; committed results are record
 			}
 		});
 
-	it("an expire() reply with bad evidence rejects its caller and records no fact, open or closing", async () => {
+	it("an expire() reply with one bad fact records the valid one, names the bad one and rejects, open or closing", async () => {
 		for (const closingFirst of [false, true]) {
 			class BadExpire extends HeldStore {
 				override async expire() {
@@ -380,9 +383,10 @@ describe("D195 (4): sends stop when closing begins; committed results are record
 					await new Promise<void>((r) => {
 						this.heldExpire = r;
 					});
+					// The valid fact comes first: checking all facts before recording any would lose it.
 					return [
-						{ ...lifecycle("expired"), fencingToken: 7 },
 						{ ...lifecycle("expired"), fencingToken: 2 },
+						{ ...lifecycle("expired"), runId: "run:9", fencingToken: 2 },
 					];
 				}
 			}
@@ -390,6 +394,8 @@ describe("D195 (4): sends stop when closing begins; committed results are record
 			const { runtime } = await claimed(store);
 			const facts: { state: string }[] = [];
 			spyWrites(runtime.lifecycle as unknown as Node<{ state: string }>, facts);
+			const issues: { code: string }[] = [];
+			spyWrites(runtime.issues as unknown as Node<{ code: string }>, issues);
 			const expiring = runtime.expire().then(
 				() => "resolved",
 				() => "rejected",
@@ -402,7 +408,11 @@ describe("D195 (4): sends stop when closing begins; committed results are record
 			expect(
 				facts.map((f) => f.state),
 				`closing=${closingFirst}`,
-			).not.toContain("expired");
+			).toContain("expired");
+			expect(
+				issues.map((i) => i.code),
+				`closing=${closingFirst}`,
+			).toContain("managed-cloud-expiry-evidence-invalid");
 			await (disposing ?? runtime.dispose());
 		}
 	});
