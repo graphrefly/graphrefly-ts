@@ -1,7 +1,7 @@
 /**
- * graphrefly-ts:D817-KERNEL-REPORT-TS phase 3, the user's decision of 2026-11-30: releasing a node
- * group is graph-layer bookkeeping only. The graph removes the nodes from its index, keeps their ids
- * retired and sends node-released topology events; the kernel and the node handle hold no released
+ * graphrefly-ts:D817-KERNEL-REPORT-TS phase 3, the user's decisions of 2026-11-30: releasing a node
+ * group ends its states with COMPLETE and is otherwise graph-layer bookkeeping. The graph removes
+ * the nodes from its index, keeps their ids retired and sends node-released topology events; the kernel and the node handle hold no released
  * state (graphrefly-ts:D193 (1), (6), (7b)). The guards: the graph's kernel is between waves, no
  * member is active, and no registered node outside the group depends on a member.
  */
@@ -92,26 +92,23 @@ describe("D817 release: what a holder of a released handle gets (condition 5)", 
 		expect(g.checkpoint().nodes.map((n) => n.id)).toEqual(["source"]);
 	});
 
-	it("set, invalidate, complete and error on a released StateNode take effect", () => {
+	it("the release ended a released StateNode: set, invalidate, complete and error are refused", () => {
+		// The user's decision of 2026-11-30 ("end every state of the group"): the refusal is the
+		// state's own terminal (R-terminals), not a released state.
 		const { s, d } = released();
-		const values = collectData(s);
-		s.set(20);
-		expect(s.cache).toBe(20);
-		expect(values).toEqual([10, 20]);
-		const sums = collectData(d);
-		expect(sums).toEqual([21]);
-		s.invalidate();
-		expect(s.status.cache).toBe("empty");
-		s.set(30);
-		s.complete();
 		expect(s.status.output).toBe("completed");
-
-		const g = graph();
-		const group = topology.group(g, { name: "view" });
-		const e = group.state(1, { name: "view/e" });
-		group.release();
-		e.error("boom");
-		expect(e.status.output).toBe("errored");
+		const values = collectData(s);
+		expect(values).toEqual([10]);
+		for (const write of [
+			() => s.set(20),
+			() => s.invalidate(),
+			() => s.complete(),
+			() => s.error("boom"),
+		])
+			expect(write).toThrow(/this node has ended \(R-terminals\)/);
+		expect(s.cache).toBe(10);
+		const sums = collectData(d);
+		expect(sums).toEqual([11]);
 	});
 
 	it("a released node is refused as a dependency of a later node (the user's decision, 2026-11-30)", () => {
@@ -173,10 +170,10 @@ describe("D817 release guards", () => {
 
 		group.release();
 		expect(g.find("view/m")).toBeUndefined();
-		// The helper still follows the released node.
-		const values = collectData(helper);
-		m.set(2);
-		expect(values).toEqual([1, 2]);
+		// The helper still follows the released node, which the release ended.
+		const seen = collect(helper);
+		expect(seen.msgs).toEqual([["START"], ["DATA", 1], ["COMPLETE"]]);
+		expect(() => m.set(2)).toThrow(/this node has ended \(R-terminals\)/);
 	});
 
 	it("refuses while an active unregistered helper outside the group holds a member", () => {

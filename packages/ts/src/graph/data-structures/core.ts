@@ -1,4 +1,3 @@
-import { releaseTopologyGroupEnding } from "../graph-topology-group.js";
 import { moduleName } from "../module-naming.js";
 import * as topology from "../topology.js";
 /**
@@ -225,9 +224,9 @@ export function lightReactiveView<C, S>(
 		request,
 		dispose(): void {
 			if (disposed) return;
-			// The release ends `request` with COMPLETE in the same step (the user's decision of
+			// The release ends the group's states, `request` among them (the user's decision of
 			// 2026-11-30): a later write is refused as "this node has ended" (R-terminals).
-			releaseTopologyGroupEnding(group, [request], { reason: factory });
+			group.release({ reason: factory });
 			disposed = true;
 			onDispose?.();
 		},

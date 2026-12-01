@@ -231,8 +231,12 @@ export interface ProcessBundle<
 	readonly status: Node<ProcessStatus>;
 	readonly errors: Node<ProcessError>;
 	readonly cursor: Node<ProcessCursor>;
+	/** Write one command to the dispatch input; refused after `release()` because that input has ended. */
 	dispatch(command: ProcessCommand<TCommand>): ProcessCommand<TCommand>;
-	/** Release only graph-owned retain roots; process facts/topology/cache/state remain ordinary graph data. */
+	/**
+	 * Drop the bundle's retain roots and release its node group, which ends the group's states (the
+	 * dispatch input among them) with COMPLETE; refused, with nothing ended, while a node is held.
+	 */
 	release(): void;
 }
 

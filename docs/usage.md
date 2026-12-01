@@ -70,7 +70,9 @@ console.log(topology.diff(before, renderSnapshot(parent)).events);
 
 These calls keep nodes cold. Mounting adds a named child view for rendering and
 checkpoints; each graph retains its own execution domain. Release groups own no
-extra graph state and release their members only when quiescent. `topology.diff`
+extra graph state and release their members only when quiescent; a release ends
+each state of the group with COMPLETE, so a later write to one is refused because
+the node has ended. `topology.diff`
 compares two render snapshots without subscribing to either graph.
 
 ## Package Names

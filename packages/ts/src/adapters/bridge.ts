@@ -1,4 +1,3 @@
-import { releaseTopologyGroupEnding } from "../graph/graph-topology-group.js";
 import { moduleName } from "../graph/module-naming.js";
 import * as topologyModule from "../graph/topology.js";
 import { assertLocalName } from "../node/naming.js";
@@ -943,11 +942,9 @@ export function wireBridgeProtobuf(
 			if (released) return;
 			stopInbound?.();
 			try {
-				// The release ends inboundBytes with COMPLETE in the same step (the user's decision of
+				// The release ends the group's states, inboundBytes among them (the user's decision of
 				// 2026-11-30): a later write is refused as "this node has ended" (R-terminals).
-				releaseTopologyGroupEnding(topology, [inboundBytes], {
-					reason: `${name}.wireBridgeProtobuf.release`,
-				});
+				topology.release({ reason: `${name}.wireBridgeProtobuf.release` });
 				released = true;
 			} catch (error) {
 				// A blocked release keeps the lane feeding the bridge, so release can be retried.

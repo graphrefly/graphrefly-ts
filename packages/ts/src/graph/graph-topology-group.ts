@@ -12,7 +12,10 @@ export interface TopologyGroupOptions {
 }
 
 export interface TopologyGroupReleaseOptions {
-	/** Optional diagnostic reason. No protocol/control messages are synthesized. */
+	/**
+	 * Optional diagnostic reason. The release's only protocol messages are the COMPLETE that ends
+	 * each state of the group not already ended; no other message is synthesized.
+	 */
 	reason?: string;
 }
 
@@ -24,6 +27,10 @@ export interface TopologyGroupReleaseOptions {
 export interface TopologyGroup {
 	readonly name?: string;
 	readonly released: boolean;
+	/**
+	 * Hand a registered node to the group: the group's release unregisters it and, for a state,
+	 * ends it with COMPLETE.
+	 */
 	add<T extends Node<unknown>>(node: T): T;
 	node<T = unknown>(deps?: readonly [], fn?: null, opts?: SugarOpts<T>): StateNode<T>;
 	node<T = unknown>(
@@ -49,16 +56,26 @@ export interface TopologyGroup {
 		opts?: SugarOpts<TOut>,
 	): Node<TOut>;
 	/**
-	 * Unregister every member from the graph: find, describe and checkpoint no longer give them,
-	 * their ids are never reused, and observeTopology sends node-released for each. Refused, with
-	 * nothing changed, mid-wave, while a member is active (held from outside the group) and while
-	 * a registered node outside the group depends on a member through its declared, current or
-	 * seed dependencies. The inner slots a member operator keeps for itself go with it. A member's
-	 * handle holds no released state: it stays an ordinary, now unregistered, node of the graph,
-	 * which a holder may subscribe to and write; the graph refuses it as a dependency of a new node
-	 * and as a retain target. A module whose callers write an input through its handle ends that
-	 * input with COMPLETE in the same release (wireBridgeProtobuf's inboundBytes, a collection
-	 * view's request), so a write to it after the release is refused because it has ended.
+	 * End every state of the group with COMPLETE and unregister every member from the graph: find,
+	 * describe and checkpoint no longer give them, their ids are never reused, and observeTopology
+	 * sends node-released for each. Refused, with nothing changed and nothing ended, mid-wave, while
+	 * a member is active (held from outside the group) and while a registered node outside the
+	 * group depends on a member through its declared, current or seed dependencies. The inner slots
+	 * a member operator keeps for itself go with it.
+	 *
+	 * The states (those the group built and those handed to it with `add`) are ended inside the
+	 * release, after every refusal and before node-released, so no write lands between the two; a
+	 * state already ended is skipped. Afterwards set, invalidate, complete and error on a state's
+	 * handle are refused because the node has ended ("this node has ended (R-terminals)"), and a
+	 * later subscriber gets its last value and the COMPLETE. A handle holds no released state: it
+	 * stays an ordinary, now unregistered, node of the graph. A holder may subscribe to a computed
+	 * member, which runs: over ended states only it ends itself (COMPLETE policy "auto"), and while
+	 * it depends on a node outside the group that has not ended it keeps running. The graph refuses
+	 * a released node as a dependency of a new node and as a retain target.
+	 *
+	 * A node may be added to two groups. Releasing either ends and unregisters it (unless a
+	 * registered node of the other group depends on it, which refuses the release); the other
+	 * group's release then skips it.
 	 */
 	release(opts?: TopologyGroupReleaseOptions): void;
 }
@@ -141,20 +158,11 @@ export class GraphTopologyGroup implements TopologyGroup {
 	}
 
 	release(opts: TopologyGroupReleaseOptions = {}): void {
-		this.releaseEnding([], opts);
-	}
-
-	/**
-	 * @internal {@link release}, ending the state members `end` with COMPLETE in the same release
-	 * (see {@link releaseTopologyGroupEnding}).
-	 */
-	releaseEnding(end: readonly Node<unknown>[], opts: TopologyGroupReleaseOptions = {}): void {
 		if (this._released) return;
 		const lifecycle = graphRegistrations.get(this._graph);
 		if (lifecycle === undefined) throw new Error("topology.group: graph lifecycle unavailable");
 		lifecycle.releaseNodes([...this._members], {
 			reason: opts.reason ?? this.name,
-			end,
 		});
 		this._members.length = 0;
 		this._released = true;
@@ -165,22 +173,4 @@ export class GraphTopologyGroup implements TopologyGroup {
 			throw new Error(`topology group '${this.name ?? "group"}' has been released (D152)`);
 		}
 	}
-}
-
-/**
- * @internal The user's decision of 2026-11-30: a module whose input its callers write through the
- * input's StateNode handle releases its group with this, so the release ends that input with
- * COMPLETE in the same release operation: after every refusal (a refused release ends nothing) and
- * before the node-released events (no write lands between the release and the end). A later write
- * is refused by the input's own terminal (R-terminals: "this node has ended"); no released state
- * is added anywhere. An input already ended is left as it is.
- */
-export function releaseTopologyGroupEnding(
-	group: TopologyGroup,
-	end: readonly Node<unknown>[],
-	opts: TopologyGroupReleaseOptions = {},
-): void {
-	if (!(group instanceof GraphTopologyGroup))
-		throw new Error("topology.group: releaseTopologyGroupEnding needs a graph topology group");
-	group.releaseEnding(end, opts);
 }

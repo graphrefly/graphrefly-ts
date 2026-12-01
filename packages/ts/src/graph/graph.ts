@@ -345,10 +345,11 @@ export class Graph {
 		return this._mounts.find((mount) => mount.at === mountPath)?.graph.find(childPath);
 	}
 	/**
-	 * D122/D124/D152, graphrefly-ts:D193 (1) and the user's decision of 2026-11-30: releasing a node
-	 * group is graph-layer bookkeeping only. The graph removes the nodes from its index, keeps their
-	 * ids retired and sends node-released; the kernel holds no release state and the handles stay
-	 * ordinary nodes of the kernel, now unregistered. Nodes not registered here are skipped; the
+	 * D122/D124/D152, graphrefly-ts:D193 (1) and the user's decisions of 2026-11-30: releasing a
+	 * node group ends its states and is otherwise graph-layer bookkeeping. The graph ends every
+	 * state in the group with COMPLETE, removes the nodes from its index, keeps their ids retired and
+	 * sends node-released; the kernel holds no release state and the handles stay ordinary nodes of
+	 * the kernel, now unregistered. Nodes not registered here are skipped; the
 	 * inner slots a member operator keeps (adoptOwnedId) are released with it. The graph remembers
 	 * each released node by its retired id and refuses it as a dependency or a retain target.
 	 *
@@ -363,17 +364,16 @@ export class Graph {
 	 * an active member with no active member depending on it, and that member is held from outside,
 	 * which the count refused. When no member is active nothing outside holds the group.
 	 *
-	 * `end` (the user's decision of 2026-11-30): state members a module ends with COMPLETE as part
-	 * of this release, after every refusal above and before the bookkeeping and the node-released
-	 * events, so no write lands between the release and the end and a refused release ends nothing.
-	 * A member already ended is left as it is. The COMPLETE is an ordinary host input to the state:
-	 * a later write is refused by its terminal (R-terminals), not by a released state.
+	 * Ending the states ("end every state of the group", the user's decision of 2026-11-30): after
+	 * every refusal above and before the bookkeeping and the node-released events, every state in
+	 * the group (members and owned slots alike) not already ended gets COMPLETE, so a refused
+	 * release ends nothing and no write lands between the release and the end. The COMPLETE is an
+	 * ordinary host input to the state: a later host input is refused by its terminal (R-terminals,
+	 * "this node has ended"), not by a released state. Every caller ends them the same way: a
+	 * topology group, releaseGraphNodes and the cleanup of an aborted cold construction.
 	 */
 	// biome-ignore lint/correctness/noUnusedPrivateClassMembers: accessed through the checked internal runtime host.
-	private _releaseNodes(
-		nodes: readonly Node<unknown>[],
-		opts: { reason?: string; end?: readonly Node<unknown>[] } = {},
-	): void {
+	private _releaseNodes(nodes: readonly Node<unknown>[], _opts: { reason?: string } = {}): void {
 		const entries: Entry[] = [];
 		// The nodes an operator made for itself go with it.
 		const group = new Set(nodes);
@@ -388,12 +388,6 @@ export class Graph {
 			const entry = this._entries.get(node);
 			if (entry !== undefined) entries.push(entry);
 		}
-		const end = opts.end ?? [];
-		for (const node of end)
-			if (!(node instanceof StateNode) || !this._entries.has(node) || !group.has(node))
-				throw new Error(
-					"graph: cannot release node group; a node to end is not a registered state member",
-				);
 		if (entries.length === 0) return;
 		const releaseIds = new Map(entries.map((entry) => [entry.node, entry.id] as const));
 		const releasedIds = new Set(releaseIds.values());
@@ -424,11 +418,12 @@ export class Graph {
 				`graph: cannot release node group; '${held.id}' still has live subscribers (D124)`,
 			);
 		}
-		// Every refusal is behind: end the inputs the module names, in this release (R-terminals). The
-		// members are inactive and the kernel is between waves, so each COMPLETE runs here, reaches no
+		// Every refusal is behind: end the group's states in this release (R-terminals). The members
+		// are inactive and the kernel is between waves, so each COMPLETE runs here, reaches no
 		// subscriber and no function, and only marks the state ended.
-		for (const node of end)
-			if (terminalOfNode(node) === undefined) (node as StateNode<unknown>).complete();
+		for (const entry of entries)
+			if (entry.node instanceof StateNode && terminalOfNode(entry.node) === undefined)
+				entry.node.complete();
 		const releasedEvents =
 			this._topologyObservers.size === 0
 				? []
@@ -1313,10 +1308,7 @@ interface GraphRuntimeHost {
 	_assertRegisteredNode(node: Node<unknown>, label: string): void;
 	_assertAvailableId(id: string): void;
 	_assertDepsLocal(deps: readonly Node<unknown>[], label: string): void;
-	_releaseNodes(
-		nodes: readonly Node<unknown>[],
-		opts?: { reason?: string; end?: readonly Node<unknown>[] },
-	): void;
+	_releaseNodes(nodes: readonly Node<unknown>[], opts?: { reason?: string }): void;
 	_entries: Map<Node<unknown>, Entry>;
 	_mounts: MountedGraph[];
 	_profile: WeakMap<Node<unknown>, NodeInvocationStat> | undefined;
@@ -1440,10 +1432,7 @@ class GraphRegistration implements GraphLifecycleRegistrar {
 		};
 	}
 
-	releaseNodes(
-		nodes: readonly Node<unknown>[],
-		opts?: { reason?: string; end?: readonly Node<unknown>[] },
-	): void {
+	releaseNodes(nodes: readonly Node<unknown>[], opts?: { reason?: string }): void {
 		this.host._releaseNodes(nodes, opts);
 	}
 	assertModuleBuild(ids: readonly string[], deps: readonly Node<unknown>[], label: string): void {

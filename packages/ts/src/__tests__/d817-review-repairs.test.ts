@@ -12,7 +12,7 @@ import { reactiveIndex } from "../graph/data-structures/reactive-index.js";
 import { reactiveLog } from "../graph/data-structures/reactive-log.js";
 import { reactiveMap } from "../graph/data-structures/reactive-map.js";
 import { pause } from "../graph/gate.js";
-import { type Graph, graph } from "../graph/graph.js";
+import { type Graph, graph, releaseGraphNodes } from "../graph/graph.js";
 import { mergeMap, switchMap } from "../graph/higher-order.js";
 import { observeTopology } from "../graph/inspect.js";
 import { define, last, map, reduce, restoreRegistry, scan, take } from "../graph/operators.js";
@@ -257,24 +257,11 @@ describe("review finding 4b: a released node is refused as a dependency or a ret
 		expect(() => attachMessageBusCommandSource(g, bus, m)).toThrow(/released/);
 	});
 
-	it("still lets a holder subscribe to and write a released state (D193 (8))", () => {
+	it("lets a holder subscribe to a released state, which the release ended (D193 (8), item 2b)", () => {
 		const { m } = released();
 		const seen = record(m);
-		(m as StateNode<unknown>).set(2);
-		expect(datas(seen)).toEqual([1, 2]);
-	});
-});
-
-describe("review follow-up: a released module refuses the write it can check", () => {
-	it("processBundle.dispatch after release throws", () => {
-		const g = graph();
-		const process = processBundle(g, {
-			name: "process",
-			initialState: { count: 0 },
-			reduce: (_command, state) => ({ state }),
-		});
-		process.release();
-		expect(() => process.dispatch({ id: "late", type: "run", payload: {} })).toThrow(/released/);
+		expect(flat(seen)).toEqual([["START"], ["DATA", 1], ["COMPLETE"]]);
+		expect(() => (m as StateNode<unknown>).set(2)).toThrow(/this node has ended \(R-terminals\)/);
 	});
 });
 
@@ -399,6 +386,166 @@ describe("review repairs, item 2: a released module's inputs refuse later writes
 			expect(writes[0]).toMatch(ENDED);
 		});
 	}
+});
+
+describe("review repairs, item 2b: a group's release ends every state member", () => {
+	// The user's decision of 2026-11-30 ("end every state of the group"): a release that succeeds
+	// ends each state member (built by the group or handed to it with add) with COMPLETE, inside the
+	// release, after every refusal and before the bookkeeping and node-released events. A refused
+	// release ends nothing; a state already ended is skipped. No released state is added anywhere.
+	const ENDED = /this node has ended \(R-terminals\)/;
+	const build = () => {
+		const g = graph();
+		const group = topology.group(g, { name: "view" });
+		const built = group.state(1, { name: "view/built" });
+		const added = group.add(g.state(2, { name: "view/added" }));
+		const empty = group.node<number>([], null, { name: "view/empty" });
+		return { g, group, built, added, empty };
+	};
+
+	it("after the release every host input of a built or an added state throws the ended error", () => {
+		const { group, built, added, empty } = build();
+		group.release();
+		for (const s of [built, added, empty]) {
+			expect(() => s.set(9)).toThrow(ENDED);
+			expect(() => s.invalidate()).toThrow(ENDED);
+			expect(() => s.complete()).toThrow(ENDED);
+			expect(() => s.error("late")).toThrow(ENDED);
+		}
+	});
+
+	it("a later subscriber of an ended state gets START, its last value and COMPLETE", () => {
+		const { group, built, added, empty } = build();
+		built.set(5);
+		group.release();
+		expect(flat(record(built))).toEqual([["START"], ["DATA", 5], ["COMPLETE"]]);
+		expect(flat(record(added))).toEqual([["START"], ["DATA", 2], ["COMPLETE"]]);
+		expect(flat(record(empty))).toEqual([["START"], ["COMPLETE"]]);
+	});
+
+	it("a refused release ends nothing", () => {
+		const { g, group, built, added } = build();
+		const stopHolder = added.subscribe(() => {});
+		expect(() => group.release()).toThrow(/live subscribers/);
+		stopHolder();
+		g.derived([built], (x) => x, { name: "outside" });
+		expect(() => group.release()).toThrow(/still depends on/);
+		for (const s of [built, added]) {
+			expect(s.status.output).not.toBe("completed");
+			s.set(7);
+			expect(s.cache).toBe(7);
+		}
+	});
+
+	it("no write lands between the release and the end", () => {
+		const { g, group, built } = build();
+		const writes: string[] = [];
+		const stop = observeTopology(g).subscribe((event) => {
+			if (event.kind !== "node-released" || event.path !== "view/built") return;
+			try {
+				built.set(3);
+				writes.push("written");
+			} catch (error) {
+				writes.push(String(error));
+			}
+		});
+		group.release();
+		stop();
+		expect(writes).toHaveLength(1);
+		expect(writes[0]).toMatch(ENDED);
+	});
+
+	it("a state the caller already ended is skipped", () => {
+		const { group, built } = build();
+		built.error("before");
+		group.release();
+		expect(flat(record(built))).toEqual([["START"], ["DATA", 1], ["ERROR", "before"]]);
+	});
+
+	it("processBundle.dispatch after release is refused by the ended dispatch input", () => {
+		const g = graph();
+		const process = processBundle(g, {
+			name: "process",
+			initialState: { count: 0 },
+			reduce: (_command, state) => ({ state }),
+		});
+		process.release();
+		expect(() => process.dispatch({ id: "late", type: "run", payload: {} })).toThrow(ENDED);
+	});
+
+	it("a direct graph release ends its states too (releaseGraphNodes, cold construction abort)", () => {
+		const g = graph();
+		const s = g.state(1, { name: "s" });
+		releaseGraphNodes(g, [s]);
+		expect(() => s.set(2)).toThrow(ENDED);
+
+		const scope = prepareConstruction(g, {
+			name: "c",
+			epoch: 1,
+			inputs: [],
+			names: ["c/startup", "c/a"],
+		});
+		scope.startupSource();
+		const a = scope.node([], null, { name: "c/a", initial: 1 }) as StateNode<number>;
+		expect(() => scope.abort(new Error("seal failed"))).toThrow();
+		expect(() => a.set(2)).toThrow(ENDED);
+	});
+
+	it("one state can belong to two groups: releasing one group ends and unregisters it; the other's release skips it", () => {
+		// GraphTopologyGroup.add checks only that the node is registered, not that another group
+		// lists it. Current behavior pinned here: the first release ends the shared state.
+		const g = graph();
+		const first = topology.group(g, { name: "first" });
+		const second = topology.group(g, { name: "second" });
+		const shared = first.state(1, { name: "shared" });
+		second.add(shared);
+		const other = second.state(2, { name: "other" });
+		first.release();
+		expect(g.find("shared")).toBeUndefined();
+		expect(() => shared.set(3)).toThrow(ENDED);
+		expect(g.find("other")).toBe(other);
+		second.release();
+		expect(g.find("other")).toBeUndefined();
+		expect(() => other.set(3)).toThrow(ENDED);
+	});
+
+	it("a shared state is not released by one group while the other group's node depends on it", () => {
+		const g = graph();
+		const first = topology.group(g, { name: "first" });
+		const second = topology.group(g, { name: "second" });
+		const shared = first.state(1, { name: "shared" });
+		second.add(shared);
+		second.derived([shared], (x) => x! + 1, { name: "dependent" });
+		expect(() => first.release()).toThrow(/'dependent' still depends on 'shared'/);
+		shared.set(4);
+		expect(shared.cache).toBe(4);
+	});
+
+	it("after release a holder may subscribe to a computed member; over ended states only it runs once and ends", () => {
+		const { group, built, added } = build();
+		const sum = group.derived([built, added], (x, y) => x! + y!, { name: "view/sum" });
+		group.release();
+		const seen = record(sum);
+		expect(flat(seen)).toEqual([["START"], ["DATA", 3], ["COMPLETE"]]);
+		expect(sum.status.output).toBe("completed");
+	});
+
+	it("after release a computed member that still depends on a live outside node keeps running", () => {
+		const g = graph();
+		const source = g.state(1, { name: "source" });
+		const group = topology.group(g, { name: "view" });
+		const s = group.state(10, { name: "view/s" });
+		const d = group.derived([source, s], (x, y) => x! + y!, { name: "view/d" });
+		group.release();
+		const seen = record(d);
+		expect(datas(seen)).toEqual([11]);
+		source.set(2);
+		expect(datas(seen)).toEqual([11, 12]);
+		expect(d.status.output).not.toBe("completed");
+		expect(g.find("view/d")).toBeUndefined();
+		source.complete();
+		expect(flat(seen).at(-1)).toEqual(["COMPLETE"]);
+	});
 });
 
 describe("review finding 5: a fixed slot id never takes over a node the operator did not make", () => {

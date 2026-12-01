@@ -270,7 +270,8 @@ export class ConstructionScope {
 			throw new Error("cannot cold-abort an owned running instance");
 		this.phase = "aborted";
 		// D161/D167: the registered cold nodes are unregistered through the graph's release, the
-		// same graph-layer path as topology.group (graphrefly-ts:D193 (1)); its refusal (an outside
+		// same path as topology.group (graphrefly-ts:D193 (1)), which also ends the cold states with
+		// COMPLETE (the user's decision of 2026-11-30); its refusal (an outside
 		// dependent or holder, or mid-wave) is the one residual, under the construction's name. An
 		// acquired node never registered needs nothing: the graph never indexed it, nothing holds
 		// it, and the kernel keeps no release state.

@@ -98,7 +98,9 @@ const processCommandSources = new WeakMap<
 /**
  * Build a D136 ProcessBundle from graph-visible command facts and a reducer.
  *
- * The bundle retains its runtime/projection nodes until `release()` is called.
+ * The bundle retains its runtime/projection nodes until `release()` is called. The release ends
+ * the bundle's state inputs, the dispatch input among them: a later `dispatch` is refused because
+ * that node has ended ("this node has ended (R-terminals)"). A refused release ends nothing.
  * Reducer and validation failures are emitted as DATA error/status/audit facts;
  * they do not mint protocol ERROR messages or own restore/hydration behavior.
  * @param graph - Graph that owns the created nodes or projector.
@@ -213,10 +215,6 @@ export function processBundle<
 		errors,
 		cursor,
 		dispatch(next) {
-			// After release the dispatch input is no longer in the graph: refuse rather than write
-			// where nothing reads (the group's own released flag, graph-layer bookkeeping).
-			if (topology.released)
-				throw new Error(`processBundle ${name}: dispatch refused, the process was released (D152)`);
 			dispatchInput.set(next);
 			return next;
 		},

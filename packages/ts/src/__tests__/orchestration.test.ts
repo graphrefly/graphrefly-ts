@@ -451,9 +451,11 @@ describe("ProcessBundle — graph-visible facts-plus-reducer orchestration (D136
 		expect(g.find("process/command")).toBeUndefined();
 		expect(g.find("process/runtime")).toBeUndefined();
 		expect(g.find("process/state")).toBeUndefined();
-		// The process refuses a late dispatch itself, reading its group's released flag (the review
-		// repairs); the handle holds no released state (graphrefly-ts:D193 (8)).
-		expect(() => process.dispatch({ id: "late", type: "run", payload: {} })).toThrow(/released/);
+		// The release ended the dispatch input (the user's decision of 2026-11-30), so a late dispatch
+		// is refused by its terminal; the handle holds no released state (graphrefly-ts:D193 (8)).
+		expect(() => process.dispatch({ id: "late", type: "run", payload: {} })).toThrow(
+			/this node has ended \(R-terminals\)/,
+		);
 		expect(g.describe()).toEqual([]);
 	});
 
