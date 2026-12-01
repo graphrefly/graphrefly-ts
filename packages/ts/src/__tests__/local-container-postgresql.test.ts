@@ -1002,6 +1002,100 @@ describe("re-review repairs: a late driver failure after the release", () => {
 	});
 });
 
+/**
+ * graphrefly-ts:D817-KERNEL-REPORT-TS phase 4 review repairs at 5789303f: a second dispose during
+ * the first waits for the first's stop and settlement, so the release ends the states after the
+ * disposed run's outcome lands (graphrefly-ts:D193 (8)).
+ */
+describe("phase 4 review repairs", () => {
+	it("a second dispose during the first waits for the first's settlement before the release", async () => {
+		const g = graph();
+		const inputs = g.node([], null);
+		const admitted = g.node<ToolProviderAdapterRunRequested>([], null);
+		const manifests = g.node<LocalContainerPostgresqlManifest>([], null);
+		const postures = g.node<LocalContainerPostgresqlReadiness>([], null);
+		const calls: string[] = [];
+		const runtime = localContainerPostgresqlRuntime(g, {
+			inputs: inputs as never,
+			admittedRunRequests: [admitted],
+			manifests: [manifests],
+			readiness: [postures],
+			driver: {
+				...inertDriver(),
+				prepare: () => new Promise<void>(() => {}),
+				stop: () => {
+					calls.push("stop");
+				},
+				cleanup: () => {
+					calls.push("cleanup");
+				},
+			},
+			now: () => 10,
+		});
+		inputs.set(input());
+		manifests.set(manifest());
+		postures.set(readiness());
+		admitted.set(run());
+		await settle();
+		const seen: unknown[] = [];
+		const listener = (reason: unknown) => seen.push(reason);
+		process.on("unhandledRejection", listener);
+		try {
+			const first = runtime.dispose().then(() => calls.push("first resolved"));
+			const second = runtime.dispose().then(() => {
+				calls.push("second resolved");
+				expect(graphTopology(g).nodes.some((n) => n.id.endsWith("/issues"))).toBe(false);
+			});
+			await Promise.all([first, second]);
+		} finally {
+			process.off("unhandledRejection", listener);
+		}
+		expect(seen).toEqual([]);
+		expect(calls.indexOf("second resolved")).toBeGreaterThan(calls.indexOf("stop"));
+		const outcomes = collectData<{ kind: string; reason?: string }>(runtime.outcomes);
+		expect(outcomes).toEqual([
+			expect.objectContaining({ kind: "canceled", reason: "runtime-disposed" }),
+		]);
+		expect(collectData<{ status: string }>(runtime.runStatus).at(-1)?.status).toBe("canceled");
+	});
+
+	it("a release a holder refused is retried, alone, by a later dispose", async () => {
+		const g = graph();
+		const inputs = g.node([], null);
+		const admitted = g.node<ToolProviderAdapterRunRequested>([], null);
+		const manifests = g.node<LocalContainerPostgresqlManifest>([], null);
+		const postures = g.node<LocalContainerPostgresqlReadiness>([], null);
+		let stops = 0;
+		const runtime = localContainerPostgresqlRuntime(g, {
+			inputs: inputs as never,
+			admittedRunRequests: [admitted],
+			manifests: [manifests],
+			readiness: [postures],
+			driver: {
+				...inertDriver(),
+				prepare: () => new Promise<void>(() => {}),
+				stop: () => {
+					stops += 1;
+				},
+			},
+			now: () => 10,
+		});
+		inputs.set(input());
+		manifests.set(manifest());
+		postures.set(readiness());
+		admitted.set(run());
+		await settle();
+		const hold = runtime.issues.subscribe(() => {});
+		const registered = () => graphTopology(g).nodes.some((n) => n.id.endsWith("/issues"));
+		await Promise.all([runtime.dispose(), runtime.dispose()]);
+		expect(registered()).toBe(true);
+		hold();
+		await runtime.dispose();
+		expect(registered()).toBe(false);
+		expect(stops).toBe(1);
+	});
+});
+
 function inertDriver(onPrepare: () => void = () => {}): LocalContainerPostgresqlDriver {
 	return {
 		compatibility: LOCAL_CONTAINER_POSTGRESQL_COMPATIBILITY,

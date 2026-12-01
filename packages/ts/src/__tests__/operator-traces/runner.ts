@@ -904,11 +904,14 @@ export async function runTrace(trace: Trace): Promise<TraceResult> {
 		}
 	}
 	// Nothing arrives after the last step: a promise, a timer of the clock due at once, or anything
-	// one turn of the event loop brings (as the reference run checks).
+	// one turn of the event loop brings (as the reference run checks). A zero-delay host timer set
+	// before the wait may still be pending after a setImmediate, so a setTimeout(…, 0) follows it:
+	// timers of equal delay fire in order, so every earlier one has fired and what it sent is seen.
 	received = [];
 	await settle();
 	env.clock.flush();
 	await new Promise<void>((resolve) => setImmediate(resolve));
+	await new Promise<void>((resolve) => setTimeout(resolve, 0));
 	await settle();
 	if (received.length > 0) {
 		return {

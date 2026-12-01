@@ -955,3 +955,226 @@ describe("D606 customer-hosted PostgreSQL", () => {
 async function tick() {
 	await new Promise<void>((resolve) => setTimeout(resolve, 0));
 }
+
+/**
+ * graphrefly-ts:D817-KERNEL-REPORT-TS phase 4 review repairs at 5789303f: once the dispose has
+ * begun, a claim whose store, trust or transport reply lands later starts no customer workload;
+ * a second dispose waits for the first's release (graphrefly-ts:D193 (8)).
+ */
+describe("phase 4 review repairs", () => {
+	const claimMessage = {
+		kind: "claim",
+		messageId: "claim-1",
+		tenantId: enrollment.tenantId,
+		endpointId: enrollment.endpointId,
+		enrollmentRevision: enrollment.enrollmentRevision,
+		keyGeneration: 1,
+		agentRevision: enrollment.agentRevision,
+		agentDigest: enrollment.agentDigest,
+		sessionEpoch: "epoch-1",
+		authAttestationRef: { kind: "attestation", id: "auth-1" },
+	};
+	/** Unhandled rejections seen while `run` runs and for a few turns after it. */
+	const unhandled = async (run: () => Promise<void>): Promise<unknown[]> => {
+		const seen: unknown[] = [];
+		const listener = (reason: unknown) => seen.push(reason);
+		process.on("unhandledRejection", listener);
+		try {
+			await run();
+			for (let k = 0; k < 3; k += 1) await new Promise((r) => setTimeout(r, 5));
+		} finally {
+			process.off("unhandledRejection", listener);
+		}
+		return seen;
+	};
+	function fixture(
+		storePatch: Partial<CustomerHostedPostgresqlControlStoreDriver> = {},
+		send?: CustomerHostedPostgresqlTransportDriver["send"],
+	) {
+		const g = new Graph();
+		const inputs = g.node<ToolProviderAdapterInput>([], null, { name: "inputs" });
+		const approvedRuns = g.node<ToolProviderAdapterRunRequested>([], null, { name: "approved" });
+		const releases = g.node<CustomerHostedPostgresqlRelease>([], null, { name: "releases" });
+		const enrollments = g.node<CustomerHostedPostgresqlEnrollment>([], null, {
+			name: "enrollments",
+		});
+		const postures = g.node<CustomerHostedPostgresqlReadiness>([], null, { name: "postures" });
+		let admitted: CustomerHostedPostgresqlAdmittedEnvelope | undefined;
+		const calls: string[] = [];
+		const store: CustomerHostedPostgresqlControlStoreDriver = {
+			compatibility: CUSTOMER_HOSTED_POSTGRESQL_CONTROL_STORE,
+			schemaRevision: CUSTOMER_HOSTED_POSTGRESQL_SCHEMA_REVISION,
+			upsertEnrollment: async () => ({ accepted: true, code: "enrollment-current" }),
+			admit: async (e) => {
+				admitted = e;
+				return { accepted: true, code: "queued", lifecycle: life("queued", { ...lease(e) }) };
+			},
+			claim: async () => {
+				const l = lease(admitted);
+				return { accepted: true, code: "claimed", lease: l, lifecycle: life("claimed", l) };
+			},
+			heartbeat: async (m) => ({
+				accepted: true,
+				code: "heartbeat-current",
+				lifecycle: life("heartbeat-current", m),
+			}),
+			persistCancellation: async (m) => ({
+				accepted: true,
+				code: "cancel-pending",
+				lifecycle: life("cancel-pending", m),
+			}),
+			acknowledgeCancellation: async (m) => ({
+				accepted: true,
+				code: "cancel-acknowledged",
+				lifecycle: life("cancel-acknowledged", m),
+			}),
+			settle: async (m) => {
+				calls.push("store.settle");
+				return {
+					accepted: true,
+					code: "settled",
+					lifecycle: life("settled", m),
+					outcome: outcome(admitted, m),
+				};
+			},
+			acceptOfflineEvidence: async () => ({ accepted: false, code: "not-current" }),
+			revoke: async () => [],
+			disconnect: async () => [],
+			expire: async () => [],
+			close: () => {
+				calls.push("store.close");
+			},
+			...storePatch,
+		};
+		let onMessage: ((value: unknown) => void) | undefined;
+		const transport: CustomerHostedPostgresqlTransportDriver = {
+			protocolRevision: CUSTOMER_HOSTED_POSTGRESQL_PROTOCOL,
+			start: (callback) => {
+				onMessage = callback;
+			},
+			send:
+				send ??
+				((_tenant, _endpoint, _epoch, message) => {
+					calls.push(`send:${(message as { kind: string }).kind}`);
+				}),
+			close: () => {
+				calls.push("transport.close");
+			},
+		};
+		const workerDriver: CustomerHostedPostgresqlWorkerDriver = {
+			execute: vi.fn(async () => {
+				calls.push("driver.execute");
+				return {
+					outcome: "succeeded" as const,
+					outcomeRefs: [{ kind: "artifact", id: "r" }],
+					issueRefs: [],
+				};
+			}),
+			stop: () => {
+				calls.push("driver.stop");
+			},
+			kill: () => {
+				calls.push("driver.kill");
+			},
+			close: () => {
+				calls.push("driver.close");
+			},
+		};
+		const runtime = customerHostedPostgresqlRuntime(g, {
+			inputs,
+			approvedRunRequestNodes: [approvedRuns],
+			releaseNodes: [releases],
+			enrollmentNodes: [enrollments],
+			readinessNodes: [postures],
+			store,
+			transport,
+			trust: { verifyServer: () => true, verifyEnrollment: () => true },
+			workerDriver,
+			now: () => now,
+		});
+		const ready = async () => {
+			inputs.set(input);
+			releases.set(release);
+			enrollments.set(enrollment);
+			postures.set(readiness);
+			await tick();
+			approvedRuns.set(approved);
+			await tick();
+		};
+		return {
+			g,
+			runtime,
+			calls,
+			workerDriver,
+			ready,
+			claim: () => onMessage?.(claimMessage),
+		};
+	}
+
+	it("control: a claim before the dispose runs the workload once", async () => {
+		const f = fixture();
+		await f.ready();
+		f.claim();
+		await tick();
+		await tick();
+		expect(f.workerDriver.execute).toHaveBeenCalledTimes(1);
+		await f.runtime.dispose();
+	});
+
+	it("a claim whose store reply lands after the dispose sends no grant and starts no workload", async () => {
+		let reply: (value: unknown) => void = () => {};
+		const f = fixture({
+			claim: () =>
+				new Promise((resolve) => {
+					reply = resolve as never;
+				}) as never,
+		});
+		await f.ready();
+		f.claim();
+		await tick();
+		const seen = await unhandled(async () => {
+			await f.runtime.dispose();
+			f.calls.push("disposed");
+			const l = lease(envelope());
+			reply({ accepted: true, code: "claimed", lease: l, lifecycle: life("claimed", l) });
+			for (let k = 0; k < 3; k += 1) await tick();
+		});
+		expect(seen).toEqual([]);
+		expect(f.workerDriver.execute).not.toHaveBeenCalled();
+		expect(f.calls.slice(f.calls.indexOf("disposed"))).toEqual(["disposed"]);
+	});
+
+	it("a claim whose grant is still being sent when the dispose begins starts no workload", async () => {
+		let sent: () => void = () => {};
+		const sends: string[] = [];
+		const f = fixture({}, (_tenant, _endpoint, _epoch, message) => {
+			sends.push((message as { kind: string }).kind);
+			return new Promise<void>((resolve) => {
+				sent = resolve;
+			});
+		});
+		await f.ready();
+		f.claim();
+		await tick();
+		expect(sends).toEqual(["claim-granted"]);
+		const seen = await unhandled(async () => {
+			const disposing = f.runtime.dispose();
+			sent();
+			await disposing;
+			for (let k = 0; k < 3; k += 1) await tick();
+		});
+		expect(seen).toEqual([]);
+		expect(f.workerDriver.execute).not.toHaveBeenCalled();
+		expect(f.calls).not.toContain("store.settle");
+	});
+
+	it("a second dispose during the first resolves only after the release", async () => {
+		const f = fixture();
+		const first = f.runtime.dispose();
+		await f.runtime.dispose();
+		expect(f.g.find("customerHostedPostgresql/issues")).toBeUndefined();
+		await first;
+		expect(f.calls.filter((call) => call === "transport.close")).toEqual(["transport.close"]);
+		expect(f.calls.filter((call) => call === "store.close")).toEqual(["store.close"]);
+	});
+});

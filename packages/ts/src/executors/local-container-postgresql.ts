@@ -958,7 +958,7 @@ export function localContainerPostgresqlRuntime(
 	const proposals = new Map<string, LocalContainerPostgresqlCancellationProposal>();
 	const pending = new Set<Promise<void>>();
 	let disposed = false;
-	let releasePending = false;
+	let disposing: Promise<void> | undefined;
 	// Once the dispose has released the group, its states have ended (graphrefly-ts:D193 (8)): work
 	// that ends after it (a stop request, a driver call of a run the dispose stopped) writes
 	// nothing, rather than throwing into a promise no one awaits.
@@ -1620,9 +1620,11 @@ export function localContainerPostgresqlRuntime(
 		cancellationProposals,
 		cancellationAdmissions,
 		cancellationAcknowledgements,
+		// Every caller awaits the one dispose's work, then the release (graphrefly-ts:D193 (8)); a
+		// release a holder refused is retried, alone, by a later dispose.
 		async dispose() {
-			if (!disposed) {
-				disposed = true;
+			disposed = true;
+			disposing ??= (async () => {
 				for (const unsubscribe of unsubs) unsubscribe();
 				const disposingRuns = [...active.values()];
 				await Promise.allSettled(disposingRuns.map((run) => terminateOnce(run)));
@@ -1634,13 +1636,11 @@ export function localContainerPostgresqlRuntime(
 				proposals.clear();
 				fingerprints.clear();
 				sessionOwners.clear();
-			}
-			if (!releasePending) {
-				try {
-					group.release({ reason: `${name}:dispose` });
-					releasePending = true;
-				} catch {}
-			}
+			})();
+			await disposing;
+			try {
+				group.release({ reason: `${name}:dispose` });
+			} catch {}
 		},
 	});
 }

@@ -755,7 +755,8 @@ export function customerHostedPostgresqlRuntime(
 	let release: CustomerHostedPostgresqlRelease | undefined,
 		enrollment: CustomerHostedPostgresqlEnrollment | undefined,
 		readiness: CustomerHostedPostgresqlReadiness | undefined,
-		disposed = false;
+		disposed = false,
+		disposing: Promise<void> | undefined;
 	const active = new Map<string, CustomerHostedPostgresqlLeaseCoordinates>();
 	const activeExecutions = new Map<string, Promise<void>>();
 	const inputs = new Map<string, ToolProviderAdapterInput>();
@@ -1031,7 +1032,11 @@ export function customerHostedPostgresqlRuntime(
 						issue("customer-hosted-not-ready", "Customer-hosted claim failed closed.");
 						return;
 					}
+					// Once the dispose has begun, a claim whose reply lands later grants nothing and
+					// starts no customer workload: the transport, worker and store are being closed.
+					if (disposed) return;
 					result = validateStoreResult(await opts.store.claim(m, enrollment, now()));
+					if (disposed) return;
 					if (result.accepted && !result.lease)
 						throw new TypeError("Accepted claim omitted exact lease.");
 					if (result.accepted && result.lease) {
@@ -1047,6 +1052,10 @@ export function customerHostedPostgresqlRuntime(
 							messageId: m.messageId,
 							...lease,
 						});
+						if (disposed) {
+							active.delete(key);
+							return;
+						}
 						if (
 							!result.lifecycle ||
 							result.lifecycle.state !== "claimed" ||
@@ -1170,21 +1179,25 @@ export function customerHostedPostgresqlRuntime(
 			if (facts.length > 0) await stopCustomerHostedWorkerOnDisconnect(opts.workerDriver);
 			for (const f of facts) emitLife(f);
 		},
-		async dispose() {
-			if (disposed) return;
+		// Every caller awaits the one dispose, whose release happens once after its work
+		// (graphrefly-ts:D193 (8)); a release a holder refused rejects it for every caller.
+		dispose() {
 			disposed = true;
-			for (const u of unsubs) u();
-			await Promise.resolve(opts.transport.close()).catch(() => {});
-			if (active.size > 0)
-				await stopCustomerHostedWorkerOnDisconnect(opts.workerDriver).catch(() => {});
-			await Promise.race([
-				Promise.allSettled(activeExecutions.values()),
-				new Promise<void>((resolve) => setTimeout(resolve, 5_000)),
-			]);
-			await Promise.resolve(opts.store.close()).catch(() => {});
-			active.clear();
-			inputs.clear();
-			group.release({ reason: `${name}:dispose` });
+			disposing ??= (async () => {
+				for (const u of unsubs) u();
+				await Promise.resolve(opts.transport.close()).catch(() => {});
+				if (active.size > 0)
+					await stopCustomerHostedWorkerOnDisconnect(opts.workerDriver).catch(() => {});
+				await Promise.race([
+					Promise.allSettled(activeExecutions.values()),
+					new Promise<void>((resolve) => setTimeout(resolve, 5_000)),
+				]);
+				await Promise.resolve(opts.store.close()).catch(() => {});
+				active.clear();
+				inputs.clear();
+				group.release({ reason: `${name}:dispose` });
+			})();
+			return disposing;
 		},
 	};
 }

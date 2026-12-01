@@ -1260,6 +1260,7 @@ export function managedCloudPostgresqlRuntime(
 	const settlingLeases = new Map<string, symbol>();
 	const pendingCancellations = new Map<string, ManagedCloudPostgresqlCancellationRequested>();
 	let disposed = false;
+	let disposing: Promise<void> | undefined;
 	const pending = new Set<Promise<unknown>>();
 	const unsubscribes: Array<() => void> = [];
 	// Once the dispose has released the group, its states have ended (graphrefly-ts:D193 (8)): work
@@ -1570,6 +1571,9 @@ export function managedCloudPostgresqlRuntime(
 					return;
 				}
 				result = snapshotStoreResult(await opts.store.claim(message, claimManifest, now()));
+				// Once the dispose has begun, a claim whose reply lands later grants nothing: the
+				// transport and store are being closed and the group released.
+				if (disposed) return;
 				if (result.accepted && result.lease !== undefined) {
 					const lease = snapshotClaimLease(result.lease, message, claimManifest);
 					{
@@ -1594,6 +1598,7 @@ export function managedCloudPostgresqlRuntime(
 								now(),
 							);
 						}
+						if (disposed) return;
 						const authorizationValidatedAtMs = authorityNow(now);
 						if (
 							!authorizationMatchesLease(authorization, lease, lease.envelope) ||
@@ -1619,6 +1624,7 @@ export function managedCloudPostgresqlRuntime(
 							const rejected = snapshotStoreResult(
 								await opts.store.rejectClaim(lease, rejectCode, now()),
 							);
+							if (disposed) return;
 							if (!rejected.accepted) {
 								await rejectMessage(opts.transport, message, rejected.code);
 								issue(rejected.code, "Managed-cloud claim authorization rejection failed.");
@@ -1868,9 +1874,11 @@ export function managedCloudPostgresqlRuntime(
 				});
 			}
 		},
+		// Every caller awaits the one dispose's work, then the release (graphrefly-ts:D193 (8)); a
+		// release a holder refused is retried, alone, by a later dispose.
 		async dispose() {
-			if (!disposed) {
-				disposed = true;
+			disposed = true;
+			disposing ??= (async () => {
 				for (const unsubscribe of unsubscribes) unsubscribe();
 				await Promise.resolve(opts.transport.close()).catch(() => undefined);
 				await Promise.race([
@@ -1883,7 +1891,8 @@ export function managedCloudPostgresqlRuntime(
 				activeCredentialLifecycle.clear();
 				settlingLeases.clear();
 				pendingCancellations.clear();
-			}
+			})();
+			await disposing;
 			try {
 				group.release({ reason: `${name}:dispose` });
 			} catch {}

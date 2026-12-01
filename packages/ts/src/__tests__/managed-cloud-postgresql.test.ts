@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	authenticatedWssManagedCloudTransport,
 	executeManagedCloudPostgresqlClaimWithAttemptCredential,
@@ -2983,3 +2983,175 @@ async function activeRuntime(store = new Store()) {
 	await settle();
 	return { runtime, transport, store, g };
 }
+
+/**
+ * graphrefly-ts:D817-KERNEL-REPORT-TS phase 4 review repairs at 5789303f: once the dispose has
+ * begun, a claim whose store or authorization reply lands later sends no grant; a second dispose
+ * waits for the first's work and release (graphrefly-ts:D193 (8)).
+ */
+describe("phase 4 review repairs", () => {
+	/** Unhandled rejections seen while `run` runs and for a few turns after it. */
+	const unhandled = async (run: () => Promise<void>): Promise<unknown[]> => {
+		const seen: unknown[] = [];
+		const listener = (reason: unknown) => seen.push(reason);
+		process.on("unhandledRejection", listener);
+		try {
+			await run();
+			for (let k = 0; k < 3; k += 1) await new Promise((r) => setTimeout(r, 5));
+		} finally {
+			process.off("unhandledRejection", listener);
+			vi.useRealTimers();
+		}
+		return seen;
+	};
+	/** A ready runtime whose worker has sent one claim; the store and recheck are the caller's. */
+	async function claimingRuntime(
+		store: Store,
+		authorization: ManagedCloudPostgresqlAuthorizationRecheckDriver = allowAuthorizationRecheckDriver(),
+	) {
+		const g = graph();
+		const inputs = g.node([], null);
+		const admitted = g.node<ToolProviderAdapterRunRequested>([], null);
+		const manifests = g.node<ManagedCloudPostgresqlManifest>([], null);
+		const postures = g.node<ManagedCloudPostgresqlReadiness>([], null);
+		const transport = new Transport();
+		const runtime = managedCloudPostgresqlRuntime(g, {
+			inputs: inputs as never,
+			admittedRunRequests: [admitted],
+			manifests: [manifests],
+			readiness: [postures],
+			store,
+			transport,
+			authorizationRecheck: authorization,
+			now: () => 10,
+		});
+		inputs.set(input());
+		manifests.set(manifest());
+		postures.set(readiness());
+		admitted.set(run());
+		await settle();
+		transport.onMessage?.({
+			kind: "claim",
+			messageId: "message:claim:1",
+			protocolRevision: MANAGED_CLOUD_POSTGRESQL_PROTOCOL,
+			workerId: "worker:1",
+			sessionEpoch: "epoch:worker:1",
+			environmentRevision: "environment-revision:1",
+			deploymentRevision: "deployment:1",
+			workerRevision: "worker-runtime:1",
+			authAttestationRef: { kind: "attestation", id: "auth:1" },
+		});
+		await settle();
+		return { g, runtime, transport };
+	}
+
+	it("a claim whose store reply lands past the dispose's wait sends no grant", async () => {
+		class SlowClaim extends Store {
+			reply: () => void = () => {};
+			override async claim() {
+				await new Promise<void>((resolve) => {
+					this.reply = resolve;
+				});
+				return super.claim();
+			}
+		}
+		const store = new SlowClaim();
+		const { runtime, transport } = await claimingRuntime(store);
+		const seen = await unhandled(async () => {
+			vi.useFakeTimers();
+			const disposing = runtime.dispose();
+			await vi.advanceTimersByTimeAsync(5_001);
+			await disposing;
+			vi.useRealTimers();
+			const before = transport.sent.length;
+			store.reply();
+			await settle();
+			await settle();
+			expect(transport.sent.slice(before)).toEqual([]);
+		});
+		expect(seen).toEqual([]);
+	});
+
+	it("a claim whose authorization reply lands after the dispose began sends no grant", async () => {
+		let allow: () => void = () => {};
+		const recheck = allowAuthorizationRecheckDriver();
+		const store = new Store();
+		const { runtime, transport } = await claimingRuntime(store, {
+			...recheck,
+			async authorizeClaim(request) {
+				await new Promise<void>((resolve) => {
+					allow = resolve;
+				});
+				return recheck.authorizeClaim(request);
+			},
+		});
+		expect(store.calls).toContain("claim");
+		const seen = await unhandled(async () => {
+			const before = transport.sent.length;
+			const disposing = runtime.dispose();
+			allow();
+			await disposing;
+			await settle();
+			expect(transport.sent.slice(before)).toEqual([]);
+		});
+		expect(seen).toEqual([]);
+		expect(collectData(runtime.lifecycle).map((fact) => fact.state)).not.toContain("claimed");
+	});
+
+	it("a second dispose waits for the first; a failure during the first's wait lands in issues", async () => {
+		const g = graph();
+		let failStart: (error: unknown) => void = () => {};
+		const closes: string[] = [];
+		const runtime = managedCloudPostgresqlRuntime(g, {
+			inputs: g.node([], null, { name: "inputs" }) as never,
+			admittedRunRequests: [g.node([], null, { name: "admitted" }) as never],
+			manifests: [g.node([], null, { name: "manifests" }) as never],
+			readiness: [g.node([], null, { name: "readiness" }) as never],
+			store: {
+				compatibility: MANAGED_CLOUD_POSTGRESQL_CONTROL_STORE,
+				schemaRevision: MANAGED_CLOUD_POSTGRESQL_SCHEMA_REVISION,
+				close() {
+					closes.push("store");
+				},
+			} as never,
+			transport: {
+				protocolRevision: MANAGED_CLOUD_POSTGRESQL_PROTOCOL,
+				start: () =>
+					new Promise<void>((_resolve, reject) => {
+						failStart = reject;
+					}),
+				send() {},
+				close() {
+					closes.push("transport");
+				},
+			} as never,
+			authorizationRecheck: { compatibility: MANAGED_CLOUD_POSTGRESQL_COMPATIBILITY } as never,
+		});
+		const seen = await unhandled(async () => {
+			const first = runtime.dispose();
+			const second = runtime.dispose();
+			await Promise.resolve();
+			failStart(new TypeError("Control-store late failure"));
+			await second;
+			expect(g.find("managedCloudPostgresql/issues")).toBeUndefined();
+			await first;
+		});
+		expect(seen).toEqual([]);
+		expect(closes).toEqual(["transport", "store"]);
+		expect(collectData<{ code: string }>(runtime.issues).map((issue) => issue.code)).toEqual([
+			"managed-cloud-transport-start-failed",
+		]);
+	});
+
+	it("a release a holder refused is retried, alone, by a later dispose", async () => {
+		const store = new Store();
+		const { g, runtime } = await claimingRuntime(store);
+		const hold = runtime.issues.subscribe(() => {});
+		await Promise.all([runtime.dispose(), runtime.dispose()]);
+		expect(g.find("managedCloudPostgresql/issues")).toBeDefined();
+		hold();
+		await runtime.dispose();
+		expect(g.find("managedCloudPostgresql/issues")).toBeUndefined();
+		expect(store.calls.filter((call) => call === "close")).toEqual(["close"]);
+	});
+});
