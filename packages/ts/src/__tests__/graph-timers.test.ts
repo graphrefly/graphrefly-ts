@@ -164,6 +164,9 @@ describe("the graph gives the timers (graphrefly-ts:D197 (1))", () => {
 		const r = record(g.initNode(interval(10), []));
 		r.stop();
 		expect(cleared).toEqual([undefined]);
+		const c = record(g.initNode(fromCron("* * * * *", { tickMs: 1000 }), []));
+		c.stop();
+		expect(cleared).toEqual([undefined, undefined]);
 	});
 
 	it("retry waits its delay on the graph's timers", () => {
@@ -253,10 +256,17 @@ describe("the graph gives the timers (graphrefly-ts:D197 (1))", () => {
 		expect([vi.getTimerCount(), clock.running]).toEqual([0, 1]);
 		clock.advance(50);
 		topology.mount(parent, child, "m");
+		// A timed node built and activated after the mount, and the one built before, re-activated:
+		// each binds its timers anew, and both are the child's.
+		const late = record(child.initNode(delay<number>(20), [t], { name: "z" }));
+		r.stop();
+		const again = record(child.find("y") as Node<unknown>);
 		t.set(2);
-		expect([vi.getTimerCount(), clock.running]).toEqual([0, 1]);
+		// z delays the 1 it found and the 2; y waits on the 2.
+		expect([vi.getTimerCount(), clock.running]).toEqual([0, 3]);
 		clock.advance(50);
-		expect(r.data()).toEqual([1, 2]);
+		expect(late.data()).toEqual([1, 2]);
+		expect(again.data()).toEqual([2]);
 	});
 });
 

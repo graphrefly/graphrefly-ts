@@ -812,7 +812,9 @@ function timerSource(factory: string, ms: number, opts?: TimerSourceOpts): Opera
 	// The graph's timers take each period as it is given (graphrefly-ts:D197), and a period that is
 	// not positive would tick without end, so it is refused here.
 	if (period != null && (typeof period !== "number" || !Number.isFinite(period) || period <= 0))
-		throw new RangeError(`${factory}: period must be a positive finite number (got ${period})`);
+		throw new RangeError(
+			`${factory}: period must be a positive finite number (got ${typeof period} ${String(period)})`,
+		);
 	const op = source<number>(factory, (ctx, host) => {
 		// The graph's timers (graphrefly-ts:D197): each tick, the first and each period's, is one.
 		const { timers } = host;
