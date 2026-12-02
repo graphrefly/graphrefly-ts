@@ -1,5 +1,6 @@
 /**
- * D817 kernel report, phase 2 (graphrefly-ts:D817-KERNEL-REPORT-TS, graphrefly-ts:D194 (3), (4)):
+ * D817 kernel report, phase 2 (graphrefly-ts:D817-KERNEL-REPORT-TS, graphrefly-ts:D194 (3),
+ * graphrefly-ts:D197):
  * the restart module.
  *
  * TS harness for the root scenarios C-43, C-46 (its restart clauses) and C-60 (2), (3) in

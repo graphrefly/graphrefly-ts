@@ -491,10 +491,12 @@ function msConfig(ref: string, config: GraphCheckpointJson | undefined): { ms: n
  * @category operators
  * @example
  * ```ts
- * import { defaultRestoreRegistry, restoreGraph } from "@graphrefly/ts/graph";
- * import { timeRecipes } from "@graphrefly/ts/operators";
+ * import { graph, hostTimers, restoreGraph } from "@graphrefly/ts/graph";
+ * import { debounce, timeRecipes } from "@graphrefly/ts/operators";
  *
- * const g = restoreGraph(saved, { registry: { ...timeRecipes() }, timers });
+ * const g = graph();
+ * g.initNode(debounce<number>(100), [g.state<number>(0, { name: "s" })], { name: "x" });
+ * const restored = restoreGraph(g.checkpoint(), { registry: timeRecipes(), timers: hostTimers });
  * ```
  */
 export function timeRecipes(): Readonly<Record<string, GraphRecipeFactory<{ ms: number }>>> {

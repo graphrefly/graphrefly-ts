@@ -163,7 +163,8 @@ export interface RestoreGraphOptions {
 	/**
 	 * The timers the restored graph runs on, and each mounted graph the restore builds
 	 * (graphrefly-ts:D197); the host's when absent. A checkpoint holds no timers, as a graph's
-	 * timers are not JSON.
+	 * timers are not JSON, so every graph of the restored tree runs on these same timers: a parent
+	 * and a mounted child built on different timers are restored onto one set.
 	 */
 	timers?: Timers;
 }

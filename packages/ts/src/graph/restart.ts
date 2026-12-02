@@ -1,6 +1,7 @@
 /**
  * Restart as a module (R-restart@2), re-ported from graphrefly reference/modules/restart.mjs and
- * the owner of reference/operators/recover.mjs (graphrefly:D817, graphrefly-ts:D194 (3) (4)).
+ * the owner of reference/operators/recover.mjs (graphrefly:D817, graphrefly-ts:D194 (3),
+ * graphrefly-ts:D197).
  *
  * One owner node faces downstream for good. What may end and be restarted is an inner node at
  * `${name}/inner` over the given dependencies; a restart replaces it by a new instance of its own

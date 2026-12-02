@@ -29,7 +29,7 @@ function timer(
 | Parameter | Type | Description |
 |---|---|---|
 | `ms` | `number` | Delay before the first tick in milliseconds. |
-| `opts` | `TimerSourceOpts` | Optional period and source options. |
+| `opts` | `TimerSourceOpts` | Optional period (a positive finite number of milliseconds) and source options. |
 
 ## Returns
 

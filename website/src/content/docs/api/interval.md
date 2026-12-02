@@ -23,7 +23,7 @@ function interval(ms: number): Operator<never, number>
 
 | Parameter | Type | Description |
 |---|---|---|
-| `ms` | `number` | Delay before the first tick and between later ticks in milliseconds. |
+| `ms` | `number` | Delay before the first tick and between later ticks in milliseconds: positive, finite. |
 
 ## Returns
 

@@ -537,10 +537,11 @@ export function fromCron(
 		let lastFiredKey: string | undefined;
 		let firedTimezoneDay: string | undefined;
 		const firedTimezoneMinutes = new Set<string>();
-		let poll: unknown;
+		// The armed poll, boxed: a handle the timers give may be anything, undefined included.
+		let poll: { readonly handle: unknown } | undefined;
 		const cleanup = () => {
 			done = true;
-			if (poll !== undefined) timers.clear(poll);
+			if (poll !== undefined) timers.clear(poll.handle);
 			poll = undefined;
 			signal?.removeEventListener("abort", onAbort);
 		};
@@ -581,11 +582,11 @@ export function fromCron(
 		const next = () => {
 			poll = undefined;
 			if (done) return;
-			poll = timers.set(next, tickMs);
+			poll = { handle: timers.set(next, tickMs) };
 			check();
 		};
 		check();
-		if (!done) poll = timers.set(next, tickMs);
+		if (!done) poll = { handle: timers.set(next, tickMs) };
 		return cleanup;
 	});
 }
@@ -808,6 +809,10 @@ export function fromWebhookWithOptions(
 
 function timerSource(factory: string, ms: number, opts?: TimerSourceOpts): Operator<never, number> {
 	const { period, signal } = opts ?? {};
+	// The graph's timers take each period as it is given (graphrefly-ts:D197), and a period that is
+	// not positive would tick without end, so it is refused here.
+	if (period != null && (typeof period !== "number" || !Number.isFinite(period) || period <= 0))
+		throw new RangeError(`${factory}: period must be a positive finite number (got ${period})`);
 	const op = source<number>(factory, (ctx, host) => {
 		// The graph's timers (graphrefly-ts:D197): each tick, the first and each period's, is one.
 		const { timers } = host;
@@ -818,10 +823,14 @@ function timerSource(factory: string, ms: number, opts?: TimerSourceOpts): Opera
 			ctx.state.set(count + 1);
 			return count;
 		};
-		let t: unknown;
+		// The running timer, boxed: a handle the timers give may be anything, undefined included.
+		let t: { readonly handle: unknown } | undefined;
+		const arm = (fn: () => void, after: number) => {
+			t = { handle: timers.set(fn, after) };
+		};
 		const cleanup = () => {
 			done = true;
-			if (t !== undefined) timers.clear(t);
+			if (t !== undefined) timers.clear(t.handle);
 			t = undefined;
 			signal?.removeEventListener("abort", onAbort);
 		};
@@ -834,7 +843,7 @@ function timerSource(factory: string, ms: number, opts?: TimerSourceOpts): Opera
 		const tick = () => {
 			t = undefined;
 			if (done) return;
-			t = timers.set(tick, period as number);
+			arm(tick, period as number);
 			ctx.down([["DATA", nextCount()]]);
 		};
 		const finish = () => {
@@ -853,7 +862,7 @@ function timerSource(factory: string, ms: number, opts?: TimerSourceOpts): Opera
 			return;
 		}
 		signal?.addEventListener("abort", onAbort, { once: true });
-		t = timers.set(finish, ms);
+		arm(finish, ms);
 		return cleanup;
 	});
 	// A signal is a host object, so a timer that takes one is local-only (R-checkpoint).
@@ -878,7 +887,7 @@ function timerSource(factory: string, ms: number, opts?: TimerSourceOpts): Opera
  * timers.
  *
  * @param ms - Delay before the first tick in milliseconds.
- * @param opts - Optional period and source options.
+ * @param opts - Optional period (a positive finite number of milliseconds) and source options.
  * @returns A source operator that emits tick counters.
  * @example
  * ```ts
@@ -897,7 +906,7 @@ export function timer(ms: number, opts?: TimerSourceOpts): Operator<never, numbe
  * Create a timer source with the `fromTimer` source factory.
  *
  * @param ms - Delay before the first tick in milliseconds.
- * @param opts - Optional period and source options.
+ * @param opts - Optional period (a positive finite number of milliseconds) and source options.
  * @returns A source operator that emits tick counters.
  * @example
  * ```ts
@@ -916,7 +925,7 @@ export function fromTimer(ms: number, opts?: TimerSourceOpts): Operator<never, n
 /**
  * Emit periodic tick counters.
  *
- * @param ms - Delay before the first tick and between later ticks in milliseconds.
+ * @param ms - Delay before the first tick and between later ticks in milliseconds: positive, finite.
  * @returns A source operator that emits `0`, `1`, `2`, and so on.
  * @example
  * ```ts

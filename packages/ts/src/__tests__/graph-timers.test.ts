@@ -11,6 +11,7 @@ import {
 	bufferTime,
 	debounce,
 	defaultRestoreRegistry,
+	define,
 	delay,
 	fromCron,
 	type Graph,
@@ -21,11 +22,14 @@ import {
 	type Operator,
 	repeat,
 	restartable,
+	restartRecipes,
 	restoreGraph,
 	retry,
 	type StateNode,
+	type Timers,
 	throttle,
 	timeout,
+	timeRecipes,
 	timer,
 	topology,
 } from "../index.js";
@@ -116,15 +120,50 @@ describe("the graph gives the timers (graphrefly-ts:D197 (1))", () => {
 		expect(clock.running).toBe(0);
 	});
 
-	it("fromCron polls on the graph's timers", () => {
+	it("fromCron polls on the graph's timers, each poll arming the next", () => {
 		vi.useFakeTimers();
+		let sets = 0;
 		const clock = manualClock();
-		const g = graph({ timers: clock.timers });
+		const counted: Timers = {
+			set: (fn, ms) => {
+				sets += 1;
+				return clock.timers.set(fn, ms);
+			},
+			clear: (handle) => clock.timers.clear(handle),
+		};
+		const g = graph({ timers: counted });
 		const r = record(g.initNode(fromCron("* * * * *", { tickMs: 1000 }), []));
 		expect(vi.getTimerCount()).toBe(0);
-		expect(clock.running).toBe(1);
+		expect([clock.running, sets]).toEqual([1, 1]);
+		clock.advance(3000);
+		expect([clock.running, sets]).toEqual([1, 4]);
 		r.stop();
 		expect(clock.running).toBe(0);
+	});
+
+	it("a timer source refuses a period that is not a positive finite number", () => {
+		for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+			expect(() => timer(10, { period: bad }), `period ${bad}`).toThrow(RangeError);
+			expect(() => interval(bad), `interval ${bad}`).toThrow(RangeError);
+		}
+		expect(() => timer(0)).not.toThrow();
+		expect(() => interval(1)).not.toThrow();
+	});
+
+	it("a timer source clears its timer whatever handle the graph's timers give, undefined included", () => {
+		const armed = new Set<() => void>();
+		const cleared: unknown[] = [];
+		const undefinedHandles: Timers = {
+			set: (fn) => {
+				armed.add(fn);
+				return undefined;
+			},
+			clear: (handle) => cleared.push(handle),
+		};
+		const g = graph({ timers: undefinedHandles });
+		const r = record(g.initNode(interval(10), []));
+		r.stop();
+		expect(cleared).toEqual([undefined]);
 	});
 
 	it("retry waits its delay on the graph's timers", () => {
@@ -186,7 +225,7 @@ describe("the graph gives the timers (graphrefly-ts:D197 (1))", () => {
 			expect(() => graph({ timers: bad as never }), String(bad)).toThrow(TypeError);
 	});
 
-	it("takes no timers option on an operator, owner or recipe registry", () => {
+	it("takes no timers option on an operator, an owner or a recipe registry", () => {
 		const clock = manualClock();
 		const g = graph();
 		const s = g.state<number>(0);
@@ -196,6 +235,28 @@ describe("the graph gives the timers (graphrefly-ts:D197 (1))", () => {
 		retry(g, { of: failOn3(), deps: [s], timers: clock.timers, name: "r1" });
 		// @ts-expect-error restartable takes no timers
 		restartable(g, { deps: [s], fn: () => {}, timers: clock.timers, name: "r2" });
+		// @ts-expect-error timeRecipes takes no timers (graphrefly-ts:D197 (2))
+		timeRecipes(clock.timers);
+		// @ts-expect-error restartRecipes takes no timers
+		restartRecipes(clock.timers);
+		expect([timeRecipes.length, restartRecipes.length]).toEqual([0, 0]);
+	});
+
+	it("a child on its own timers, mounted under a parent on the host's, runs on its own before and after the mount", () => {
+		vi.useFakeTimers();
+		const clock = manualClock();
+		const parent = graph();
+		const child = graph({ timers: clock.timers });
+		const t = child.state<number>(none<number>(), { name: "t" });
+		const r = record(child.initNode(debounce<number>(50), [t], { name: "y" }));
+		t.set(1);
+		expect([vi.getTimerCount(), clock.running]).toEqual([0, 1]);
+		clock.advance(50);
+		topology.mount(parent, child, "m");
+		t.set(2);
+		expect([vi.getTimerCount(), clock.running]).toEqual([0, 1]);
+		clock.advance(50);
+		expect(r.data()).toEqual([1, 2]);
 	});
 });
 
@@ -241,6 +302,47 @@ describe("a restore gives its timers (graphrefly-ts:D197 (2), (3))", () => {
 		clock.advance(100);
 		expect(x.data()).toEqual([1]);
 		expect(y.data()).toEqual([2]);
+	});
+
+	it("a restored timer source and a restored restart owner run on the restore's timers", () => {
+		vi.useFakeTimers();
+		const registry = { ...defaultRestoreRegistry };
+		const failOn3Fn = define(
+			"test.timers.failOn3",
+			(v: number) => {
+				if (v === 3) throw new Error("three");
+				return v * 2;
+			},
+			{ registry },
+		);
+		const before = manualClock();
+		const g = graph({ timers: before.timers });
+		const tick = g.initNode(interval(10), [], { name: "tick" });
+		const s = g.state<number>(none<number>(), { name: "s" });
+		retry(g, {
+			of: map(failOn3Fn),
+			deps: [s],
+			maxAttempts: 2,
+			initialMs: 100,
+			name: "x",
+		});
+		const k = record(tick);
+		before.advance(20);
+		expect(k.data()).toEqual([0, 1]);
+		const saved = JSON.parse(JSON.stringify(g.checkpoint()));
+		k.stop();
+		before.drop();
+		const clock = manualClock();
+		const r = restoreGraph(saved, { registry, timers: clock.timers });
+		const k2 = record(r.find("tick") as Node<unknown>);
+		const x = record(r.find("x") as Node<unknown>);
+		stateIn<number>(r, "s").set(3);
+		stateIn<number>(r, "s").set(4);
+		expect(vi.getTimerCount()).toBe(0);
+		clock.advance(100);
+		// The restored source holds its last tick, 1, and counts on from 2 on the restore's clock.
+		expect(k2.data().slice(0, 3)).toEqual([1, 2, 3]);
+		expect(x.data()).toEqual([8]);
 	});
 
 	it("restoreGraph refuses timers that are not { set, clear }", () => {

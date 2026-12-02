@@ -216,6 +216,7 @@ export {
 	restoreGraph,
 	timerRestoreDescriptor,
 } from "./restore.js";
+export { hostTimers, type Timers } from "./timers.js";
 export * as topology from "./topology.js";
 export {
 	type WorkerDerivedBackend,

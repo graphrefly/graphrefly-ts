@@ -111,7 +111,7 @@ describe("the time family's shape (O-common@2, graphrefly-ts:D197)", () => {
 		}
 	});
 
-	it("an operator given timers starts no host timer, and builds no helper node", () => {
+	it("an operator on its graph's timers starts no host timer, and builds no helper node", () => {
 		vi.useFakeTimers();
 		const clock = manualClock();
 		for (const [, op] of OPS) {
