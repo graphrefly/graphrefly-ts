@@ -47,6 +47,8 @@ interface ComputeBuilt extends Built {
 	readonly outcomes: ExecutorOutcome[];
 	readonly statuses: { status: string }[];
 	answerDriver(): void;
+	/** Resolves once driver.execute is entered; rejects after 2 s if it is not. */
+	driverEntered(): Promise<void>;
 }
 
 async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
@@ -57,10 +59,29 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 	let holdDriver = opts.holdDriver ?? false;
 	let answerDriver: ((how: "succeed" | "fail") => void) | undefined;
 	const execute = successfulDriver().execute;
+	// The attempt hashes its bundle and input (crypto.subtle, on the thread pool) before its driver
+	// call, so the harness waits for the call itself, not for a count of turns: under load the
+	// hashing outlasts any fixed count.
+	let markDriverEntered!: () => void;
+	const entered = new Promise<void>((resolve) => {
+		markDriverEntered = resolve;
+	});
+	const driverEntered = async () => {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const late = new Promise<never>((_, reject) => {
+			timer = setTimeout(() => reject(new Error("the driver call did not start")), 2000);
+		});
+		try {
+			await Promise.race([entered, late]);
+		} finally {
+			clearTimeout(timer);
+		}
+	};
 	const driver: LocalUntrustedJsComputeDriver = {
 		...successfulDriver(),
 		async execute(...args) {
 			calls.push("driver.execute");
+			markDriverEntered();
 			if (holdDriver) {
 				const how = await new Promise<"succeed" | "fail">((resolve) => {
 					answerDriver = resolve;
@@ -119,13 +140,13 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 		outcomes,
 		statuses,
 		answerDriver: () => answerDriver?.("succeed"),
+		driverEntered,
 		async answeredInFlight() {
 			// The attempt's driver call is underway: it answers after the close's abort.
 			holdDriver = true;
 			requested = true;
 			requests.set(request);
-			await settle();
-			if (!calls.includes("driver.execute")) throw new Error("the driver call did not start");
+			await driverEntered();
 			return {
 				reply: () => answerDriver?.("succeed"),
 				failReply: () => answerDriver?.("fail"),
@@ -208,8 +229,7 @@ describe("local-untrusted-js-compute: what a run the close stops ends with (grap
 	it("an attempt whose driver answers with a result once closing has begun keeps that result", async () => {
 		const built = await build({ holdDriver: true });
 		built.lateInput!();
-		await settle();
-		expect(built.calls).toContain("driver.execute");
+		await built.driverEntered();
 		const disposing = built.dispose();
 		await settle();
 		built.answerDriver();
