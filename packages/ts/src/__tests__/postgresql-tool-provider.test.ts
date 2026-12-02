@@ -560,8 +560,14 @@ describe("PostgreSQL-compatible tool provider (D602)", () => {
 		});
 		await settle();
 		expect(admissions).toEqual([expect.objectContaining({ state: "admitted" })]);
+		// The canceled record names the kind of the error the aborted query rejected with
+		// (graphrefly-ts:D201 (2)).
 		expect(outcomes).toEqual([
-			expect.objectContaining({ kind: "canceled", reason: "admitted-user-cancellation" }),
+			expect.objectContaining({
+				kind: "canceled",
+				reason: "admitted-user-cancellation",
+				metadata: expect.objectContaining({ errorType: "AbortError" }),
+			}),
 		]);
 		stopCollecting();
 		await runtime.dispose();

@@ -15,7 +15,7 @@ import type {
 	ToolProviderAdapterRunRequested,
 	ToolProviderAdapterRunStatus,
 } from "../orchestration/index.js";
-import { DEFAULT_CLOSE_STEP_BOUND_MS, moduleClosing } from "./module-closing.js";
+import { DEFAULT_CLOSE_STEP_BOUND_MS, driverErrorType, moduleClosing } from "./module-closing.js";
 import type {
 	PostgresqlDriverQueryResult,
 	PostgresqlQueryToolArguments,
@@ -355,11 +355,13 @@ interface Active {
 	readonly markExited: () => void;
 	/**
 	 * What the run's own driver work answered, set when it ended (graphrefly-ts:D199 (1)): whether
-	 * that was before closing began, whether it failed, and how to record it.
+	 * that was before closing began, whether it failed (and the kind of the error it threw,
+	 * graphrefly-ts:D201 (2)), and how to record it.
 	 */
 	answer?: {
 		readonly beforeClosing: boolean;
 		readonly failed: boolean;
+		readonly errorType?: string;
 		readonly publish: () => void;
 	};
 }
@@ -1173,6 +1175,8 @@ export function localContainerPostgresqlRuntime(
 				executionEnvironmentRevision: run.request.metadata?.executionEnvironmentRevision,
 				manifestFingerprint: run.manifest.fingerprint,
 				sessionEpoch: run.context.sessionEpoch,
+				// The kind of the error the run's driver work threw once stopped (graphrefly-ts:D201 (2)).
+				...(answer?.errorType === undefined ? {} : { errorType: answer.errorType }),
 			}),
 		} satisfies ExecutorOutcome);
 		emit(outcomes, outcome);
@@ -1420,6 +1424,7 @@ export function localContainerPostgresqlRuntime(
 		const task = (async () => {
 			let result: PostgresqlDriverQueryResult | undefined;
 			let failure: DataIssue | undefined;
+			let errorType: string | undefined;
 			try {
 				await opts.driver.prepare(context);
 				abortController.signal.throwIfAborted();
@@ -1434,7 +1439,8 @@ export function localContainerPostgresqlRuntime(
 				phase(run, "running");
 				phase(run, "waiting");
 				result = safeDriverResult(await opts.driver.wait(run.binding, context));
-			} catch {
+			} catch (error: unknown) {
+				errorType = driverErrorType(error);
 				failure = Object.freeze({
 					kind: "issue",
 					code: run.cancelled ? "local-container-canceled" : "local-container-execution-failed",
@@ -1450,6 +1456,7 @@ export function localContainerPostgresqlRuntime(
 			run.answer = {
 				beforeClosing: !closing.closing,
 				failed: failure !== undefined,
+				...(errorType === undefined ? {} : { errorType }),
 				publish: () => {
 					if (run.settled) return;
 					run.settled = true;
@@ -1475,8 +1482,16 @@ export function localContainerPostgresqlRuntime(
 							sessionEpoch,
 						}),
 					} as const;
+					// A canceled record made from the driver's error names its kind (graphrefly-ts:D201 (2)).
 					const outcome: ExecutorOutcome = run.userCanceled
-						? Object.freeze({ ...base, kind: "canceled", reason: "admitted-user-cancellation" })
+						? Object.freeze({
+								...base,
+								kind: "canceled",
+								reason: "admitted-user-cancellation",
+								...(errorType === undefined
+									? {}
+									: { metadata: Object.freeze({ ...base.metadata, errorType }) }),
+							})
 						: failure
 							? Object.freeze({
 									...base,

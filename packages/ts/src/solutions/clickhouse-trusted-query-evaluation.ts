@@ -1,6 +1,6 @@
 /** Focused ClickHouse trusted-query production-evaluation contracts and runtime glue (D628). */
 import type { DataIssue } from "../data/index.js";
-import { moduleClosing } from "../executors/module-closing.js";
+import { driverErrorType, moduleClosing } from "../executors/module-closing.js";
 import type { Graph } from "../graph/graph.js";
 import { moduleWrite } from "../graph/module-closing.js";
 import { moduleName } from "../graph/module-naming.js";
@@ -968,16 +968,19 @@ export function clickHouseTrustedQueryRuntime(
 			attempt: request.attempt,
 			admissionId,
 		});
+		// A close begun before the run's work starts refuses it (closing.start runs nothing); one
+		// begun from inside the work (a host call that disposes) lets the work end the run.
+		const refused = closing.closing;
 		closing.start(
 			async () => {
 				try {
 					const outcome = await runClickHouseCapability(run, opts, timeoutMs);
 					// Open or closing, a run ends with the outcome it reached (graphrefly-ts:D199 (1)): the
 					// host's answer when it came before any abort, canceled when the close aborted it, and
-					// its timeout when its own timer fired first.
-					publishOutcome(run, outcome);
+					// its timeout when its own timer fired first. A run already ended is not ended again.
+					if (active.get(request.runId) === run) publishOutcome(run, outcome);
 				} finally {
-					active.delete(request.runId);
+					if (active.get(request.runId) === run) active.delete(request.runId);
 				}
 			},
 			() =>
@@ -990,7 +993,7 @@ export function clickHouseTrustedQueryRuntime(
 		);
 		// A dispose reached from a subscriber of the "started" status refuses the run's work: the
 		// close stopped it before it began, so it ends canceled at once (graphrefly-ts:D199 (1)).
-		if (closing.closing && active.get(request.runId) === run) {
+		if (refused && active.get(request.runId) === run) {
 			active.delete(request.runId);
 			publishOutcome(run, canceledOrTimedOutOutcome(run, opts, timeoutMs));
 		}
@@ -1186,7 +1189,8 @@ async function runClickHouseCapability(
 			}),
 		});
 	} catch (error: unknown) {
-		if (run.controller.signal.aborted) return canceledOrTimedOutOutcome(run, opts, timeoutMs);
+		if (run.controller.signal.aborted)
+			return canceledOrTimedOutOutcome(run, opts, timeoutMs, { error });
 		const classified = classifyHostError(error);
 		const issue = runtimeIssue(
 			`clickhouse-trusted-query-${classified.kind}`,
@@ -1207,22 +1211,36 @@ async function runClickHouseCapability(
 	}
 }
 
+/**
+ * A run its abort ended: its timeout when its own timer fired, canceled otherwise, naming the kind
+ * of the error the host threw once aborted, when it did (graphrefly-ts:D201 (2)).
+ */
 function canceledOrTimedOutOutcome(
 	run: ClickHouseActiveRun,
 	opts: ClickHouseTrustedQueryRuntimeOptions,
 	timeoutMs: number,
+	failure?: { readonly error: unknown },
 ): ExecutorOutcome<ClickHouseTrustedQueryHostSettlement> {
+	const base = clickHouseOutcomeBase(run, opts);
 	return run.cancelKind === "timeout"
 		? Object.freeze({
-				...clickHouseOutcomeBase(run, opts),
+				...base,
 				kind: "timeout",
 				timeoutMs,
 				retryable: false,
 			})
 		: Object.freeze({
-				...clickHouseOutcomeBase(run, opts),
+				...base,
 				kind: "canceled",
 				reason: run.cancelKind === "user" ? "admitted-user-cancellation" : "runtime-disposed",
+				...(failure === undefined
+					? {}
+					: {
+							metadata: Object.freeze({
+								...base.metadata,
+								errorType: driverErrorType(failure.error),
+							}),
+						}),
 			});
 }
 

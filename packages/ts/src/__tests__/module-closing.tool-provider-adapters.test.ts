@@ -92,7 +92,8 @@ async function build(
 						error.name = "AbortError";
 						reject(error);
 					},
-					fail: () => reject(new Error("connection reset")),
+					fail: () =>
+						reject(Object.assign(new Error("connection reset"), { name: "ConnectionResetError" })),
 				});
 			});
 		},
@@ -135,6 +136,7 @@ async function build(
 				held.splice(0).forEach((fetch) => {
 					fetch.fail();
 				}),
+			failErrorType: "ConnectionResetError",
 		};
 	};
 	return {
@@ -240,5 +242,57 @@ describe("http-tool-provider-runtime: a response after the run's own timeout (gr
 		work.reply();
 		await disposing;
 		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
+	});
+});
+
+describe("http-tool-provider-runtime: the run's own timer with no close (graphrefly-ts:D201 (1))", () => {
+	it("a run whose own timer fired ends timeout, even when its fetch answers with a response later", async () => {
+		const built = await build({ timeoutMs: 20 });
+		const work = await built.inFlight!();
+		await new Promise<void>((resolve) => setTimeout(resolve, 150));
+		work.reply();
+		await settle();
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
+		expect(built.statuses.map((status) => status.status)).toContain("timeout");
+		await built.dispose();
+	});
+
+	it("a run whose own timer fired ends timeout, even when its fetch fails with another error later", async () => {
+		const built = await build({ timeoutMs: 20 });
+		const work = await built.inFlight!();
+		await new Promise<void>((resolve) => setTimeout(resolve, 150));
+		work.failReply!();
+		await settle();
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
+		await built.dispose();
+	});
+});
+
+describe("http-tool-provider-runtime: what a canceled record carries (graphrefly-ts:D201 (2))", () => {
+	it("a fetch that rejects with an abort error once the close aborted it ends canceled, naming AbortError", async () => {
+		const built = await build();
+		const work = await built.inFlight!();
+		const disposing = built.dispose();
+		await settle();
+		work.abortReply!();
+		await disposing;
+		expect(built.outcomes).toEqual([
+			expect.objectContaining({
+				kind: "canceled",
+				reason: "runtime-disposed",
+				metadata: expect.objectContaining({ errorType: "AbortError" }),
+			}),
+		]);
+		expect(built.issues.map((issue) => issue.code)).not.toContain("http-fetch-failed");
+	});
+
+	it("a run the close's expired bound ended carries no errorType: no error was seen", async () => {
+		const built = await build({ closeStepBoundMs: 30 });
+		await built.inFlight!();
+		await Promise.resolve(built.dispose()).catch(() => undefined);
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "canceled" })]);
+		expect(
+			(built.outcomes[0] as { metadata?: Record<string, unknown> }).metadata?.errorType,
+		).toBeUndefined();
 	});
 });

@@ -76,7 +76,7 @@ function loggedDriver(calls: string[]) {
 		async wait() {
 			calls.push("driver.wait");
 			await waiting.wait();
-			if (failures.wait) throw new Error("wait failed");
+			if (failures.wait) throw Object.assign(new Error("wait failed"), { name: "WaitFailedError" });
 			return { columns: [], rows: [] };
 		},
 		stop() {
@@ -196,7 +196,11 @@ async function build(
 				waiting.release();
 				setImmediate(() => kill.release());
 			};
-			return { reply: () => answer(false), failReply: () => answer(true) };
+			return {
+				reply: () => answer(false),
+				failReply: () => answer(true),
+				failErrorType: "WaitFailedError",
+			};
 		},
 		allOutcomes: () => outcomes,
 		dispose: () => runtime.dispose(),
@@ -448,7 +452,12 @@ it("local-container-postgresql: a user cancellation admitted before closing keep
 	built.waitGate.release();
 	setImmediate(() => built.killGate.release());
 	await disposing;
+	// The record names the kind of the wait's error (graphrefly-ts:D201 (2)).
 	expect(built.outcomes).toEqual([
-		expect.objectContaining({ kind: "canceled", reason: "admitted-user-cancellation" }),
+		expect.objectContaining({
+			kind: "canceled",
+			reason: "admitted-user-cancellation",
+			metadata: expect.objectContaining({ errorType: "WaitFailedError" }),
+		}),
 	]);
 });

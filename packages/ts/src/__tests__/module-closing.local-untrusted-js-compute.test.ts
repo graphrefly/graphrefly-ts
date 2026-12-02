@@ -57,7 +57,7 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 	let holdMaterial = false;
 	let answerMaterial: (() => void) | undefined;
 	let holdDriver = opts.holdDriver ?? false;
-	let answerDriver: ((how: "succeed" | "fail") => void) | undefined;
+	let answerDriver: ((how: "succeed" | "fail" | "throw") => void) | undefined;
 	const execute = successfulDriver().execute;
 	// The attempt hashes its bundle and input (crypto.subtle, on the thread pool) before its driver
 	// call, so the harness waits for the call itself, not for a count of turns: under load the
@@ -83,9 +83,11 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 			calls.push("driver.execute");
 			markDriverEntered();
 			if (holdDriver) {
-				const how = await new Promise<"succeed" | "fail">((resolve) => {
+				const how = await new Promise<"succeed" | "fail" | "throw">((resolve) => {
 					answerDriver = resolve;
 				});
+				if (how === "throw")
+					throw Object.assign(new Error("runner lost"), { name: "RunnerLostError" });
 				if (how === "fail")
 					return { outcome: "failed", code: "runner-crashed", cleanup: "succeeded" } as never;
 			}
@@ -150,6 +152,8 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 			return {
 				reply: () => answerDriver?.("succeed"),
 				failReply: () => answerDriver?.("fail"),
+				failErrorType: "runner-crashed",
+				throwReply: () => answerDriver?.("throw"),
 			};
 		},
 		allOutcomes: () => outcomes,
@@ -236,5 +240,23 @@ describe("local-untrusted-js-compute: what a run the close stops ends with (grap
 		await disposing;
 		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "result" })]);
 		expect(built.statuses.map((status) => status.status)).not.toContain("canceled");
+	});
+});
+
+describe("local-untrusted-js-compute: what a canceled record carries (graphrefly-ts:D201 (2))", () => {
+	it("a driver that throws once the close aborted its attempt ends it canceled, naming the error's kind", async () => {
+		const built = await build();
+		const work = (await built.answeredInFlight!()) as unknown as { throwReply(): void };
+		const disposing = built.dispose();
+		await settle();
+		work.throwReply();
+		await disposing;
+		expect(built.outcomes).toEqual([
+			expect.objectContaining({
+				kind: "canceled",
+				reason: "local-untrusted-js-compute-canceled",
+				metadata: expect.objectContaining({ errorType: "RunnerLostError" }),
+			}),
+		]);
 	});
 });

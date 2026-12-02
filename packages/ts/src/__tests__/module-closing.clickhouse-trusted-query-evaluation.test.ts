@@ -51,9 +51,16 @@ interface ClickHouseBuilt extends Built {
 	readonly outcomes: ExecutorOutcome[];
 	readonly statuses: { status: string }[];
 	admit(): void;
+	/** The close the host call started, with disposeThenThrow. */
+	hostDisposing(): Promise<void> | undefined;
 }
 
-async function build(opts: BuildOptions = {}): Promise<ClickHouseBuilt> {
+async function build(
+	opts: BuildOptions & {
+		/** The host call starts the module's close itself, then throws. */
+		disposeThenThrow?: boolean;
+	} = {},
+): Promise<ClickHouseBuilt> {
 	const g = graph();
 	const calls: string[] = [];
 	const input = adapterInput("auto");
@@ -65,6 +72,7 @@ async function build(opts: BuildOptions = {}): Promise<ClickHouseBuilt> {
 	const admission = toolProviderRunAdmissionProjector(g, { inputs, runRequests: [candidates] });
 	const held: Array<() => void> = [];
 	let hold = false;
+	let hostDisposing: Promise<void> | undefined;
 	// The suite's input is the module's first input; it also carries the real adapter inputs, so
 	// a later admitted run still finds its input and would reach the host capability.
 	const firstInput = opts.firstInput as SuiteInput | undefined;
@@ -90,6 +98,10 @@ async function build(opts: BuildOptions = {}): Promise<ClickHouseBuilt> {
 		capability: {
 			execute() {
 				calls.push("capability.execute");
+				if (opts.disposeThenThrow) {
+					hostDisposing = Promise.resolve(runtime.dispose());
+					throw Object.assign(new Error("host lost"), { name: "HostLostError" });
+				}
 				if (!hold) return settlement();
 				// Waits on the host's reply, ignoring the abort signal.
 				return new Promise((resolve) => {
@@ -120,6 +132,7 @@ async function build(opts: BuildOptions = {}): Promise<ClickHouseBuilt> {
 		statuses,
 		admit,
 		dispose: () => runtime.dispose(),
+		hostDisposing: () => hostDisposing,
 		memberId: `${NAME}/issues`,
 		member: runtime.issues as Node<unknown>,
 		issues,
@@ -194,5 +207,19 @@ it("clickhouse-trusted-query-evaluation: a dispose made by a subscriber of the r
 		"requested",
 		"started",
 		"canceled",
+	]);
+});
+
+it("clickhouse-trusted-query-evaluation: a host error once the close aborted the run ends it canceled, naming the error's kind (D201 (2))", async () => {
+	const built = await build({ disposeThenThrow: true });
+	built.admit();
+	await settle();
+	await built.hostDisposing();
+	expect(built.outcomes).toEqual([
+		expect.objectContaining({
+			kind: "canceled",
+			reason: "runtime-disposed",
+			metadata: expect.objectContaining({ errorType: "HostLostError" }),
+		}),
 	]);
 });

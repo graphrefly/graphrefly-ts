@@ -1,5 +1,5 @@
 import { moduleName } from "../graph/module-naming.js";
-import { IN_FLIGHT_STEP, moduleClosing } from "./module-closing.js";
+import { driverErrorType, IN_FLIGHT_STEP, moduleClosing } from "./module-closing.js";
 /**
  * Concrete Layer C tool-provider adapter pack v0 (D283/D359-D362).
  *
@@ -734,8 +734,18 @@ export function httpToolProviderRuntime(
 		});
 	}
 
-	/** Ends a run the close stopped canceled, once (graphrefly-ts:D199 (1)). */
-	function stoppedByClose(run: HttpRun): void {
+	/** Ends a run that its own timer stopped (graphrefly-ts:D201 (1)). */
+	const timedOutResult = (): ToolProviderAdapterRunResult<HttpToolResult> => ({
+		kind: "timeout",
+		timeoutMs: config.timeoutMs,
+		retryable: true,
+	});
+
+	/**
+	 * Ends a run the close stopped canceled, once (graphrefly-ts:D199 (1)), naming the kind of the
+	 * error its fetch rejected with, when one did (graphrefly-ts:D201 (2)).
+	 */
+	function stoppedByClose(run: HttpRun, failure?: { readonly error: unknown }): void {
 		clearTimeout(run.timeout);
 		active.delete(run);
 		if (run.settled) return;
@@ -745,11 +755,14 @@ export function httpToolProviderRuntime(
 			run.input,
 			run.request,
 			run.timedOut
-				? { kind: "timeout", timeoutMs: config.timeoutMs, retryable: true }
+				? timedOutResult()
 				: {
 						kind: "canceled",
 						reason: "runtime-disposed",
 						evidenceRefs: defaultEvidenceRefs(run.input),
+						...(failure === undefined
+							? {}
+							: { metadata: Object.freeze({ errorType: driverErrorType(failure.error) }) }),
 					},
 		);
 	}
@@ -888,9 +901,10 @@ export function httpToolProviderRuntime(
 			method: prepared.request.method,
 			origin: new URL(prepared.request.url).origin,
 		});
-		// The fetch is in-flight work the close waits for. Open or closing, a run ends with what its
-		// fetch reached (graphrefly-ts:D199 (1)): its response, its failure, its own timeout, and
-		// canceled when the close's abort ended it.
+		// The fetch is in-flight work the close waits for. Open or closing, what first stopped a run
+		// names its outcome (graphrefly-ts:D199 (1), D201 (1)): once its own timer fired, the run ends
+		// timeout whatever its fetch returns later; otherwise its response or failure, and canceled
+		// when the close's abort ended it.
 		const settle = (result: () => ToolProviderAdapterRunResult<HttpToolResult>) => {
 			clearTimeout(run.timeout);
 			active.delete(run);
@@ -900,18 +914,22 @@ export function httpToolProviderRuntime(
 		};
 		closing.track(
 			Promise.resolve(driver.fetch({ ...prepared.request, signal: controller.signal })).then(
-				// Once closing has begun, a run whose own timer fired first ends with that timeout, even
-				// when its fetch answers later (graphrefly-ts:D199 (1)).
+				// A run whose own timer fired first ends with that timeout, open or closing, even when its
+				// fetch answers later (graphrefly-ts:D199 (1), D201 (1)).
 				(response) =>
-					closing.closing && run.timedOut
-						? stoppedByClose(run)
-						: settle(() => httpResponseResult(prepared.request, response, config)),
-				// Once the close has aborted the fetch, any error ends the run canceled, or with its
-				// timeout when its own timer fired first (graphrefly-ts:D199 (1)).
+					settle(() =>
+						run.timedOut
+							? timedOutResult()
+							: httpResponseResult(prepared.request, response, config),
+					),
+				// Its timeout when its own timer fired first; once the close has aborted the fetch, any
+				// error ends the run canceled, naming the error's kind (graphrefly-ts:D199 (1), D201).
 				(error: unknown) =>
-					closing.closing && controller.signal.aborted
-						? stoppedByClose(run)
-						: settle(() => httpErrorResult(error, config)),
+					run.timedOut
+						? settle(timedOutResult)
+						: closing.closing && controller.signal.aborted
+							? stoppedByClose(run, { error })
+							: settle(() => httpErrorResult(error, config)),
 			),
 		);
 	}

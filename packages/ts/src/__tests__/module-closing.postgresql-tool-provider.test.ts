@@ -47,7 +47,10 @@ function loggedDriver(log: string[], hangClose: boolean) {
 					return new Promise((resolve, reject) => {
 						held.push({
 							resolve: () => resolve({ columns: ["value"], rows: [[1]] }),
-							reject: () => reject(new Error("connection reset")),
+							reject: () =>
+								reject(
+									Object.assign(new Error("connection reset"), { name: "ConnectionResetError" }),
+								),
 						});
 					});
 				},
@@ -81,6 +84,8 @@ interface Harness {
 	readonly replyQuery: () => void;
 	readonly statuses: { status: string }[];
 	readonly runStatus: Node<unknown>;
+	/** The close the plan resolution started, with disposeThenThrowInPlan. */
+	planDisposing(): Promise<void> | undefined;
 }
 
 async function harness(
@@ -88,6 +93,8 @@ async function harness(
 		statementTimeoutMs?: number;
 		holdPlan?: boolean;
 		closeStepBoundMs?: number;
+		/** The plan resolution starts the module's close itself, then throws. */
+		disposeThenThrowInPlan?: boolean;
 	} = {},
 ): Promise<Harness> {
 	const g = graph();
@@ -102,6 +109,7 @@ async function harness(
 	});
 	let holdPlan = opts.holdPlan ?? false;
 	const heldPlans: Array<() => void> = [];
+	let planDisposing: Promise<void> | undefined;
 	// The suite's input is the module's first input; it also carries the real adapter inputs, so
 	// a later admitted run still finds its input and would reach the driver.
 	const firstInput = opts.firstInput as SuiteInput | undefined;
@@ -129,6 +137,10 @@ async function harness(
 		driverOwnership: "runtime-owned",
 		resolvePlan(received) {
 			calls.push("plan.resolve");
+			if (opts.disposeThenThrowInPlan) {
+				planDisposing = Promise.resolve(runtime.dispose());
+				throw Object.assign(new Error("plan host lost"), { name: "PlanHostLostError" });
+			}
 			const resolved: PostgresqlResolvedQuery = {
 				statement: "SELECT 1",
 				readOnly: true,
@@ -180,7 +192,7 @@ async function harness(
 			admitted.set(run({ runId: "run:answered" }));
 			await settle();
 			if (!calls.includes("client.query")) throw new Error("the query did not start");
-			return { reply: replyQuery, failReply: failQuery };
+			return { reply: replyQuery, failReply: failQuery, failErrorType: "ConnectionResetError" };
 		},
 		allOutcomes: () => outcomes,
 		canceledRuns: () => ({
@@ -200,6 +212,7 @@ async function harness(
 	};
 	return {
 		built,
+		planDisposing: () => planDisposing,
 		outcomes,
 		admitted,
 		replyQuery,
@@ -300,4 +313,18 @@ it("postgresql-tool-provider: a query that answers after the bound expired, whil
 	expect(await disposing).toEqual(["in-flight work", "driver.close"]);
 	expect(outcomes).toHaveLength(1);
 	expect(statuses.map((status) => status.status)).toEqual(["requested", "started", "canceled"]);
+});
+
+it("postgresql-tool-provider: a plan host error once the close aborted the run ends it canceled once, naming the error's kind (D201 (2))", async () => {
+	const { outcomes, admitted, planDisposing } = await harness({ disposeThenThrowInPlan: true });
+	admitted.set(run({ runId: "run:plan-dispose" }));
+	await settle();
+	await planDisposing();
+	expect(outcomes).toEqual([
+		expect.objectContaining({
+			kind: "canceled",
+			reason: "runtime-disposed",
+			metadata: expect.objectContaining({ errorType: "PlanHostLostError" }),
+		}),
+	]);
 });

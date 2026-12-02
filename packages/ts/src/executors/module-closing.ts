@@ -87,6 +87,15 @@ export interface ModuleClosing {
 
 /** The name an expired or failed in-flight wait reports. */
 export const IN_FLIGHT_STEP = "in-flight work";
+
+/**
+ * The kind of an error a driver threw, as a canceled record's `metadata.errorType` carries it
+ * (graphrefly-ts:D201 (2)): the error's name, or its typeof when it is not an Error. The message is
+ * not carried, since it may hold host, SQL or driver detail. @internal
+ */
+export function driverErrorType(error: unknown): string {
+	return error instanceof Error ? error.name : typeof error;
+}
 const INPUT_STEP = "input unsubscribe";
 
 /** Builds a module's closing flow. @internal */

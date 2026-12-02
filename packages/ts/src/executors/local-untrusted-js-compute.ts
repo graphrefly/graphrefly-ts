@@ -23,7 +23,7 @@ import type {
 	ToolProviderRunAdmission,
 } from "../orchestration/index.js";
 import { buildToolProviderExecutorOutcome } from "../orchestration/index.js";
-import { moduleClosing } from "./module-closing.js";
+import { driverErrorType, moduleClosing } from "./module-closing.js";
 
 export const LOCAL_UNTRUSTED_JS_COMPUTE_COMPATIBILITY =
 	"graphrefly-local-untrusted-js-compute-v1" as const;
@@ -563,6 +563,8 @@ export function localUntrustedJsComputeRuntime(
 		// Whether the attempt reached its driver: one the close's abort stopped before that has
 		// nothing to clean up.
 		let driverCalled = false;
+		// The kind of the error the attempt's driver work threw, when it threw (graphrefly-ts:D201 (2)).
+		let thrownErrorType: string | undefined;
 		try {
 			emitLifecycle(record, "loading-material");
 			const material = await opts.loadMaterial(
@@ -598,7 +600,8 @@ export function localUntrustedJsComputeRuntime(
 				signal: record.abortController.signal,
 				now,
 			});
-		} catch {
+		} catch (error: unknown) {
+			if (driverCalled) thrownErrorType = driverErrorType(error);
 			driverOutcome = record.cancelled
 				? driverCalled
 					? unansweredCancellation
@@ -616,22 +619,32 @@ export function localUntrustedJsComputeRuntime(
 		}
 		// Open or closing, an attempt ends with what its driver answered (graphrefly-ts:D199 (1)): its
 		// result or timeout; once the close has aborted it, a failure is the abort's and ends it
-		// canceled, with the cleanup evidence the driver gave.
+		// canceled, with the cleanup evidence the driver gave. A canceled record made from a thrown
+		// error or a failed answer names its kind: the error's name, or the answer's code
+		// (graphrefly-ts:D201 (2)).
+		if (closing.closing && driverOutcome.outcome === "failed") {
+			settle(
+				record,
+				Object.freeze({
+					outcome: "canceled",
+					code: "local-untrusted-js-compute-canceled",
+					cleanup: driverOutcome.cleanup,
+				}),
+				thrownErrorType ?? driverOutcome.code,
+			);
+			return;
+		}
 		settle(
 			record,
-			closing.closing && driverOutcome.outcome === "failed"
-				? Object.freeze({
-						outcome: "canceled",
-						code: "local-untrusted-js-compute-canceled",
-						cleanup: driverOutcome.cleanup,
-					})
-				: driverOutcome,
+			driverOutcome,
+			driverOutcome.outcome === "canceled" ? thrownErrorType : undefined,
 		);
 	};
 	/** Settles one attempt: its usage, outcome, run status, cleanup and lifecycle. */
 	const settle = (
 		record: LocalUntrustedJsComputeActiveAttempt,
 		driverOutcome: LocalUntrustedJsComputeDriverOutcome,
+		errorType?: string,
 	) => {
 		record.settled = true;
 		emitLifecycle(record, "cleaning");
@@ -691,6 +704,7 @@ export function localUntrustedJsComputeRuntime(
 					epoch: record.args.epoch,
 					runAdmissionId: record.admission.admissionId,
 					cleanup: driverOutcome.cleanup,
+					...(errorType === undefined ? {} : { errorType }),
 				},
 			};
 			outcome =

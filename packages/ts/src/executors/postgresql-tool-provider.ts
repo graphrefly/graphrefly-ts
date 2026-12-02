@@ -26,7 +26,7 @@ import type {
 	ToolProviderCatalog,
 	ToolProviderCatalogEntry,
 } from "../orchestration/index.js";
-import { IN_FLIGHT_STEP, moduleClosing } from "./module-closing.js";
+import { driverErrorType, IN_FLIGHT_STEP, moduleClosing } from "./module-closing.js";
 
 export interface PostgresqlCoordinate {
 	readonly id: string;
@@ -695,6 +695,9 @@ export function postgresqlToolProviderRuntime(
 			adapterVersion: opts.adapterVersion,
 			driverCompatibility: opts.driverCompatibility,
 		});
+		// A close begun before the run's work starts refuses it (closing.start runs nothing); one
+		// begun from inside the work (a host callback that disposes) lets the work end the run.
+		const refused = closing.closing;
 		closing.start(
 			async () => {
 				try {
@@ -724,7 +727,7 @@ export function postgresqlToolProviderRuntime(
 		);
 		// A dispose reached from a subscriber of the "started" status refuses the run's work: the
 		// close stopped it before it began, so it ends canceled at once (graphrefly-ts:D199 (1)).
-		if (closing.closing && active.get(request.runId) === run) {
+		if (refused && active.get(request.runId) === run) {
 			active.delete(request.runId);
 			publishOutcome(
 				run,
@@ -1020,7 +1023,9 @@ async function runQuery(
 		return resultOutcome(run, args, raw, opts, limits, executorId, profileId);
 	} catch (error: unknown) {
 		if (run.controller.signal.aborted)
-			return canceledOrTimeout(run, opts, executorId, profileId, limits.statementTimeoutMs);
+			return canceledOrTimeout(run, opts, executorId, profileId, limits.statementTimeoutMs, {
+				error,
+			});
 		const classified = classifyError(error);
 		return failureOutcome(
 			run,
@@ -1178,24 +1183,38 @@ function failureOutcome(
 	});
 }
 
+/**
+ * A run its abort ended: its timeout when its own timer fired, canceled otherwise, naming the kind
+ * of the error the aborted work threw, when one did (graphrefly-ts:D201 (2)).
+ */
 function canceledOrTimeout(
 	run: ActiveRun,
 	opts: PostgresqlToolProviderRuntimeOptions,
 	executorId: string,
 	profileId: string,
 	timeoutMs: number,
+	failure?: { readonly error: unknown },
 ): ExecutorOutcome<PostgresqlQueryToolResult> {
+	const base = outcomeBase(run, opts, executorId, profileId);
 	return run.cancelKind === "timeout"
 		? Object.freeze({
-				...outcomeBase(run, opts, executorId, profileId),
+				...base,
 				kind: "timeout",
 				timeoutMs,
 				retryable: true,
 			})
 		: Object.freeze({
-				...outcomeBase(run, opts, executorId, profileId),
+				...base,
 				kind: "canceled",
 				reason: run.cancelKind === "user" ? "admitted-user-cancellation" : "runtime-disposed",
+				...(failure === undefined
+					? {}
+					: {
+							metadata: Object.freeze({
+								...base.metadata,
+								errorType: driverErrorType(failure.error),
+							}),
+						}),
 			});
 }
 

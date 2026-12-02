@@ -50,6 +50,11 @@ export interface InFlight {
 	abortReply?(): void;
 	/** Ends the work with a driver error that is not an abort error. */
 	failReply?(): void;
+	/**
+	 * With {@link failReply}: the errorType the canceled record carries for that error, the error's
+	 * name or the failed answer's code (graphrefly-ts:D201 (2)).
+	 */
+	readonly failErrorType?: string;
 }
 
 export interface Built {
@@ -416,6 +421,15 @@ export function closingSuite(harness: ClosingHarness): void {
 					expect(seen).toEqual([]);
 					expect(released(built)).toBe(true);
 					expect(built.allOutcomes!().slice(before)).toEqual([expect.objectContaining({ kind })]);
+					// A canceled record made from the driver's error names the error's kind, with no
+					// issue and no message (D201 (2)).
+					if (kind === "canceled") {
+						expect(work.failErrorType).toEqual(expect.any(String));
+						const outcome = built.allOutcomes!().slice(before)[0] as {
+							metadata?: Record<string, unknown>;
+						};
+						expect(outcome.metadata?.errorType).toBe(work.failErrorType);
+					}
 				},
 			);
 
