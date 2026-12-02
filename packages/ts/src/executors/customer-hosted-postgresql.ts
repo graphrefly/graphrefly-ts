@@ -269,6 +269,13 @@ export interface CustomerHostedPostgresqlControlStoreDriver {
 		sessionEpoch: string,
 		nowMs: number,
 	): Promise<readonly CustomerHostedPostgresqlLifecycleFact[]>;
+	/**
+	 * Expires every claimed lease past its time, in the whole table (every runtime's, an earlier
+	 * process's), and returns one fact per lease it expired. Each fact must carry the state
+	 * `expired` and the lease's run coordinates with its fencing token advanced; the runtime refuses
+	 * any other fact with an issue (graphrefly-ts:D199 (3)) and records a fact for a lease it does not
+	 * hold as returned (D199 (2)). The store returns each expired lease once.
+	 */
 	expire(nowMs: number): Promise<readonly CustomerHostedPostgresqlLifecycleFact[]>;
 	close(): void | Promise<void>;
 }
@@ -1304,8 +1311,10 @@ export function customerHostedPostgresqlRuntime(
 						);
 					}
 				}
-				if (held && !closing.closing) await stopCustomerHostedWorkerOnDisconnect(opts.workerDriver);
+				// The facts are recorded before the worker is stopped: the store committed them and will
+				// not return them again, so a failing stop must not lose them.
 				for (const f of valid) emitLife(f);
+				if (held && !closing.closing) await stopCustomerHostedWorkerOnDisconnect(opts.workerDriver);
 				if (invalid !== undefined) throw invalid;
 			})();
 			closing.track(work);

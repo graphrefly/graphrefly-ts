@@ -72,6 +72,8 @@ interface Harness {
 	readonly outcomes: ExecutorOutcome[];
 	readonly admitted: { set(value: ToolProviderAdapterRunRequested): void };
 	readonly replyQuery: () => void;
+	readonly statuses: { status: string }[];
+	readonly runStatus: Node<unknown>;
 }
 
 async function harness(
@@ -176,7 +178,14 @@ async function harness(
 		},
 		issueState: runtime.issues as unknown as { complete(): void },
 	};
-	return { built, outcomes, admitted, replyQuery };
+	return {
+		built,
+		outcomes,
+		admitted,
+		replyQuery,
+		statuses,
+		runStatus: runtime.runStatus as Node<unknown>,
+	};
 }
 
 closingSuite({
@@ -206,4 +215,44 @@ it("postgresql-tool-provider: a run timer that fires once closing began publishe
 	expect(outcomes).toEqual([
 		expect.objectContaining({ kind: "canceled", reason: "runtime-disposed" }),
 	]);
+});
+
+it("postgresql-tool-provider: a run whose own timer fired before closing began ends with its timeout (D199 (1))", async () => {
+	const { built, outcomes, admitted, replyQuery } = await harness({ statementTimeoutMs: 20 });
+	admitted.set(run({ runId: "run:timed-out" }));
+	await settle();
+	expect(built.calls).toContain("client.query");
+	// The statement timer fires while the query is held, before the dispose.
+	await new Promise<void>((resolve) => setTimeout(resolve, 40));
+	const disposing = Promise.resolve(built.dispose()).then(
+		() => "resolved",
+		(error: unknown) => error,
+	);
+	await settle();
+	replyQuery();
+	expect(await disposing).toBe("resolved");
+	expect(outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
+});
+
+it("postgresql-tool-provider: a dispose made by a subscriber of the run's started status ends that run canceled (D199 (1))", async () => {
+	const { built, outcomes, statuses, admitted, runStatus } = await harness();
+	let disposing: Promise<unknown> | undefined;
+	const target = runStatus as unknown as { set(value: { status: string }): void };
+	const set = target.set.bind(target);
+	target.set = (value) => {
+		set(value);
+		if (value.status === "started" && disposing === undefined)
+			disposing = Promise.resolve(built.dispose()).then(
+				() => "resolved",
+				(error: unknown) => error,
+			);
+	};
+	admitted.set(run({ runId: "run:reentrant" }));
+	await settle();
+	expect(await disposing).toBe("resolved");
+	expect(built.calls).not.toContain("client.query");
+	expect(outcomes).toEqual([
+		expect.objectContaining({ kind: "canceled", reason: "runtime-disposed" }),
+	]);
+	expect(statuses.map((status) => status.status)).toEqual(["requested", "started", "canceled"]);
 });

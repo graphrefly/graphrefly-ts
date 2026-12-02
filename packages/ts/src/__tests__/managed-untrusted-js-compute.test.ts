@@ -2361,7 +2361,7 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		}
 	});
 
-	it("deduplicates timeout kill against dispose and suppresses late timeout truth", async () => {
+	it("deduplicates timeout kill against dispose; the attempt ends once, with its own timeout", async () => {
 		const g = graph({ name: "managed-js-compute-timeout-dispose-race" });
 		const inputs = g.node<ToolProviderAdapterInput<ManagedUntrustedJsComputeArguments>>([], null);
 		const admitted = g.node<ToolProviderAdapterRunRequested>([], null);
@@ -2413,9 +2413,9 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		expect(events).toEqual(["kill-start", "kill-end", "destroy"]);
 		expect(events.filter((event) => event === "kill-start")).toHaveLength(1);
 		expect(events.filter((event) => event === "destroy")).toHaveLength(1);
-		// The dispose stopped the attempt before its timeout was published: it ends canceled, as
-		// the close's expired bound marks it (graphrefly-ts:D199 (1)), and no timeout is written.
-		expect(outcomes).toEqual([expect.objectContaining({ kind: "canceled" })]);
+		// The attempt's own timeout fired before the dispose: the close ends it with that timeout,
+		// written once when closing begins (graphrefly-ts:D199 (1)), not canceled.
+		expect(outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
 		stopCollecting();
 		await runtime.dispose();
 	});

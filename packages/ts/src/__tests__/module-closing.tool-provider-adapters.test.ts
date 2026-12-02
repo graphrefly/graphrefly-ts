@@ -4,6 +4,7 @@
  * closing flow (graphrefly-ts:D195) and ends every run its close stops canceled
  * (graphrefly-ts:D199 (1)).
  */
+import { describe, expect, it } from "vitest";
 import type { DataIssue } from "../data/index.js";
 import {
 	type HttpToolArguments,
@@ -37,10 +38,15 @@ function readyInput(id: string, url: string): ToolProviderAdapterInput<HttpToolA
 	} as ToolProviderAdapterInput<HttpToolArguments>;
 }
 
-async function build(opts: BuildOptions = {}): Promise<Built> {
+interface HttpBuilt extends Built {
+	readonly outcomes: ExecutorOutcome[];
+	readonly statuses: { status: string }[];
+}
+
+async function build(opts: BuildOptions & { timeoutMs?: number } = {}): Promise<HttpBuilt> {
 	const g = graph();
 	const calls: string[] = [];
-	const held: Array<() => void> = [];
+	const held: Array<{ resolve(): void; abort(): void }> = [];
 	let hold = false;
 	const inputs = g.node<ToolProviderAdapterInput<HttpToolArguments>>([], null, { name: "inputs" });
 	// The suite's input stands beside the module's first subscribed input: the module subscribes
@@ -76,8 +82,15 @@ async function build(opts: BuildOptions = {}): Promise<Built> {
 			calls.push("driver.fetch");
 			if (!hold) return respond(request.url);
 			// Waits on the host's reply, ignoring the abort signal.
-			return new Promise((resolve) => {
-				held.push(() => resolve(respond(request.url)));
+			return new Promise((resolve, reject) => {
+				held.push({
+					resolve: () => resolve(respond(request.url)),
+					abort: () => {
+						const error = new Error("aborted");
+						error.name = "AbortError";
+						reject(error);
+					},
+				});
 			});
 		},
 	};
@@ -85,6 +98,7 @@ async function build(opts: BuildOptions = {}): Promise<Built> {
 		name: NAME,
 		inputs,
 		allowedOrigins: [ORIGIN],
+		...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
 		driver,
 		now: () => 123,
 	});
@@ -101,6 +115,8 @@ async function build(opts: BuildOptions = {}): Promise<Built> {
 	};
 	return {
 		g,
+		outcomes,
+		statuses,
 		dispose: () => runtime.dispose(),
 		memberId: `${NAME}/issues`,
 		member: runtime.issues as Node<unknown>,
@@ -117,8 +133,12 @@ async function build(opts: BuildOptions = {}): Promise<Built> {
 			if (!calls.includes("driver.fetch")) throw new Error("the in-flight work did not start");
 			return {
 				reply: () =>
-					held.splice(0).forEach((reply) => {
-						reply();
+					held.splice(0).forEach((fetch) => {
+						fetch.resolve();
+					}),
+				abortReply: () =>
+					held.splice(0).forEach((fetch) => {
+						fetch.abort();
 					}),
 			};
 		},
@@ -145,4 +165,28 @@ closingSuite({
 		"hung store":
 			"no store: the runtime keeps no store; its run records are in-memory maps dropped when the close ends",
 	},
+});
+
+describe("http-tool-provider-runtime: what a run the close stops ends with (graphrefly-ts:D199 (1))", () => {
+	it("a fetch that answers with a response once closing has begun keeps that response", async () => {
+		const built = await build();
+		const work = await built.inFlight!();
+		const disposing = built.dispose();
+		await settle();
+		work.reply();
+		await disposing;
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "result" })]);
+		expect(built.statuses.map((status) => status.status)).not.toContain("canceled");
+	});
+
+	it("a fetch whose own timer fired before closing began ends with its timeout", async () => {
+		const built = await build({ timeoutMs: 20 });
+		const work = await built.inFlight!();
+		await new Promise<void>((resolve) => setTimeout(resolve, 40));
+		const disposing = built.dispose();
+		await settle();
+		work.abortReply!();
+		await disposing;
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
+	});
 });

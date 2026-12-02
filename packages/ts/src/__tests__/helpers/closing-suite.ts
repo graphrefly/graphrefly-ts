@@ -41,6 +41,11 @@ export interface BuildOptions {
 export interface InFlight {
 	/** Delivers the reply the work waits on. */
 	reply(): void;
+	/**
+	 * Ends the work the way a driver that honours the close's abort does (rejects with an abort
+	 * error). Absent when {@link reply} already ends it that way once the close has aborted it.
+	 */
+	abortReply?(): void;
 }
 
 export interface Built {
@@ -332,6 +337,12 @@ export function closingSuite(harness: ClosingHarness): void {
 				expect(built.issues.map((issue) => issue.code)).toContain("dispose-timed-out");
 				if (built.canceledMarks !== undefined)
 					expect(built.canceledMarks().length).toBeGreaterThan(0);
+				// A module whose runs end with an outcome and a run status writes both (D199 (1)).
+				if (built.canceledRuns !== undefined) {
+					const runs = built.canceledRuns();
+					expect(runs.outcomes.length).toBeGreaterThan(0);
+					expect(runs.statuses.length).toBe(runs.outcomes.length);
+				}
 			},
 		);
 
@@ -343,7 +354,7 @@ export function closingSuite(harness: ClosingHarness): void {
 				const seen = await unhandled(async () => {
 					const disposing = disposeResult(built);
 					await settle();
-					work.reply();
+					(work.abortReply ?? work.reply)();
 					expect(await disposing).toBe("resolved");
 				});
 				expect(seen).toEqual([]);
@@ -355,6 +366,11 @@ export function closingSuite(harness: ClosingHarness): void {
 				const runs = built.canceledRuns!();
 				expect(runs.outcomes.length).toBeGreaterThan(0);
 				expect(runs.statuses.length).toBe(runs.outcomes.length);
+				// One of each per run: no run is marked twice.
+				const ids = runs.outcomes.map((outcome) => (outcome as { outcomeId?: string }).outcomeId);
+				expect(new Set(ids).size).toBe(ids.length);
+				const runIds = runs.statuses.map((status) => (status as { runId?: string }).runId);
+				expect(new Set(runIds).size).toBe(runIds.length);
 			},
 		);
 

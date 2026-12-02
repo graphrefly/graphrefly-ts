@@ -56,6 +56,7 @@ function loggedDriver(calls: string[]) {
 	const prepare = gate();
 	const create = gate();
 	const kill = gate();
+	const cleanup = gate();
 	const failures = { cleanup: false };
 	const driver: LocalContainerPostgresqlDriver = {
 		compatibility: LOCAL_CONTAINER_POSTGRESQL_COMPATIBILITY,
@@ -85,18 +86,26 @@ function loggedDriver(calls: string[]) {
 		remove() {
 			calls.push("driver.remove");
 		},
-		cleanup() {
+		async cleanup() {
 			calls.push("driver.cleanup");
+			await cleanup.wait();
 			if (failures.cleanup) throw new Error("cleanup failure");
 		},
 	};
-	return { driver, prepare, create, kill, failures };
+	return { driver, prepare, create, kill, cleanup, failures };
 }
 
-async function build(opts: BuildOptions = {}): Promise<Built> {
+interface ContainerBuilt extends Built {
+	readonly outcomes: ExecutorOutcome[];
+	readonly statuses: { status: string }[];
+	readonly cleanupGate: ReturnType<typeof gate>;
+	admit(): void;
+}
+
+async function build(opts: BuildOptions = {}): Promise<ContainerBuilt> {
 	const g = graph();
 	const calls: string[] = [];
-	const { driver, prepare, kill, failures } = loggedDriver(calls);
+	const { driver, prepare, kill, cleanup, failures } = loggedDriver(calls);
 	const inputs = g.node([], null, { name: "inputs" });
 	const manifests = g.node<LocalContainerPostgresqlManifest>([], null, { name: "manifests" });
 	const postures = g.node<LocalContainerPostgresqlReadiness>([], null, { name: "postures" });
@@ -123,6 +132,10 @@ async function build(opts: BuildOptions = {}): Promise<Built> {
 	let admittedOnce = false;
 	return {
 		g,
+		outcomes,
+		statuses,
+		cleanupGate: cleanup,
+		admit: () => admitted.set(run()),
 		dispose: () => runtime.dispose(),
 		memberId: "container/issues",
 		member: runtime.issues as Node<unknown>,
@@ -316,4 +329,21 @@ describe("local-container-postgresql: a late driver reply after the dispose's ab
 		expect(calls).not.toContain("driver.start");
 		expect(calls.filter((call) => call === "driver.remove")).toEqual(["driver.remove"]);
 	});
+});
+
+it("local-container-postgresql: a run whose container exited before closing began keeps its own outcome (D199 (1))", async () => {
+	const built = await build();
+	built.cleanupGate.hold();
+	built.admit();
+	await turns();
+	expect(built.calls).toContain("driver.wait");
+	expect(built.calls.at(-1)).toBe("driver.cleanup");
+	const disposing = built.dispose();
+	await turns();
+	built.cleanupGate.release();
+	await disposing;
+	expect(built.outcomes).toEqual([expect.objectContaining({ kind: "result" })]);
+	expect(built.statuses.map((status) => status.status)).not.toContain("canceled");
+	// The close did not stop a container that had already exited.
+	expect(built.calls).not.toContain("driver.stop");
 });

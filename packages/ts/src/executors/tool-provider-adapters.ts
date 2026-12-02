@@ -204,8 +204,9 @@ export interface HttpToolProviderRuntimeBundle {
 	readonly audit: Node<AgentRuntimeAuditRecord>;
 	/**
 	 * Closes the runtime through the shared closing flow (graphrefly-ts:D195): stops its inputs,
-	 * aborts every running fetch and waits for it, bounded by `closeStepBoundMs`, ends each run it
-	 * stopped canceled (`runtime-disposed`, graphrefly-ts:D199 (1)), and releases its group, which
+	 * aborts every running fetch and waits for it, bounded by `closeStepBoundMs`, ends each run its
+	 * abort stopped canceled (`runtime-disposed`; a fetch that answered anyway keeps its answer,
+	 * graphrefly-ts:D199 (1)), and releases its group, which
 	 * ends its states. Rejects with `ReleaseRefusedError` when a holder keeps the group (a later
 	 * call retries only the release) and with `DisposeTimedOutError` when the bound expired.
 	 */
@@ -218,6 +219,8 @@ interface HttpRun {
 	readonly input: ToolProviderAdapterInput<HttpToolArguments>;
 	readonly request: ToolProviderAdapterRunRequested;
 	readonly timeout: ReturnType<typeof setTimeout>;
+	/** True once the run's own timer aborted its fetch. */
+	timedOut: boolean;
 	settled: boolean;
 }
 
@@ -746,9 +749,9 @@ export function httpToolProviderRuntime(
 
 	// The shared closing flow (graphrefly-ts:D195): its signal replaces a disposed flag. The runtime
 	// has no transport or store, and its driver no close: the close's work is each running fetch,
-	// aborted when closing begins and waited for, bounded. Every run the close stops ends canceled
-	// (`runtime-disposed`), whether its fetch settles within the bound or the bound expires first
-	// (graphrefly-ts:D199 (1)).
+	// aborted when closing begins and waited for, bounded. A run whose fetch the abort ended, or
+	// still running when the bound expires, ends canceled (`runtime-disposed`); one whose fetch
+	// answered anyway keeps that answer (graphrefly-ts:D199 (1)).
 	const closing = moduleClosing({
 		group: topology,
 		name,
@@ -859,7 +862,11 @@ export function httpToolProviderRuntime(
 			controller,
 			input,
 			request,
-			timeout: setTimeout(() => controller.abort(), config.timeoutMs),
+			timeout: setTimeout(() => {
+				run.timedOut = true;
+				controller.abort();
+			}, config.timeoutMs),
+			timedOut: false,
 			settled: false,
 		};
 		active.add(run);
@@ -871,13 +878,10 @@ export function httpToolProviderRuntime(
 			method: prepared.request.method,
 			origin: new URL(prepared.request.url).origin,
 		});
-		// The fetch is in-flight work the close waits for. Once closing has begun it ends canceled,
-		// whatever the driver answered (graphrefly-ts:D199 (1)).
+		// The fetch is in-flight work the close waits for. Open or closing, a run ends with what its
+		// fetch reached (graphrefly-ts:D199 (1)): its response, its failure, its own timeout, and
+		// canceled when the close's abort ended it.
 		const settle = (result: () => ToolProviderAdapterRunResult<HttpToolResult>) => {
-			if (closing.closing) {
-				stoppedByClose(run);
-				return;
-			}
 			clearTimeout(run.timeout);
 			active.delete(run);
 			if (run.settled) return;
@@ -887,7 +891,10 @@ export function httpToolProviderRuntime(
 		closing.track(
 			Promise.resolve(driver.fetch({ ...prepared.request, signal: controller.signal })).then(
 				(response) => settle(() => httpResponseResult(prepared.request, response, config)),
-				(error: unknown) => settle(() => httpErrorResult(error, config)),
+				(error: unknown) =>
+					closing.closing && !run.timedOut && isAbortError(error)
+						? stoppedByClose(run)
+						: settle(() => httpErrorResult(error, config)),
 			),
 		);
 	}
@@ -1622,6 +1629,10 @@ function httpBodyArtifact(
 			sizeEvidence(result.bodyBytes, "adapter-measured-http-response-body", undefined),
 		]),
 	} satisfies ExecutorArtifactMaterial<string>);
+}
+
+function isAbortError(error: unknown): boolean {
+	return error instanceof Error && error.name === "AbortError";
 }
 
 function httpErrorResult(

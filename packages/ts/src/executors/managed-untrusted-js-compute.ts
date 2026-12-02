@@ -625,10 +625,28 @@ export function managedUntrustedJsComputeRuntime(
 	let closingRecords: readonly Active[] = [];
 	const unsettledAllocation = (record: Active) =>
 		record.allocationPromise !== undefined && !record.allocationSettled;
-	// Marks an attempt the close stopped canceled, as a cancellation would (graphrefly-ts:D199 (1)).
+	// Ends an attempt the close stopped (graphrefly-ts:D199 (1)): with its timeout when its own
+	// timeout fired before closing began, canceled as a cancellation would be otherwise. The close
+	// kills its sandbox and stops waiting for its driver, so no later answer is recorded.
 	const markStoppedByClose = (record: Active) => {
 		if (record.settled) return;
 		record.settled = true;
+		if (record.timedOut) {
+			emit(
+				outcomes,
+				outcome(record, {
+					outcome: "timeout",
+					issue: {
+						kind: "issue",
+						code: "managed-untrusted-js-compute-timeout",
+						message: "Managed untrusted JS compute timed out.",
+						severity: "error",
+					},
+				}),
+			);
+			emit(runStatus, status(record.request, "timeout", "managed-untrusted-js-compute-timeout"));
+			return;
+		}
 		emit(
 			outcomes,
 			outcome(record, {

@@ -504,17 +504,6 @@ export function localUntrustedJsComputeRuntime(
 		code: "local-untrusted-js-compute-canceled-before-allocation",
 		cleanup: "succeeded",
 	});
-	// What an attempt the close stopped after its driver answered settles with.
-	const stoppedByClose = (
-		driverOutcome: LocalUntrustedJsComputeDriverOutcome,
-	): LocalUntrustedJsComputeDriverOutcome =>
-		driverOutcome.outcome === "canceled"
-			? driverOutcome
-			: Object.freeze({
-					outcome: "canceled",
-					code: "local-untrusted-js-compute-canceled",
-					cleanup: driverOutcome.cleanup,
-				});
 	// What a canceled attempt whose driver did not answer settles with.
 	const unansweredCancellation: LocalUntrustedJsComputeDriverOutcome = Object.freeze({
 		outcome: "canceled",
@@ -523,10 +512,11 @@ export function localUntrustedJsComputeRuntime(
 	});
 	// The shared closing flow (graphrefly-ts:D195): its signal replaces a disposed flag. The module
 	// has no transport or store to close: each attempt's driver owns its own cleanup, inside the
-	// bounded in-flight wait. Closing aborts every running attempt, and each ends canceled
-	// (graphrefly-ts:D199 (1)): when it ends within the wait's bound, with its driver's cleanup
-	// evidence; when the bound expires first, the way a canceled attempt whose driver did not answer
-	// is, with unverifiable cleanup. Either way it gets a `canceled` outcome and run status.
+	// bounded in-flight wait. Closing aborts every running attempt, and each ends with one outcome
+	// and run status (graphrefly-ts:D199 (1)): within the wait's bound, with what its driver answered
+	// (canceled when it honoured the abort, canceled before allocation when the close stopped it
+	// before its driver call); when the bound expires first, canceled the way an attempt whose driver
+	// did not answer is, with unverifiable cleanup.
 	const closing = moduleClosing({
 		group,
 		name,
@@ -570,6 +560,9 @@ export function localUntrustedJsComputeRuntime(
 	};
 	const execute = async (record: LocalUntrustedJsComputeActiveAttempt) => {
 		let driverOutcome: LocalUntrustedJsComputeDriverOutcome;
+		// Whether the attempt reached its driver: one the close's abort stopped before that has
+		// nothing to clean up.
+		let driverCalled = false;
 		try {
 			emitLifecycle(record, "loading-material");
 			const material = await opts.loadMaterial(
@@ -592,6 +585,7 @@ export function localUntrustedJsComputeRuntime(
 			}
 			emitLifecycle(record, "running");
 			emitStatus(record.request, "started");
+			driverCalled = true;
 			driverOutcome = await runLocalUntrustedJsComputeAttempt({
 				manifest: record.manifest,
 				readiness: record.readiness,
@@ -606,7 +600,9 @@ export function localUntrustedJsComputeRuntime(
 			});
 		} catch {
 			driverOutcome = record.cancelled
-				? unansweredCancellation
+				? driverCalled
+					? unansweredCancellation
+					: canceledBeforeAllocation
 				: Object.freeze({
 						outcome: "failed",
 						code: "local-untrusted-js-compute-runtime-failed",
@@ -618,9 +614,9 @@ export function localUntrustedJsComputeRuntime(
 			active.delete(runtimeAttemptKey(record.request));
 			return;
 		}
-		// An attempt that ends once closing has begun ends canceled, with the cleanup evidence its
-		// driver gave, whatever else the driver answered (graphrefly-ts:D199 (1)).
-		settle(record, closing.closing ? stoppedByClose(driverOutcome) : driverOutcome);
+		// Open or closing, an attempt ends with what its driver answered (graphrefly-ts:D199 (1)):
+		// canceled when it honoured the close's abort, its result, failure or timeout otherwise.
+		settle(record, driverOutcome);
 	};
 	/** Settles one attempt: its usage, outcome, run status, cleanup and lifecycle. */
 	const settle = (

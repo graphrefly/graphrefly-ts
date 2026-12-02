@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import {
 	MANAGED_CLOUD_POSTGRESQL_PROTOCOL,
 	type ManagedCloudPostgresqlAuthorizationRecheckDriver,
+	type ManagedCloudPostgresqlCancellationRequested,
 	type ManagedCloudPostgresqlManifest,
 	type ManagedCloudPostgresqlReadiness,
 	type ManagedCloudPostgresqlSqlClient,
@@ -71,7 +72,10 @@ class HeldStore extends Store {
 /** A runtime started on the store, with no lease of its own; the closing bound is 30 ms. */
 async function started(
 	store: HeldStore,
-	opts: { authorizationRecheck?: ManagedCloudPostgresqlAuthorizationRecheckDriver } = {},
+	opts: {
+		authorizationRecheck?: ManagedCloudPostgresqlAuthorizationRecheckDriver;
+		transport?: Transport;
+	} = {},
 ) {
 	const g = graph();
 	const inputs = g.node([], null);
@@ -79,7 +83,7 @@ async function started(
 	const manifests = g.node<ManagedCloudPostgresqlManifest>([], null);
 	const postures = g.node<ManagedCloudPostgresqlReadiness>([], null);
 	const cancels = g.node<unknown>([], null);
-	const transport = new Transport();
+	const transport = opts.transport ?? new Transport();
 	transport.close = async () => {
 		store.log.push("transport.close");
 	};
@@ -105,7 +109,10 @@ async function started(
 /** A runtime with one claimed lease; the closing bound is 30 ms. */
 async function claimed(
 	store: HeldStore,
-	opts: { authorizationRecheck?: ManagedCloudPostgresqlAuthorizationRecheckDriver } = {},
+	opts: {
+		authorizationRecheck?: ManagedCloudPostgresqlAuthorizationRecheckDriver;
+		transport?: Transport;
+	} = {},
 ) {
 	const { g, runtime, transport, cancels, admitted } = await started(store, opts);
 	admitted.set(run());
@@ -668,5 +675,93 @@ describe("D199 (4): the PostgreSQL control store lists pending cancellations", (
 			"cancellation->>'workerId'=worker_id",
 		])
 			expect(sql).toContain(filter);
+	});
+});
+
+describe("D199: two runtimes on one table, and the next start", () => {
+	/** A store whose expire() answers at once with the expiry of lease:1. */
+	class Answering extends HeldStore {
+		override async expire() {
+			return [{ ...lifecycle("expired"), fencingToken: 2 }];
+		}
+	}
+
+	/** A transport that holds only the worker sessions given; a send to any other throws. */
+	class Sessions extends Transport {
+		constructor(readonly held: ReadonlySet<string>) {
+			super();
+		}
+		override async send(
+			workerId: string,
+			epoch: string,
+			message: Parameters<Transport["send"]>[2],
+		): Promise<void> {
+			if (!this.held.has(`${workerId}:${epoch}`))
+				throw new TypeError("No authenticated current WSS session.");
+			return super.send(workerId, epoch, message);
+		}
+	}
+
+	it("redelivery sends each pending cancellation its own transport can, and names each it cannot (D199 (4))", async () => {
+		const store = new HeldStore();
+		// The table holds a pending cancellation whose worker session another runtime holds, listed
+		// first, and one whose session this runtime's transport holds.
+		store.pending.set("cancel:elsewhere", {
+			...(cancellation as unknown as ManagedCloudPostgresqlCancellationRequested),
+			cancellationId: "cancel:elsewhere",
+			workerId: "worker:elsewhere",
+		});
+		store.pending.set(
+			"cancel:1",
+			cancellation as unknown as ManagedCloudPostgresqlCancellationRequested,
+		);
+		const transport = new Sessions(new Set(["worker:1:epoch:worker:1"]));
+		const { runtime } = await started(store, { transport });
+		const issues: { code: string }[] = [];
+		spyWrites(runtime.issues as unknown as Node<{ code: string }>, issues);
+		await expect(runtime.redeliverPendingCancellations()).resolves.toBeUndefined();
+		expect(transport.sent).toEqual([
+			expect.objectContaining({ kind: "cancel", cancellationId: "cancel:1" }),
+		]);
+		expect(issues.map((i) => i.code)).toEqual(["managed-cloud-cancellation-redelivery-unsent"]);
+		// The one it could not send stays pending in the store.
+		expect([...store.pending.keys()]).toContain("cancel:elsewhere");
+		await runtime.dispose();
+	});
+
+	it("after a restart, the next runtime records the expiry of a lease the earlier one granted (D199 (2))", async () => {
+		const store = new Answering();
+		const first = await claimed(store);
+		await first.runtime.dispose();
+		const next = await started(store);
+		const facts: { state: string; runId?: string; leaseId?: string }[] = [];
+		spyWrites(
+			next.runtime.lifecycle as unknown as Node<{
+				state: string;
+				runId?: string;
+				leaseId?: string;
+			}>,
+			facts,
+		);
+		await expect(next.runtime.expire()).resolves.toBeUndefined();
+		expect(facts).toEqual([
+			expect.objectContaining({ state: "expired", runId: "run:1", leaseId: "lease:1" }),
+		]);
+		await next.runtime.dispose();
+	});
+
+	it("two runtimes on one table: the one whose expire() the store answered records the other's lease expiry", async () => {
+		const store = new Answering();
+		const holder = await claimed(store);
+		const other = await started(store);
+		const facts: { state: string; runId?: string }[] = [];
+		spyWrites(other.runtime.lifecycle as unknown as Node<{ state: string; runId?: string }>, facts);
+		const issues: { code: string }[] = [];
+		spyWrites(other.runtime.issues as unknown as Node<{ code: string }>, issues);
+		await expect(other.runtime.expire()).resolves.toBeUndefined();
+		expect(facts).toEqual([expect.objectContaining({ state: "expired", runId: "run:1" })]);
+		expect(issues).toEqual([]);
+		await other.runtime.dispose();
+		await holder.runtime.dispose();
 	});
 });

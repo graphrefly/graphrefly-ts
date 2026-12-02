@@ -476,7 +476,8 @@ export function postgresqlToolProviderRuntime(
 		release: () => topology.release({ reason: `${name}:dispose` }),
 		issue: (code, message) => publishIssue(issue(code, message)),
 		stepBoundMs: opts.closeStepBoundMs,
-		// Aborts every running query; each ends on its own, canceled (graphrefly-ts:D199 (1)).
+		// Aborts every running query; each ends on its own, with the outcome it reached
+		// (graphrefly-ts:D199 (1)).
 		onClosing: () => {
 			for (const run of active.values()) {
 				if (run.cancelKind === undefined) run.cancelKind = "dispose";
@@ -709,17 +710,11 @@ export function postgresqlToolProviderRuntime(
 								profileId,
 							),
 					);
-					// A run the in-flight bound's expiry already marked is not published again. Once
-					// closing has begun a run ends with the outcome its abort gives (canceled
-					// "runtime-disposed" for a run the close aborted), whatever the driver answered
-					// (graphrefly-ts:D199 (1)).
-					if (active.get(request.runId) === run)
-						publishOutcome(
-							run,
-							closing.closing
-								? canceledOrTimeout(run, opts, executorId, profileId, limits.statementTimeoutMs)
-								: outcome,
-						);
+					// A run the in-flight bound's expiry already marked is not published again. Open or
+					// closing, a run ends with the outcome it reached (graphrefly-ts:D199 (1)): its result
+					// when the query answered before any abort, canceled "runtime-disposed" when the close
+					// aborted it, and its timeout when its own timer fired first.
+					if (active.get(request.runId) === run) publishOutcome(run, outcome);
 				} finally {
 					if (active.get(request.runId) === run) active.delete(request.runId);
 				}
@@ -727,6 +722,15 @@ export function postgresqlToolProviderRuntime(
 			() =>
 				publishIssue(issue("postgresql-runtime-failed", "PostgreSQL runtime operation failed.")),
 		);
+		// A dispose reached from a subscriber of the "started" status refuses the run's work: the
+		// close stopped it before it began, so it ends canceled at once (graphrefly-ts:D199 (1)).
+		if (closing.closing && active.get(request.runId) === run) {
+			active.delete(request.runId);
+			publishOutcome(
+				run,
+				canceledOrTimeout(run, opts, executorId, profileId, limits.statementTimeoutMs),
+			);
+		}
 	}
 
 	function requestCancellation(request: PostgresqlRunCancellationRequested): void {

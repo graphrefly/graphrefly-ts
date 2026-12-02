@@ -327,7 +327,8 @@ export interface LocalContainerPostgresqlRuntimeBundle {
 	/**
 	 * Closes the runtime through the shared closing flow (graphrefly-ts:D195): stops its inputs,
 	 * then stops, kills when needed, and cleans up every active run, bounded by `closeStepBoundMs`
-	 * plus the longest stop grace, settles each such run `canceled` (`runtime-disposed`), and
+	 * plus the longest stop grace, settles each run it stopped `canceled` (`runtime-disposed`; a run
+	 * whose container had already exited keeps its own outcome, graphrefly-ts:D199 (1)), and
 	 * releases its group. Rejects with `ReleaseRefusedError` when a holder keeps the group (a later
 	 * call retries only the release) and with `DisposeTimedOutError` when the bound expired.
 	 */
@@ -350,6 +351,8 @@ interface Active {
 	/** Resolves when the run's own driver work has ended. */
 	readonly exit: Promise<void>;
 	readonly markExited: () => void;
+	/** The run's own driver work, settling its outcome. */
+	task?: Promise<void>;
 }
 
 const SAFE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,255}$/;
@@ -997,7 +1000,12 @@ export function localContainerPostgresqlRuntime(
 		issue: emitIssue,
 		stepBoundMs: opts.closeStepBoundMs,
 		onClosing: () => {
-			stopping = [...active.values()];
+			// A run whose container had already exited ends with its own outcome, which its driver
+			// work records while the close waits for it; every other run is stopped and ends canceled
+			// (graphrefly-ts:D199 (1)).
+			const runs = [...active.values()];
+			stopping = runs.filter((run) => !run.exited);
+			for (const run of runs) if (run.exited && run.task !== undefined) closing.track(run.task);
 			for (const run of stopping) closing.track(terminateOnce(run).then(() => settleDisposed(run)));
 		},
 		inFlightBoundMs: () =>
@@ -1417,7 +1425,9 @@ export function localContainerPostgresqlRuntime(
 			run.exited = true;
 			run.markExited();
 			await cleanupOnce(run);
-			if (run.settled || closing.closing) {
+			// A run the close stopped is settled canceled by the close; one whose container exited
+			// before closing began settles here with its own outcome (graphrefly-ts:D199 (1)).
+			if (run.settled || (closing.closing && stopping.includes(run))) {
 				active.delete(raw.runId);
 				return;
 			}
@@ -1498,6 +1508,7 @@ export function localContainerPostgresqlRuntime(
 			);
 			active.delete(raw.runId);
 		})();
+		run.task = task;
 		void task.catch(() =>
 			emitIssue("local-container-execution-failed", "Container execution failed."),
 		);

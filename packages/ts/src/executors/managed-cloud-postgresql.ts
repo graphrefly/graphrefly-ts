@@ -346,8 +346,11 @@ export interface ManagedCloudPostgresqlControlStoreDriver {
 	/**
 	 * The cancellations persisted and not acknowledged whose lease is still claimed and unexpired
 	 * at `nowMs`, each as it was persisted, which names the lease it targets as the store holds it
-	 * (graphrefly-ts:D199 (4)). `redeliverPendingCancellations()` reads them here, so a
-	 * cancellation persisted but never sent is found by the next runtime on the same store.
+	 * (graphrefly-ts:D199 (4)). It lists the whole table's, every runtime's on it included: there is
+	 * no runtime owner column. `redeliverPendingCancellations()` reads them here, so a cancellation
+	 * persisted but never sent is found by the next runtime on the same store; it sends each through
+	 * its own transport, so only a cancellation whose worker session that transport holds reaches its
+	 * worker, and resending one already sent is the redelivery the worker protocol expects.
 	 */
 	pendingCancellations(
 		nowMs: number,
@@ -360,6 +363,13 @@ export interface ManagedCloudPostgresqlControlStoreDriver {
 		input: Extract<ManagedCloudPostgresqlWorkerMessage, { kind: "settle" }>,
 		nowMs: number,
 	): PromiseLike<ManagedCloudPostgresqlStoreResult>;
+	/**
+	 * Expires every claimed lease past its time, in the whole table (every runtime's, an earlier
+	 * process's), and returns one fact per lease it expired. Each fact must carry the state
+	 * `expired` and the lease's run coordinates with its fencing token advanced; the runtime refuses
+	 * any other fact with an issue (graphrefly-ts:D199 (3)) and records a fact for a lease it does not
+	 * hold as returned (D199 (2)). The store returns each expired lease once.
+	 */
 	expire(nowMs: number): PromiseLike<readonly ManagedCloudPostgresqlLifecycleFact[]>;
 	disconnect(
 		workerId: string,
@@ -2027,12 +2037,22 @@ export function managedCloudPostgresqlRuntime(
 				);
 				continue;
 			}
-			await transport.send(request.workerId, request.sessionEpoch, {
-				kind: "cancel",
-				messageId: `cancel:${request.cancellationId}:redelivery`,
-				cancellationId: request.cancellationId,
-				...leaseCoordinates(request),
-			});
+			// A send this transport cannot make (the worker session is held by another runtime on
+			// the same table, or is gone) is named and skipped; the cancellation stays pending in the
+			// store, and the others are still sent.
+			try {
+				await transport.send(request.workerId, request.sessionEpoch, {
+					kind: "cancel",
+					messageId: `cancel:${request.cancellationId}:redelivery`,
+					cancellationId: request.cancellationId,
+					...leaseCoordinates(request),
+				});
+			} catch {
+				issue(
+					"managed-cloud-cancellation-redelivery-unsent",
+					`Pending cancellation ${request.cancellationId} could not be sent on this runtime's transport; it stays pending in the store.`,
+				);
+			}
 		}
 	}
 }

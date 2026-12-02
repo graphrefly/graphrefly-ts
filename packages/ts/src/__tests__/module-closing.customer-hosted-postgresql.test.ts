@@ -85,8 +85,8 @@ function fixture(opts: BuildOptions = {}) {
 	});
 	const postures = g.node<CustomerHostedPostgresqlReadiness>([], null, { name: "postures" });
 	let admitted: CustomerHostedPostgresqlAdmittedEnvelope | undefined;
-	// What the next store.expire returns.
-	const expiry: { facts: unknown[] } = { facts: [] };
+	// What the next store.expire returns, and whether the worker's stop fails.
+	const expiry: { facts: unknown[]; failStop: boolean } = { facts: [], failStop: false };
 	const logged =
 		<A extends unknown[]>(
 			method: string,
@@ -183,6 +183,7 @@ function fixture(opts: BuildOptions = {}) {
 		},
 		stop: () => {
 			calls.push(workerCall("stop"));
+			if (expiry.failStop) throw new Error("worker stop failed");
 		},
 		kill: () => {
 			calls.push(workerCall("kill"));
@@ -376,7 +377,28 @@ describe("customer-hosted-postgresql: expiry facts (graphrefly-ts:D199 (2), (3))
 		await f.runtime.dispose().catch(() => undefined);
 	});
 
-	it("an expiry for a lease this runtime never granted is recorded; the caller is not rejected and no worker is stopped", async () => {
+	it("a worker stop that fails after an expiry loses none of the batch's facts", async () => {
+		const f = fixture();
+		await f.ready();
+		f.holds.execute = true;
+		f.claim();
+		await settle();
+		const held = f.currentLease();
+		f.expiry.failStop = true;
+		f.expiry.facts = [
+			life("expired", { ...held, fencingToken: 2 }),
+			life("expired", { ...held, runId: "run-9", leaseId: "lease-9", fencingToken: 3 }),
+		];
+		await expect(f.runtime.expire()).rejects.toThrow("worker stop failed");
+		expect(
+			f.lifecycle.filter((fact) => fact.state === "expired").map((fact) => fact.runId),
+		).toEqual(["run-1", "run-9"]);
+		f.expiry.failStop = false;
+		f.held.execute?.();
+		await f.runtime.dispose().catch(() => undefined);
+	});
+
+	it("an expiry for a lease this runtime never granted (an earlier process's after a restart, or another runtime's on the same table) is recorded; the caller is not rejected and no worker is stopped", async () => {
 		const f = fixture();
 		await f.ready();
 		f.expiry.facts = [

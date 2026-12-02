@@ -2,6 +2,7 @@
  * graphrefly-ts:EXECUTOR-LIFECYCLE-AFTER-RELEASE-TS: the shared closing suite against the
  * ClickHouse trusted-query evaluation runtime.
  */
+import { expect, it } from "vitest";
 import type { DataIssue } from "../data/index.js";
 import { graph } from "../graph/graph.js";
 import type { Node } from "../node/node.js";
@@ -45,7 +46,14 @@ const settlement = (): ClickHouseTrustedQueryHostSettlement => ({
 	recordedAtMs: 120,
 });
 
-async function build(opts: BuildOptions = {}): Promise<Built> {
+interface ClickHouseBuilt extends Built {
+	readonly runStatus: Node<unknown>;
+	readonly outcomes: ExecutorOutcome[];
+	readonly statuses: { status: string }[];
+	admit(): void;
+}
+
+async function build(opts: BuildOptions = {}): Promise<ClickHouseBuilt> {
 	const g = graph();
 	const calls: string[] = [];
 	const input = adapterInput("auto");
@@ -107,6 +115,10 @@ async function build(opts: BuildOptions = {}): Promise<Built> {
 	};
 	return {
 		g,
+		runStatus: runtime.runStatus as Node<unknown>,
+		outcomes,
+		statuses,
+		admit,
 		dispose: () => runtime.dispose(),
 		memberId: `${NAME}/issues`,
 		member: runtime.issues as Node<unknown>,
@@ -152,4 +164,31 @@ closingSuite({
 		"expired bound":
 			"a run races the host's reply against its abort signal, so every run ends as soon as the close aborts it; in-flight work cannot outlast the bound, even when the host ignores the abort",
 	},
+});
+
+it("clickhouse-trusted-query-evaluation: a dispose made by a subscriber of the run's started status ends that run canceled (D199 (1))", async () => {
+	const built = await build();
+	let disposing: Promise<unknown> | undefined;
+	const target = built.runStatus as unknown as { set(value: { status: string }): void };
+	const set = target.set.bind(target);
+	target.set = (value) => {
+		set(value);
+		if (value.status === "started" && disposing === undefined)
+			disposing = Promise.resolve(built.dispose()).then(
+				() => "resolved",
+				(error: unknown) => error,
+			);
+	};
+	built.admit();
+	await settle();
+	expect(await disposing).toBe("resolved");
+	expect(built.calls).not.toContain("capability.execute");
+	expect(built.outcomes).toEqual([
+		expect.objectContaining({ kind: "canceled", reason: "runtime-disposed" }),
+	]);
+	expect(built.statuses.map((status) => status.status)).toEqual([
+		"requested",
+		"started",
+		"canceled",
+	]);
 });

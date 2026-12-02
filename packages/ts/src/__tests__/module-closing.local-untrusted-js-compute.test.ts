@@ -2,6 +2,8 @@
  * graphrefly-ts:EXECUTOR-LIFECYCLE-AFTER-RELEASE-TS: the shared closing suite against
  * local-untrusted-js-compute.
  */
+
+import { describe, expect, it } from "vitest";
 import type { DataIssue } from "../data/index.js";
 import {
 	type LocalUntrustedJsComputeArguments,
@@ -34,16 +36,34 @@ const settle = async () => {
 	for (let k = 0; k < 5; k += 1) await new Promise<void>((resolve) => setImmediate(resolve));
 };
 
-async function build(opts: BuildOptions = {}): Promise<Built> {
+interface ComputeOptions extends BuildOptions {
+	/** loadMaterial rejects when the attempt's signal aborts. */
+	readonly materialHonoursAbort?: boolean;
+	/** driver.execute waits for {@link ComputeBuilt.answerDriver}, ignoring the abort, then succeeds. */
+	readonly holdDriver?: boolean;
+}
+
+interface ComputeBuilt extends Built {
+	readonly outcomes: ExecutorOutcome[];
+	readonly statuses: { status: string }[];
+	answerDriver(): void;
+}
+
+async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 	const g = graph();
 	const calls: string[] = [];
 	let holdMaterial = false;
 	let answerMaterial: (() => void) | undefined;
+	let answerDriver: (() => void) | undefined;
 	const execute = successfulDriver().execute;
 	const driver: LocalUntrustedJsComputeDriver = {
 		...successfulDriver(),
-		execute(...args) {
+		async execute(...args) {
 			calls.push("driver.execute");
+			if (opts.holdDriver)
+				await new Promise<void>((resolve) => {
+					answerDriver = resolve;
+				});
 			return execute(...args);
 		},
 	};
@@ -62,11 +82,13 @@ async function build(opts: BuildOptions = {}): Promise<Built> {
 		manifests: [manifests],
 		readiness: [postures],
 		driver,
-		async loadMaterial() {
+		async loadMaterial({ signal }) {
 			calls.push("loadMaterial");
 			if (holdMaterial)
-				await new Promise<void>((resolve) => {
+				await new Promise<void>((resolve, reject) => {
 					answerMaterial = resolve;
+					if (opts.materialHonoursAbort)
+						signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
 				});
 			return { bundle, input };
 		},
@@ -90,6 +112,9 @@ async function build(opts: BuildOptions = {}): Promise<Built> {
 	let requested = false;
 	return {
 		g,
+		outcomes,
+		statuses,
+		answerDriver: () => answerDriver?.(),
 		dispose: () => runtime.dispose(),
 		memberId: "compute/issues",
 		member: runtime.issues as Node<unknown>,
@@ -144,4 +169,35 @@ closingSuite({
 		"hung store":
 			"no store: the module keeps no store to close; each attempt's driver owns its own cleanup inside the bounded in-flight wait",
 	},
+});
+
+describe("local-untrusted-js-compute: what a run the close stops ends with (graphrefly-ts:D199 (1))", () => {
+	it("an attempt whose material load honours the close's abort ends canceled before allocation, with nothing to clean up", async () => {
+		const built = await build({ materialHonoursAbort: true });
+		await built.inFlight!();
+		await built.dispose();
+		expect(built.calls).not.toContain("driver.execute");
+		expect(built.outcomes).toEqual([
+			expect.objectContaining({
+				kind: "canceled",
+				reason: "local-untrusted-js-compute-canceled-before-allocation",
+			}),
+		]);
+		expect(built.issues.map((issue) => issue.code)).not.toContain(
+			"local-untrusted-js-compute-cleanup-unverifiable",
+		);
+	});
+
+	it("an attempt whose driver answers with a result once closing has begun keeps that result", async () => {
+		const built = await build({ holdDriver: true });
+		built.lateInput!();
+		await settle();
+		expect(built.calls).toContain("driver.execute");
+		const disposing = built.dispose();
+		await settle();
+		built.answerDriver();
+		await disposing;
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "result" })]);
+		expect(built.statuses.map((status) => status.status)).not.toContain("canceled");
+	});
 });
