@@ -43,10 +43,12 @@ interface HttpBuilt extends Built {
 	readonly statuses: { status: string }[];
 }
 
-async function build(opts: BuildOptions & { timeoutMs?: number } = {}): Promise<HttpBuilt> {
+async function build(
+	opts: BuildOptions & { timeoutMs?: number; closeStepBoundMs?: number } = {},
+): Promise<HttpBuilt> {
 	const g = graph();
 	const calls: string[] = [];
-	const held: Array<{ resolve(): void; abort(): void }> = [];
+	const held: Array<{ resolve(): void; abort(): void; fail(): void }> = [];
 	let hold = false;
 	const inputs = g.node<ToolProviderAdapterInput<HttpToolArguments>>([], null, { name: "inputs" });
 	// The suite's input stands beside the module's first subscribed input: the module subscribes
@@ -90,6 +92,7 @@ async function build(opts: BuildOptions & { timeoutMs?: number } = {}): Promise<
 						error.name = "AbortError";
 						reject(error);
 					},
+					fail: () => reject(new Error("connection reset")),
 				});
 			});
 		},
@@ -99,6 +102,7 @@ async function build(opts: BuildOptions & { timeoutMs?: number } = {}): Promise<
 		inputs,
 		allowedOrigins: [ORIGIN],
 		...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
+		...(opts.closeStepBoundMs === undefined ? {} : { closeStepBoundMs: opts.closeStepBoundMs }),
 		driver,
 		now: () => 123,
 	});
@@ -113,6 +117,26 @@ async function build(opts: BuildOptions & { timeoutMs?: number } = {}): Promise<
 		runs += 1;
 		inputs.set(readyInput(String(runs), url));
 	};
+	const inFlight = async () => {
+		hold = true;
+		run();
+		await settle();
+		if (!calls.includes("driver.fetch")) throw new Error("the in-flight work did not start");
+		return {
+			reply: () =>
+				held.splice(0).forEach((fetch) => {
+					fetch.resolve();
+				}),
+			abortReply: () =>
+				held.splice(0).forEach((fetch) => {
+					fetch.abort();
+				}),
+			failReply: () =>
+				held.splice(0).forEach((fetch) => {
+					fetch.fail();
+				}),
+		};
+	};
 	return {
 		g,
 		outcomes,
@@ -126,22 +150,10 @@ async function build(opts: BuildOptions & { timeoutMs?: number } = {}): Promise<
 		closeCalls: () => [],
 		// A ready input runs at once (no run requests are given) and reaches driver.fetch.
 		lateInput: () => run(),
-		async inFlight() {
-			hold = true;
-			run();
-			await settle();
-			if (!calls.includes("driver.fetch")) throw new Error("the in-flight work did not start");
-			return {
-				reply: () =>
-					held.splice(0).forEach((fetch) => {
-						fetch.resolve();
-					}),
-				abortReply: () =>
-					held.splice(0).forEach((fetch) => {
-						fetch.abort();
-					}),
-			};
-		},
+		inFlight,
+		// The fetch is underway once inFlight returns: its reply is the driver's answer.
+		answeredInFlight: inFlight,
+		allOutcomes: () => outcomes,
 		canceledMarks: () => [
 			...outcomes.filter((outcome) => outcome.kind === "canceled"),
 			...statuses.filter((status) => status.status === "canceled"),
@@ -187,6 +199,33 @@ describe("http-tool-provider-runtime: what a run the close stops ends with (grap
 		await settle();
 		work.abortReply!();
 		await disposing;
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
+	});
+});
+
+describe("http-tool-provider-runtime: the run's own timer and the close (graphrefly-ts:D199 (1))", () => {
+	it("a run timer that fires after the close's abort does not make the run a timeout", async () => {
+		const built = await build({ timeoutMs: 20 });
+		const work = await built.inFlight!();
+		const disposing = built.dispose();
+		// The fetch ignores the close's abort; the run's timer fires meanwhile.
+		await new Promise<void>((resolve) => setTimeout(resolve, 40));
+		work.abortReply!();
+		await disposing;
+		expect(built.outcomes).toEqual([
+			expect.objectContaining({ kind: "canceled", reason: "runtime-disposed" }),
+		]);
+	});
+
+	it("a run whose own timer fired before closing began ends with its timeout when the bound expires", async () => {
+		const built = await build({ timeoutMs: 20, closeStepBoundMs: 30 });
+		await built.inFlight!();
+		await new Promise<void>((resolve) => setTimeout(resolve, 40));
+		const result = await Promise.resolve(built.dispose()).then(
+			() => "resolved",
+			(error: { name?: string }) => error.name,
+		);
+		expect(result).toBe("DisposeTimedOutError");
 		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
 	});
 });

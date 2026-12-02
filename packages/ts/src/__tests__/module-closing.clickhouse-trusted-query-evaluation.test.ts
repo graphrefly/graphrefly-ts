@@ -163,6 +163,10 @@ closingSuite({
 			"no store: the runtime keeps no store; its run records are in-memory maps dropped when the close ends",
 		"expired bound":
 			"a run races the host's reply against its abort signal, so every run ends as soon as the close aborts it; in-flight work cannot outlast the bound, even when the host ignores the abort",
+		"run answering once closing began":
+			"a run races the host's reply against its abort signal and stops waiting at the abort, so a later host answer is not observed: the run ends canceled (or with its timeout when that fired first)",
+		"run failing once closing began":
+			"a run races the host's reply against its abort signal and stops waiting at the abort, so a later host error is not observed: the run ends canceled",
 	},
 });
 

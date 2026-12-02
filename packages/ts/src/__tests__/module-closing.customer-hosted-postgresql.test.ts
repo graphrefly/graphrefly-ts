@@ -277,6 +277,10 @@ closingSuite({
 	notApplicable: {
 		"run stopped within its bound":
 			"no local run: a run executes on the customer's worker under a store lease, which the close does not end (a claim it will not grant is recorded as abandoned, an issue, not a canceled outcome)",
+		"run answering once closing began":
+			"no local run: a run executes on the customer's worker under a store lease, which the close does not end (a claim it will not grant is recorded as abandoned, an issue, not a canceled outcome)",
+		"run failing once closing began":
+			"no local run: a run executes on the customer's worker under a store lease, which the close does not end (a claim it will not grant is recorded as abandoned, an issue, not a canceled outcome)",
 	},
 });
 

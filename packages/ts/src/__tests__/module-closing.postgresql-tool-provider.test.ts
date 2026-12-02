@@ -35,7 +35,7 @@ const settle = async () => {
 
 /** A driver that logs every call; a query waits for `reply` and ignores its abort signal. */
 function loggedDriver(log: string[], hangClose: boolean) {
-	const held: Array<() => void> = [];
+	const held: Array<{ resolve(): void; reject(): void }> = [];
 	const driver: PostgresqlToolProviderDriver = {
 		compatibility: catalogOptions.driverCompatibility,
 		acquire() {
@@ -44,8 +44,11 @@ function loggedDriver(log: string[], hangClose: boolean) {
 				readOnlyEnforced: true as const,
 				query() {
 					log.push("client.query");
-					return new Promise((resolve) => {
-						held.push(() => resolve({ columns: ["value"], rows: [[1]] }));
+					return new Promise((resolve, reject) => {
+						held.push({
+							resolve: () => resolve({ columns: ["value"], rows: [[1]] }),
+							reject: () => reject(new Error("connection reset")),
+						});
 					});
 				},
 				release() {
@@ -61,8 +64,12 @@ function loggedDriver(log: string[], hangClose: boolean) {
 	return {
 		driver,
 		replyQuery: () =>
-			held.splice(0).forEach((reply) => {
-				reply();
+			held.splice(0).forEach((query) => {
+				query.resolve();
+			}),
+		failQuery: () =>
+			held.splice(0).forEach((query) => {
+				query.reject();
 			}),
 	};
 }
@@ -81,7 +88,7 @@ async function harness(
 ): Promise<Harness> {
 	const g = graph();
 	const calls: string[] = [];
-	const { driver, replyQuery } = loggedDriver(calls, opts.hang === "transport");
+	const { driver, replyQuery, failQuery } = loggedDriver(calls, opts.hang === "transport");
 	const inputs = g.node<ToolProviderAdapterInput<PostgresqlQueryToolArguments>>([], null, {
 		name: "inputs",
 	});
@@ -163,6 +170,14 @@ async function harness(
 					}),
 			};
 		},
+		async answeredInFlight() {
+			// The run's query is underway: its driver answers after the close's abort.
+			admitted.set(run({ runId: "run:answered" }));
+			await settle();
+			if (!calls.includes("client.query")) throw new Error("the query did not start");
+			return { reply: replyQuery, failReply: failQuery };
+		},
+		allOutcomes: () => outcomes,
 		canceledRuns: () => ({
 			outcomes: outcomes.filter(
 				(outcome) => outcome.kind === "canceled" && outcome.reason === "runtime-disposed",
@@ -198,7 +213,7 @@ closingSuite({
 	hangStep: { transport: "driver.close" },
 });
 
-it("postgresql-tool-provider: a run timer that fires once closing began publishes no timeout outcome; the run ends canceled", async () => {
+it("postgresql-tool-provider: a run timer that fires once closing began writes no timeout; the query's later result is kept (D199 (1))", async () => {
 	const { built, outcomes, admitted, replyQuery } = await harness({ statementTimeoutMs: 20 });
 	admitted.set(run({ runId: "run:timer" }));
 	await settle();
@@ -211,10 +226,9 @@ it("postgresql-tool-provider: a run timer that fires once closing began publishe
 	await new Promise<void>((resolve) => setTimeout(resolve, 40));
 	replyQuery();
 	expect(await disposing).toBe("resolved");
-	// The close aborted the run before its timer fired: it ends canceled (graphrefly-ts:D199 (1)).
-	expect(outcomes).toEqual([
-		expect.objectContaining({ kind: "canceled", reason: "runtime-disposed" }),
-	]);
+	// The close aborted the run before its timer fired, so the timer is not its outcome; the
+	// query answered after the close's abort, and that result is kept (graphrefly-ts:D199 (1)).
+	expect(outcomes).toEqual([expect.objectContaining({ kind: "result" })]);
 });
 
 it("postgresql-tool-provider: a run whose own timer fired before closing began ends with its timeout (D199 (1))", async () => {

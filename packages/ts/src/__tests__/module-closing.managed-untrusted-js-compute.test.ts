@@ -149,6 +149,7 @@ async function build(opts: Options = {}): Promise<BuiltCompute> {
 			await settle();
 			return { reply: () => held.get(runId)?.() };
 		},
+		allOutcomes: () => outcomes,
 		canceledMarks: () => outcomes.filter((outcome) => outcome.kind === "canceled"),
 		canceledRuns: () => ({
 			outcomes: outcomes.filter((outcome) => outcome.kind === "canceled"),
@@ -161,12 +162,17 @@ async function build(opts: Options = {}): Promise<BuiltCompute> {
 	};
 }
 
+const STOPS_WAITING =
+	"the close kills the attempt's sandbox and stops waiting for its driver when closing begins, so a later driver answer is not observed: the attempt ends canceled then (or with its timeout when that fired first)";
+
 closingSuite({
 	module: "managed-untrusted-js-compute",
 	build,
 	notApplicable: {
 		"hung store":
 			"no store: the module's second external close is the sandbox destroy, which never runs while a kill is hung (destroy waits for the kill to settle), so a hung destroy is tested on its own below",
+		"run answering once closing began": STOPS_WAITING,
+		"run failing once closing began": STOPS_WAITING,
 	},
 	hangStep: { transport: "sandbox.kill" },
 });

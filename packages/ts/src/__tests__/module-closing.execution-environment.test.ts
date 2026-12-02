@@ -158,6 +158,10 @@ closingSuite({
 		"expired bound": "no bounded step: the gate has no in-flight work and no resource to close",
 		"run stopped within its bound":
 			"no run: the gate admits or refuses run requests and runs none itself, so the close stops no run",
+		"run answering once closing began":
+			"no run: the gate admits or refuses run requests and runs none itself, so the close stops no run",
+		"run failing once closing began":
+			"no run: the gate admits or refuses run requests and runs none itself, so the close stops no run",
 		"internal write after a holder ended a state":
 			"the gate writes no state: its outputs are projections of its runtime node, so there is no internal write to drop",
 	},

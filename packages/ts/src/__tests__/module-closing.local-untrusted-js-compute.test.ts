@@ -54,16 +54,20 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 	const calls: string[] = [];
 	let holdMaterial = false;
 	let answerMaterial: (() => void) | undefined;
-	let answerDriver: (() => void) | undefined;
+	let holdDriver = opts.holdDriver ?? false;
+	let answerDriver: ((how: "succeed" | "fail") => void) | undefined;
 	const execute = successfulDriver().execute;
 	const driver: LocalUntrustedJsComputeDriver = {
 		...successfulDriver(),
 		async execute(...args) {
 			calls.push("driver.execute");
-			if (opts.holdDriver)
-				await new Promise<void>((resolve) => {
+			if (holdDriver) {
+				const how = await new Promise<"succeed" | "fail">((resolve) => {
 					answerDriver = resolve;
 				});
+				if (how === "fail")
+					return { outcome: "failed", code: "runner-crashed", cleanup: "succeeded" } as never;
+			}
 			return execute(...args);
 		},
 	};
@@ -114,7 +118,20 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 		g,
 		outcomes,
 		statuses,
-		answerDriver: () => answerDriver?.(),
+		answerDriver: () => answerDriver?.("succeed"),
+		async answeredInFlight() {
+			// The attempt's driver call is underway: it answers after the close's abort.
+			holdDriver = true;
+			requested = true;
+			requests.set(request);
+			await settle();
+			if (!calls.includes("driver.execute")) throw new Error("the driver call did not start");
+			return {
+				reply: () => answerDriver?.("succeed"),
+				failReply: () => answerDriver?.("fail"),
+			};
+		},
+		allOutcomes: () => outcomes,
 		dispose: () => runtime.dispose(),
 		memberId: "compute/issues",
 		member: runtime.issues as Node<unknown>,

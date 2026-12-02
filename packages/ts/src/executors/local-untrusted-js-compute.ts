@@ -614,9 +614,19 @@ export function localUntrustedJsComputeRuntime(
 			active.delete(runtimeAttemptKey(record.request));
 			return;
 		}
-		// Open or closing, an attempt ends with what its driver answered (graphrefly-ts:D199 (1)):
-		// canceled when it honoured the close's abort, its result, failure or timeout otherwise.
-		settle(record, driverOutcome);
+		// Open or closing, an attempt ends with what its driver answered (graphrefly-ts:D199 (1)): its
+		// result or timeout; once the close has aborted it, a failure is the abort's and ends it
+		// canceled, with the cleanup evidence the driver gave.
+		settle(
+			record,
+			closing.closing && driverOutcome.outcome === "failed"
+				? Object.freeze({
+						outcome: "canceled",
+						code: "local-untrusted-js-compute-canceled",
+						cleanup: driverOutcome.cleanup,
+					})
+				: driverOutcome,
+		);
 	};
 	/** Settles one attempt: its usage, outcome, run status, cleanup and lifecycle. */
 	const settle = (

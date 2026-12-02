@@ -151,5 +151,9 @@ closingSuite({
 	notApplicable: {
 		"run stopped within its bound":
 			"no local run: a run executes on a managed-cloud worker under a store lease, which the close does not end; only the store writes its outcome",
+		"run answering once closing began":
+			"no local run: a run executes on a managed-cloud worker under a store lease, which the close does not end; only the store writes its outcome",
+		"run failing once closing began":
+			"no local run: a run executes on a managed-cloud worker under a store lease, which the close does not end; only the store writes its outcome",
 	},
 });

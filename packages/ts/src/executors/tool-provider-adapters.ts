@@ -740,18 +740,26 @@ export function httpToolProviderRuntime(
 		active.delete(run);
 		if (run.settled) return;
 		run.settled = true;
-		publishOutcome(run.input, run.request, {
-			kind: "canceled",
-			reason: "runtime-disposed",
-			evidenceRefs: defaultEvidenceRefs(run.input),
-		});
+		// A run whose own timer fired before the close keeps its timeout.
+		publishOutcome(
+			run.input,
+			run.request,
+			run.timedOut
+				? { kind: "timeout", timeoutMs: config.timeoutMs, retryable: true }
+				: {
+						kind: "canceled",
+						reason: "runtime-disposed",
+						evidenceRefs: defaultEvidenceRefs(run.input),
+					},
+		);
 	}
 
 	// The shared closing flow (graphrefly-ts:D195): its signal replaces a disposed flag. The runtime
 	// has no transport or store, and its driver no close: the close's work is each running fetch,
-	// aborted when closing begins and waited for, bounded. A run whose fetch the abort ended, or
-	// still running when the bound expires, ends canceled (`runtime-disposed`); one whose fetch
-	// answered anyway keeps that answer (graphrefly-ts:D199 (1)).
+	// aborted when closing begins and waited for, bounded (graphrefly-ts:D199 (1)): a fetch that
+	// answers with a response keeps it; one that fails once aborted, or is still running when the
+	// bound expires, ends canceled (`runtime-disposed`), or with its timeout when its own timer fired
+	// before closing began.
 	const closing = moduleClosing({
 		group: topology,
 		name,
@@ -863,6 +871,8 @@ export function httpToolProviderRuntime(
 			input,
 			request,
 			timeout: setTimeout(() => {
+				// A timer that fires after the close's abort is not the run's timeout.
+				if (controller.signal.aborted) return;
 				run.timedOut = true;
 				controller.abort();
 			}, config.timeoutMs),
@@ -891,8 +901,10 @@ export function httpToolProviderRuntime(
 		closing.track(
 			Promise.resolve(driver.fetch({ ...prepared.request, signal: controller.signal })).then(
 				(response) => settle(() => httpResponseResult(prepared.request, response, config)),
+				// Once the close has aborted the fetch, any error ends the run canceled, or with its
+				// timeout when its own timer fired first (graphrefly-ts:D199 (1)).
 				(error: unknown) =>
-					closing.closing && !run.timedOut && isAbortError(error)
+					closing.closing && controller.signal.aborted
 						? stoppedByClose(run)
 						: settle(() => httpErrorResult(error, config)),
 			),
@@ -1629,10 +1641,6 @@ function httpBodyArtifact(
 			sizeEvidence(result.bodyBytes, "adapter-measured-http-response-body", undefined),
 		]),
 	} satisfies ExecutorArtifactMaterial<string>);
-}
-
-function isAbortError(error: unknown): boolean {
-	return error instanceof Error && error.name === "AbortError";
 }
 
 function httpErrorResult(

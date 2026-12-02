@@ -1012,7 +1012,10 @@ async function runQuery(
 			statementTimeoutMs: limits.statementTimeoutMs,
 			maxRows: limits.maxRows,
 		});
-		if (run.controller.signal.aborted)
+		// A query that answered once aborted: a user cancellation or the run's own timeout decides;
+		// the module's close does not, so a result the query returned is kept
+		// (graphrefly-ts:D199 (1)). An error once aborted is the abort's (the catch below).
+		if (run.controller.signal.aborted && run.cancelKind !== "dispose")
 			return canceledOrTimeout(run, opts, executorId, profileId, limits.statementTimeoutMs);
 		return resultOutcome(run, args, raw, opts, limits, executorId, profileId);
 	} catch (error: unknown) {

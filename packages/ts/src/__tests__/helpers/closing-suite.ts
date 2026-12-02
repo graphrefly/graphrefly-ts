@@ -21,6 +21,8 @@ export const SITUATIONS = [
 	"dispose inside a batch",
 	"expired bound",
 	"run stopped within its bound",
+	"run answering once closing began",
+	"run failing once closing began",
 	"internal write after a holder ended a state",
 ] as const;
 export type Situation = (typeof SITUATIONS)[number];
@@ -46,6 +48,8 @@ export interface InFlight {
 	 * error). Absent when {@link reply} already ends it that way once the close has aborted it.
 	 */
 	abortReply?(): void;
+	/** Ends the work with a driver error that is not an abort error. */
+	failReply?(): void;
 }
 
 export interface Built {
@@ -68,6 +72,13 @@ export interface Built {
 	lateInput?(): void;
 	/** Starts work waiting on an external reply (claim, prepare, settle, run). */
 	inFlight?(): Promise<InFlight>;
+	/**
+	 * Starts a run whose driver call is underway (past any check of the abort before the call):
+	 * `reply()` has the driver answer with a result, `failReply()` with an error.
+	 */
+	answeredInFlight?(): Promise<InFlight>;
+	/** Every outcome the module wrote, in order. */
+	allOutcomes?(): unknown[];
 	/** What the module wrote to mark running work canceled (an outcome, a run status). */
 	canceledMarks?(): unknown[];
 	/**
@@ -325,12 +336,22 @@ export function closingSuite(harness: ClosingHarness): void {
 			"expired bound: in-flight work past its bound leaves an issue and a canceled mark, then rejects",
 			async () => {
 				const built = await harness.build();
-				await built.inFlight!();
+				const work = await built.inFlight!();
 				vi.useFakeTimers();
 				const result = disposeResult(built);
 				await advance(60_000);
 				const error = (await result) as { name?: string; timedOutSteps?: string[] };
 				vi.useRealTimers();
+				// The run the bound marked gets no second record when its driver answers later.
+				if (built.allOutcomes !== undefined) {
+					const recorded = built.allOutcomes().length;
+					const seen = await unhandled(async () => {
+						work.reply();
+						await settle();
+					});
+					expect(seen).toEqual([]);
+					expect(built.allOutcomes().length).toBe(recorded);
+				}
 				expect(error).toMatchObject({ name: "DisposeTimedOutError" });
 				expect(error.timedOutSteps?.[0]).toBe("in-flight work");
 				expect(released(built)).toBe(true);
@@ -373,6 +394,28 @@ export function closingSuite(harness: ClosingHarness): void {
 				expect(new Set(runIds).size).toBe(runIds.length);
 			},
 		);
+
+		for (const [situation, answer, kind] of [
+			["run answering once closing began", "reply", "result"],
+			["run failing once closing began", "failReply", "canceled"],
+		] as const)
+			take(situation)(
+				`${situation}: a driver ${kind === "result" ? "result" : "error"} after the close's abort ends the run ${kind}, once (D199 (1))`,
+				async () => {
+					const built = await harness.build();
+					const work = await built.answeredInFlight!();
+					const before = built.allOutcomes!().length;
+					const seen = await unhandled(async () => {
+						const disposing = disposeResult(built);
+						await settle();
+						work[answer]!();
+						expect(await disposing).toBe("resolved");
+					});
+					expect(seen).toEqual([]);
+					expect(released(built)).toBe(true);
+					expect(built.allOutcomes!().slice(before)).toEqual([expect.objectContaining({ kind })]);
+				},
+			);
 
 		take("internal write after a holder ended a state")(
 			"a holder ended the issue state: the module's next internal issue is dropped, nothing throws",

@@ -342,6 +342,8 @@ interface Active {
 	readonly abortController: AbortController;
 	binding?: unknown;
 	cancelled: boolean;
+	/** True when an admitted user cancellation, not the close, terminated the run. */
+	userCanceled?: boolean;
 	settled: boolean;
 	readonly startedAtMs: number;
 	cleanupPromise?: Promise<void>;
@@ -351,8 +353,15 @@ interface Active {
 	/** Resolves when the run's own driver work has ended. */
 	readonly exit: Promise<void>;
 	readonly markExited: () => void;
-	/** The run's own driver work, settling its outcome. */
-	task?: Promise<void>;
+	/**
+	 * What the run's own driver work answered, set when it ended (graphrefly-ts:D199 (1)): whether
+	 * that was before closing began, whether it failed, and how to record it.
+	 */
+	answer?: {
+		readonly beforeClosing: boolean;
+		readonly failed: boolean;
+		readonly publish: () => void;
+	};
 }
 
 const SAFE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,255}$/;
@@ -986,8 +995,8 @@ export function localContainerPostgresqlRuntime(
 	const emitIssue = (code: string, message: string) =>
 		emit(issues, Object.freeze({ kind: "issue", code, message, severity: "error" }));
 	const closeStepBoundMs = opts.closeStepBoundMs ?? DEFAULT_CLOSE_STEP_BOUND_MS;
-	// The runs the close stops: every run active when closing began.
-	let stopping: readonly Active[] = [];
+	// Every run active when closing began: the close settles each once.
+	let closingRuns: readonly Active[] = [];
 	// The shared closing flow (graphrefly-ts:D195): its signal replaces a disposed flag. The module
 	// has no transport or store, and its driver no module-level close: the close's external work is
 	// each active run's termination (stop, kill when the run has not settled, cleanup), which is the
@@ -1000,18 +1009,18 @@ export function localContainerPostgresqlRuntime(
 		issue: emitIssue,
 		stepBoundMs: opts.closeStepBoundMs,
 		onClosing: () => {
-			// A run whose container had already exited ends with its own outcome, which its driver
-			// work records while the close waits for it; every other run is stopped and ends canceled
-			// (graphrefly-ts:D199 (1)).
-			const runs = [...active.values()];
-			stopping = runs.filter((run) => !run.exited);
-			for (const run of runs) if (run.exited && run.task !== undefined) closing.track(run.task);
-			for (const run of stopping) closing.track(terminateOnce(run).then(() => settleDisposed(run)));
+			// A run whose container had already exited is only cleaned up; every other run is stopped.
+			// Each is then settled once by settleDisposed (graphrefly-ts:D199 (1)).
+			closingRuns = [...active.values()];
+			for (const run of closingRuns)
+				closing.track(
+					(run.exited ? cleanupOnce(run) : terminateOnce(run)).then(() => settleDisposed(run)),
+				);
 		},
 		inFlightBoundMs: () =>
-			closeStepBoundMs + Math.max(0, ...stopping.map((run) => run.manifest.stopGraceMs)),
+			closeStepBoundMs + Math.max(0, ...closingRuns.map((run) => run.manifest.stopGraceMs)),
 		onExpired: () => {
-			for (const run of stopping) settleDisposed(run);
+			for (const run of closingRuns) settleDisposed(run);
 		},
 		onClosed: () => {
 			active.clear();
@@ -1126,8 +1135,21 @@ export function localContainerPostgresqlRuntime(
 		})();
 		return run.terminationPromise;
 	};
+	/**
+	 * Settles a run active when closing began, once (graphrefly-ts:D199 (1)): with what its driver
+	 * answered when that was a result, or any answer given before closing began; canceled
+	 * (`runtime-disposed`) when the close's stop ended it with an error, or nothing answered before
+	 * the bound expired.
+	 */
 	const settleDisposed = (run: Active) => {
 		if (run.settled) return;
+		const answer = run.answer;
+		// What first stopped the run names its outcome: a user cancellation admitted before closing
+		// keeps its own reason, whatever the driver then answered.
+		if (answer !== undefined && (run.userCanceled || answer.beforeClosing || !answer.failed)) {
+			answer.publish();
+			return;
+		}
 		run.settled = true;
 		phase(run, "settled");
 		const outcome = Object.freeze({
@@ -1145,7 +1167,7 @@ export function localContainerPostgresqlRuntime(
 			attempt: run.request.attempt,
 			inputId: run.request.adapterInputId,
 			inputKind: "tool-call" as const,
-			reason: "runtime-disposed",
+			reason: run.userCanceled ? "admitted-user-cancellation" : "runtime-disposed",
 			metadata: Object.freeze({
 				runId: run.request.runId,
 				executionEnvironmentRevision: run.request.metadata?.executionEnvironmentRevision,
@@ -1423,92 +1445,99 @@ export function localContainerPostgresqlRuntime(
 				});
 			}
 			run.exited = true;
+			// Recorded once: by this task when the run settles while open, by the close's
+			// settleDisposed for a run active when closing began (graphrefly-ts:D199 (1)).
+			run.answer = {
+				beforeClosing: !closing.closing,
+				failed: failure !== undefined,
+				publish: () => {
+					if (run.settled) return;
+					run.settled = true;
+					phase(run, "settled");
+					const base = {
+						outcomeId: canonicalTupleKey([
+							"local-container-postgresql-outcome",
+							raw.runId,
+							String(raw.attempt),
+						]),
+						requestId: raw.requestId,
+						operationId: raw.operationId,
+						routeId: raw.routeId ?? "route:unavailable",
+						executorId: raw.executorId ?? "postgresql:tool-executor",
+						profileId: raw.profileId ?? "postgresql:local-container",
+						attempt: raw.attempt,
+						inputId: raw.adapterInputId,
+						inputKind: "tool-call",
+						metadata: Object.freeze({
+							runId: raw.runId,
+							executionEnvironmentRevision: environmentRevision,
+							manifestFingerprint,
+							sessionEpoch,
+						}),
+					} as const;
+					const outcome: ExecutorOutcome = run.userCanceled
+						? Object.freeze({ ...base, kind: "canceled", reason: "admitted-user-cancellation" })
+						: failure
+							? Object.freeze({
+									...base,
+									kind: "failure",
+									error: failure,
+									retryable: false,
+									issues: [failure],
+								})
+							: Object.freeze({
+									...base,
+									kind: "result",
+									result: {
+										kind: "postgresql-query-result",
+										value: Object.freeze({
+											columns: Object.freeze([...(result?.columns ?? [])]),
+											rowCount: result?.rowCount ?? result?.rows?.length ?? 0,
+										}),
+									},
+								});
+					emit(outcomes, outcome);
+					emit(runStatus, {
+						kind: "tool-provider-adapter-run-status",
+						runId: raw.runId,
+						adapterInputId: raw.adapterInputId,
+						requestId: raw.requestId,
+						operationId: raw.operationId,
+						status: outcome.kind,
+						attempt: raw.attempt,
+						outcomeId: outcome.outcomeId,
+					});
+					const bytes = result?.byteLength ?? 0;
+					emit(
+						usage,
+						Object.freeze({
+							runId: raw.runId,
+							latencyMs: Math.max(0, (opts.now?.() ?? Date.now()) - run.startedAtMs),
+						}),
+					);
+					emit(
+						movement,
+						Object.freeze({
+							kind: "local-container-postgresql-movement-evidence",
+							runId: raw.runId,
+							direction: "container-to-host",
+							classification: "postgresql-query-result",
+							bytes,
+							truncated: false,
+							...(result?.resultRef ? { artifactRefs: [result.resultRef] } : {}),
+						}),
+					);
+					active.delete(raw.runId);
+				},
+			};
 			run.markExited();
 			await cleanupOnce(run);
-			// A run the close stopped is settled canceled by the close; one whose container exited
-			// before closing began settles here with its own outcome (graphrefly-ts:D199 (1)).
-			if (run.settled || (closing.closing && stopping.includes(run))) {
+			if (run.settled || closing.closing) {
 				active.delete(raw.runId);
 				return;
 			}
-			run.settled = true;
-			phase(run, "settled");
-			const base = {
-				outcomeId: canonicalTupleKey([
-					"local-container-postgresql-outcome",
-					raw.runId,
-					String(raw.attempt),
-				]),
-				requestId: raw.requestId,
-				operationId: raw.operationId,
-				routeId: raw.routeId ?? "route:unavailable",
-				executorId: raw.executorId ?? "postgresql:tool-executor",
-				profileId: raw.profileId ?? "postgresql:local-container",
-				attempt: raw.attempt,
-				inputId: raw.adapterInputId,
-				inputKind: "tool-call",
-				metadata: Object.freeze({
-					runId: raw.runId,
-					executionEnvironmentRevision: environmentRevision,
-					manifestFingerprint,
-					sessionEpoch,
-				}),
-			} as const;
-			const outcome: ExecutorOutcome = run.cancelled
-				? Object.freeze({ ...base, kind: "canceled", reason: "admitted-user-cancellation" })
-				: failure
-					? Object.freeze({
-							...base,
-							kind: "failure",
-							error: failure,
-							retryable: false,
-							issues: [failure],
-						})
-					: Object.freeze({
-							...base,
-							kind: "result",
-							result: {
-								kind: "postgresql-query-result",
-								value: Object.freeze({
-									columns: Object.freeze([...(result?.columns ?? [])]),
-									rowCount: result?.rowCount ?? result?.rows?.length ?? 0,
-								}),
-							},
-						});
-			emit(outcomes, outcome);
-			emit(runStatus, {
-				kind: "tool-provider-adapter-run-status",
-				runId: raw.runId,
-				adapterInputId: raw.adapterInputId,
-				requestId: raw.requestId,
-				operationId: raw.operationId,
-				status: outcome.kind,
-				attempt: raw.attempt,
-				outcomeId: outcome.outcomeId,
-			});
-			const bytes = result?.byteLength ?? 0;
-			emit(
-				usage,
-				Object.freeze({
-					runId: raw.runId,
-					latencyMs: Math.max(0, (opts.now?.() ?? Date.now()) - run.startedAtMs),
-				}),
-			);
-			emit(
-				movement,
-				Object.freeze({
-					kind: "local-container-postgresql-movement-evidence",
-					runId: raw.runId,
-					direction: "container-to-host",
-					classification: "postgresql-query-result",
-					bytes,
-					truncated: false,
-					...(result?.resultRef ? { artifactRefs: [result.resultRef] } : {}),
-				}),
-			);
-			active.delete(raw.runId);
+			run.answer.publish();
 		})();
-		run.task = task;
 		void task.catch(() =>
 			emitIssue("local-container-execution-failed", "Container execution failed."),
 		);
@@ -1626,6 +1655,7 @@ export function localContainerPostgresqlRuntime(
 					state: "stop-requested",
 				}),
 			);
+			run.userCanceled = true;
 			closing.track(terminateOnce(run));
 		}
 	};

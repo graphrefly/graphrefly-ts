@@ -57,7 +57,8 @@ function loggedDriver(calls: string[]) {
 	const create = gate();
 	const kill = gate();
 	const cleanup = gate();
-	const failures = { cleanup: false };
+	const waiting = gate();
+	const failures = { cleanup: false, wait: false };
 	const driver: LocalContainerPostgresqlDriver = {
 		compatibility: LOCAL_CONTAINER_POSTGRESQL_COMPATIBILITY,
 		async prepare() {
@@ -72,8 +73,10 @@ function loggedDriver(calls: string[]) {
 		start() {
 			calls.push("driver.start");
 		},
-		wait() {
+		async wait() {
 			calls.push("driver.wait");
+			await waiting.wait();
+			if (failures.wait) throw new Error("wait failed");
 			return { columns: [], rows: [] };
 		},
 		stop() {
@@ -92,25 +95,37 @@ function loggedDriver(calls: string[]) {
 			if (failures.cleanup) throw new Error("cleanup failure");
 		},
 	};
-	return { driver, prepare, create, kill, cleanup, failures };
+	return { driver, prepare, create, kill, cleanup, waiting, failures };
 }
 
 interface ContainerBuilt extends Built {
+	/** Requests a user cancellation of run:1 and admits it. */
+	userCancel(): Promise<void>;
+	readonly waitGate: ReturnType<typeof gate>;
+	/** Makes the held wait fail when released. */
+	failWait(): void;
+	readonly killGate: ReturnType<typeof gate>;
 	readonly outcomes: ExecutorOutcome[];
 	readonly statuses: { status: string }[];
 	readonly cleanupGate: ReturnType<typeof gate>;
 	admit(): void;
 }
 
-async function build(opts: BuildOptions = {}): Promise<ContainerBuilt> {
+async function build(
+	opts: BuildOptions & { closeStepBoundMs?: number } = {},
+): Promise<ContainerBuilt> {
 	const g = graph();
 	const calls: string[] = [];
-	const { driver, prepare, kill, cleanup, failures } = loggedDriver(calls);
+	const { driver, prepare, kill, cleanup, waiting, failures } = loggedDriver(calls);
 	const inputs = g.node([], null, { name: "inputs" });
 	const manifests = g.node<LocalContainerPostgresqlManifest>([], null, { name: "manifests" });
 	const postures = g.node<LocalContainerPostgresqlReadiness>([], null, { name: "postures" });
 	const admitted = g.node<ToolProviderAdapterRunRequested>([], null, { name: "admitted" });
+	const cancels = g.node<unknown>([], null, { name: "cancels" });
+	const decisions = g.node<unknown>([], null, { name: "decisions" });
 	const runtime = localContainerPostgresqlRuntime(g, {
+		cancellationRequests: [cancels as never],
+		cancellationDecisions: [decisions as never],
 		name: "container",
 		inputs: (opts.firstInput ?? inputs) as never,
 		admittedRunRequests: [admitted],
@@ -118,6 +133,7 @@ async function build(opts: BuildOptions = {}): Promise<ContainerBuilt> {
 		readiness: [postures],
 		driver,
 		now: () => 10,
+		...(opts.closeStepBoundMs === undefined ? {} : { closeStepBoundMs: opts.closeStepBoundMs }),
 	});
 	const issues: DataIssue[] = [];
 	spyWrites(runtime.issues, issues);
@@ -136,6 +152,53 @@ async function build(opts: BuildOptions = {}): Promise<ContainerBuilt> {
 		statuses,
 		cleanupGate: cleanup,
 		admit: () => admitted.set(run()),
+		waitGate: waiting,
+		failWait: () => {
+			failures.wait = true;
+		},
+		killGate: kill,
+		async userCancel() {
+			const proposals: { proposalId: string }[] = [];
+			const stop = runtime.cancellationProposals.subscribe((msgs) => {
+				for (const m of msgs) if (m[0] === "DATA") proposals.push(m[1] as { proposalId: string });
+			});
+			cancels.set({
+				kind: "local-container-postgresql-cancellation-requested",
+				cancellationId: "cancel:1",
+				runId: "run:1",
+				attempt: 1,
+				environmentRevision: "environment-revision:1",
+				manifestFingerprint: "fingerprint:pg:1",
+				sessionEpoch: "epoch:1",
+			});
+			await settle();
+			stop();
+			decisions.set({
+				kind: "local-container-postgresql-cancellation-decision",
+				decisionId: "decision:1",
+				proposalId: proposals[0]!.proposalId,
+				outcome: "admit",
+			});
+			await settle();
+		},
+		async answeredInFlight() {
+			// The container runs; its wait answers after the close's stop (the kill is held so the
+			// close's stop grace cannot settle the run before the answer).
+			waiting.hold();
+			kill.hold();
+			admittedOnce = true;
+			admitted.set(run());
+			await settle();
+			if (!calls.includes("driver.wait")) throw new Error("the wait did not start");
+			// The wait answers first; the held kill ends a turn later.
+			const answer = (fail: boolean) => {
+				failures.wait = fail;
+				waiting.release();
+				setImmediate(() => kill.release());
+			};
+			return { reply: () => answer(false), failReply: () => answer(true) };
+		},
+		allOutcomes: () => outcomes,
 		dispose: () => runtime.dispose(),
 		memberId: "container/issues",
 		member: runtime.issues as Node<unknown>,
@@ -346,4 +409,46 @@ it("local-container-postgresql: a run whose container exited before closing bega
 	expect(built.statuses.map((status) => status.status)).not.toContain("canceled");
 	// The close did not stop a container that had already exited.
 	expect(built.calls).not.toContain("driver.stop");
+});
+
+it("local-container-postgresql: a run whose container exited before closing began, with a cleanup past the bound, is still recorded once (D199 (1))", async () => {
+	const built = await build({ closeStepBoundMs: 30 });
+	built.cleanupGate.hold();
+	built.admit();
+	await turns();
+	expect(built.calls.at(-1)).toBe("driver.cleanup");
+	const result = await Promise.resolve(built.dispose()).then(
+		() => "resolved",
+		(error: { name?: string }) => error.name,
+	);
+	expect(result).toBe("DisposeTimedOutError");
+	// The driver answered before closing began: that answer is the run's one outcome.
+	expect(built.outcomes).toEqual([expect.objectContaining({ kind: "result" })]);
+	expect(built.statuses.filter((status) => status.status !== "started")).toEqual([
+		expect.objectContaining({ status: "result" }),
+	]);
+	built.cleanupGate.release();
+	await turns();
+	expect(built.outcomes).toHaveLength(1);
+});
+
+it("local-container-postgresql: a user cancellation admitted before closing keeps its own reason; the close does not rename it (D199 (1))", async () => {
+	const built = await build();
+	built.waitGate.hold();
+	built.killGate.hold();
+	built.admit();
+	await turns();
+	expect(built.calls).toContain("driver.wait");
+	await built.userCancel();
+	expect(built.calls).toContain("driver.stop");
+	const disposing = built.dispose();
+	await turns();
+	// The stopped container's wait fails: the user's cancellation, not the close, stopped it.
+	built.failWait();
+	built.waitGate.release();
+	setImmediate(() => built.killGate.release());
+	await disposing;
+	expect(built.outcomes).toEqual([
+		expect.objectContaining({ kind: "canceled", reason: "admitted-user-cancellation" }),
+	]);
 });
