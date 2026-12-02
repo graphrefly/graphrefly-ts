@@ -54,9 +54,9 @@ export interface ObserveSinkHandle {
 	rollback(done?: ObserveSinkDone): void;
 	/**
 	 * Ends the sink once every write queued before it has settled and the sink's own dispose has
-	 * settled, then calls done. It has no time bound, on purpose (graphrefly-ts:D201 (3)): it waits
-	 * for the pending writes rather than drop them, so a write or a sink dispose that never settles
-	 * leaves it pending and done uncalled. A caller that needs a limit puts its own timer around it.
+	 * settled, then calls done. It has no time bound (graphrefly-ts:D201 (3)): it waits for the pending
+	 * writes rather than drop them, so a write or a sink dispose that never settles leaves it
+	 * pending and done uncalled. A caller that needs a limit puts its own timer around it.
 	 */
 	dispose(done?: ObserveSinkDone): void;
 }
@@ -83,9 +83,9 @@ export interface ObserveEventLogHandle extends ObserveSinkHandle {
 	rollback(done?: ObserveSinkDone): void;
 	/**
 	 * Ends the sink once every write queued before it has settled and the sink's own dispose has
-	 * settled, then calls done. It has no time bound, on purpose (graphrefly-ts:D201 (3)): it waits
-	 * for the pending writes rather than drop them, so a write or a sink dispose that never settles
-	 * leaves it pending and done uncalled. A caller that needs a limit puts its own timer around it.
+	 * settled, then calls done. It has no time bound (graphrefly-ts:D201 (3)): it waits for the pending
+	 * writes rather than drop them, so a write or a sink dispose that never settles leaves it
+	 * pending and done uncalled. A caller that needs a limit puts its own timer around it.
 	 */
 	dispose(done?: ObserveSinkDone): void;
 }
