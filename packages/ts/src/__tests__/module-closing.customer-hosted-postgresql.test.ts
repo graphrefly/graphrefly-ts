@@ -268,7 +268,10 @@ async function build(opts: BuildOptions = {}): Promise<Built> {
 closingSuite({
 	module: "customer-hosted-postgresql",
 	build,
-	notApplicable: {},
+	notApplicable: {
+		"run stopped within its bound":
+			"no local run: a run executes on the customer's worker under a store lease, which the close does not end (a claim it will not grant is recorded as abandoned, an issue, not a canceled outcome)",
+	},
 });
 
 describe("customer-hosted-postgresql: its own closing cases", () => {

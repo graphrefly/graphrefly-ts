@@ -33,6 +33,7 @@ const bytes = new Uint8Array([0xff, 0xff]);
 
 const NO_RESOURCE =
 	"no external resource: a bridge holds no transport, store or driver to close; its close is synchronous";
+const NO_RUN = "no run: a bridge forwards messages and starts no run the close could stop";
 const NO_ASYNC =
 	"no asynchronous work: a bridge's work runs inside graph waves, so nothing is in flight when release() runs and no bound applies";
 const FEED_UNSUBSCRIBE =
@@ -142,6 +143,7 @@ const harnesses: ClosingHarness[] = [
 			"hung store": NO_RESOURCE,
 			"reply after close": NO_ASYNC,
 			"expired bound": NO_ASYNC,
+			"run stopped within its bound": NO_RUN,
 			"dispose inside a batch": BATCH,
 			"internal write after a holder ended a state":
 				"the ack driver writes no state: its commands, status and issues are derived nodes, which a holder cannot end",
@@ -176,6 +178,7 @@ const harnesses: ClosingHarness[] = [
 			"hung store": NO_RESOURCE,
 			"reply after close": NO_ASYNC,
 			"expired bound": NO_ASYNC,
+			"run stopped within its bound": NO_RUN,
 			"dispose inside a batch": BATCH,
 		},
 	},
@@ -208,6 +211,7 @@ const harnesses: ClosingHarness[] = [
 			"hung store": NO_RESOURCE,
 			"reply after close": NO_ASYNC,
 			"expired bound": NO_ASYNC,
+			"run stopped within its bound": NO_RUN,
 			"dispose inside a batch": BATCH,
 		},
 	},

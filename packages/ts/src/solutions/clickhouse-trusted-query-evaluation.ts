@@ -813,7 +813,7 @@ export function clickHouseTrustedQueryRuntime(
 		release: () => topology.release({ reason: `${name}:dispose` }),
 		issue: (code, message) => publishIssue(runtimeIssue(code, message)),
 		stepBoundMs: opts.closeStepBoundMs,
-		// Aborts every running evaluation; each ends on its own (its outcome is not published).
+		// Aborts every running evaluation; each ends on its own, canceled (graphrefly-ts:D199 (1)).
 		onClosing: () => {
 			for (const run of active.values()) {
 				if (run.cancelKind === undefined) {
@@ -971,8 +971,12 @@ export function clickHouseTrustedQueryRuntime(
 			async () => {
 				try {
 					const outcome = await runClickHouseCapability(run, opts, timeoutMs);
-					// Once closing has begun a run's outcome is not published: the close aborted it.
-					if (!closing.closing) publishOutcome(run, outcome);
+					// Once closing has begun a run ends with the outcome its abort gives (canceled for a
+					// run the close aborted), whatever the host answered (graphrefly-ts:D199 (1)).
+					publishOutcome(
+						run,
+						closing.closing ? canceledOrTimedOutOutcome(run, opts, timeoutMs) : outcome,
+					);
 				} finally {
 					active.delete(request.runId);
 				}

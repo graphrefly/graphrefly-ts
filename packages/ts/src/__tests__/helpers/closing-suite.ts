@@ -20,6 +20,7 @@ export const SITUATIONS = [
 	"refused release then retry",
 	"dispose inside a batch",
 	"expired bound",
+	"run stopped within its bound",
 	"internal write after a holder ended a state",
 ] as const;
 export type Situation = (typeof SITUATIONS)[number];
@@ -64,6 +65,11 @@ export interface Built {
 	inFlight?(): Promise<InFlight>;
 	/** What the module wrote to mark running work canceled (an outcome, a run status). */
 	canceledMarks?(): unknown[];
+	/**
+	 * Of {@link canceledMarks}, the outcomes and the run statuses apart, for a module whose runs
+	 * end with both (graphrefly-ts:D199 (1)).
+	 */
+	canceledRuns?(): { readonly outcomes: unknown[]; readonly statuses: unknown[] };
 	/** Has the module write one internal issue (an invalid message, a refused input). */
 	provokeIssue?(): Promise<void> | void;
 	/** The module's issue state, to end it as a holder would. */
@@ -326,6 +332,29 @@ export function closingSuite(harness: ClosingHarness): void {
 				expect(built.issues.map((issue) => issue.code)).toContain("dispose-timed-out");
 				if (built.canceledMarks !== undefined)
 					expect(built.canceledMarks().length).toBeGreaterThan(0);
+			},
+		);
+
+		take("run stopped within its bound")(
+			"run stopped within its bound: the run the close stops ends canceled, outcome and run status, before the release",
+			async () => {
+				const built = await harness.build();
+				const work = await built.inFlight!();
+				const seen = await unhandled(async () => {
+					const disposing = disposeResult(built);
+					await settle();
+					work.reply();
+					expect(await disposing).toBe("resolved");
+				});
+				expect(seen).toEqual([]);
+				expect(released(built)).toBe(true);
+				expect(built.issues.map((issue) => issue.code)).not.toContain("dispose-timed-out");
+				// A canceled outcome and a canceled run status for each run the close stopped (the
+				// in-flight one, and any other the harness had running), written while the states were
+				// open (a write after the release is dropped).
+				const runs = built.canceledRuns!();
+				expect(runs.outcomes.length).toBeGreaterThan(0);
+				expect(runs.statuses.length).toBe(runs.outcomes.length);
 			},
 		);
 

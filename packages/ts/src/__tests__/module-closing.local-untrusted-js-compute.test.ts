@@ -120,6 +120,10 @@ async function build(opts: BuildOptions = {}): Promise<Built> {
 			...outcomes.filter((outcome) => outcome.kind === "canceled"),
 			...statuses.filter((status) => status.status === "canceled"),
 		],
+		canceledRuns: () => ({
+			outcomes: outcomes.filter((outcome) => outcome.kind === "canceled"),
+			statuses: statuses.filter((status) => status.status === "canceled"),
+		}),
 		async provokeIssue() {
 			// An invalid input (an issue written in an input's sink), then a request whose input is
 			// unknown (an issue written by the attempt's async work).

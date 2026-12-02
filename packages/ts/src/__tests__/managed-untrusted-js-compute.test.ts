@@ -501,7 +501,14 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 						? ["create", "kill", "destroy"]
 						: ["create", "upload", "kill", "destroy"],
 			);
-			if (state === "admitted" || state === "creating") expect(outcomes, state).toEqual([]);
+			// The attempt the dispose stopped ends canceled at every state, with no result
+			// (graphrefly-ts:D199 (1)).
+			expect(outcomes, state).toEqual([
+				expect.objectContaining({
+					kind: "canceled",
+					reason: "managed-untrusted-js-compute-canceled",
+				}),
+			]);
 			unsubscribe();
 			for (const disposal of disposals) await refused(disposal);
 			stopCollecting();
@@ -2406,7 +2413,9 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		expect(events).toEqual(["kill-start", "kill-end", "destroy"]);
 		expect(events.filter((event) => event === "kill-start")).toHaveLength(1);
 		expect(events.filter((event) => event === "destroy")).toHaveLength(1);
-		expect(outcomes).toHaveLength(0);
+		// The dispose stopped the attempt before its timeout was published: it ends canceled, as
+		// the close's expired bound marks it (graphrefly-ts:D199 (1)), and no timeout is written.
+		expect(outcomes).toEqual([expect.objectContaining({ kind: "canceled" })]);
 		stopCollecting();
 		await runtime.dispose();
 	});
@@ -2653,7 +2662,9 @@ describe("managed untrusted JS compute runtime (D612)", () => {
 		await refused(runtime.dispose());
 		await new Promise((resolve) => setTimeout(resolve, 180));
 		await settle();
-		expect(outcomes).toHaveLength(0);
+		// The attempt the dispose stopped ends canceled (graphrefly-ts:D199 (1)); its later timer
+		// writes no timeout.
+		expect(outcomes).toEqual([expect.objectContaining({ kind: "canceled" })]);
 		expect(JSON.stringify(statuses)).not.toContain("timeout");
 		stopCollecting();
 		await runtime.dispose();

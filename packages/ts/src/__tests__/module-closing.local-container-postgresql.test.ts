@@ -153,6 +153,10 @@ async function build(opts: BuildOptions = {}): Promise<Built> {
 			...outcomes.filter((outcome) => outcome.kind === "canceled"),
 			...statuses.filter((status) => status.status === "canceled"),
 		],
+		canceledRuns: () => ({
+			outcomes: outcomes.filter((outcome) => outcome.kind === "canceled"),
+			statuses: statuses.filter((status) => status.status === "canceled"),
+		}),
 		async provokeIssue() {
 			// An invalid manifest (an issue written in an input's sink), then a run whose cleanup
 			// fails (an issue written by the run's async work).

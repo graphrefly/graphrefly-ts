@@ -131,6 +131,8 @@ async function harness(
 	const outcomes: ExecutorOutcome[] = [];
 	spyWrites(runtime.issues, issues);
 	spyWrites(runtime.outcomes as Node<ExecutorOutcome>, outcomes);
+	const statuses: { status: string }[] = [];
+	spyWrites(runtime.runStatus as Node<{ status: string }>, statuses);
 	inputs.set(input());
 	await settle();
 	let runs = 0;
@@ -159,6 +161,12 @@ async function harness(
 					}),
 			};
 		},
+		canceledRuns: () => ({
+			outcomes: outcomes.filter(
+				(outcome) => outcome.kind === "canceled" && outcome.reason === "runtime-disposed",
+			),
+			statuses: statuses.filter((status) => status.status === "canceled"),
+		}),
 		canceledMarks: () =>
 			outcomes.filter(
 				(outcome) => outcome.kind === "canceled" && outcome.reason === "runtime-disposed",
@@ -181,7 +189,7 @@ closingSuite({
 	hangStep: { transport: "driver.close" },
 });
 
-it("postgresql-tool-provider: a run timer that fires once closing began publishes no timeout outcome", async () => {
+it("postgresql-tool-provider: a run timer that fires once closing began publishes no timeout outcome; the run ends canceled", async () => {
 	const { built, outcomes, admitted, replyQuery } = await harness({ statementTimeoutMs: 20 });
 	admitted.set(run({ runId: "run:timer" }));
 	await settle();
@@ -194,5 +202,8 @@ it("postgresql-tool-provider: a run timer that fires once closing began publishe
 	await new Promise<void>((resolve) => setTimeout(resolve, 40));
 	replyQuery();
 	expect(await disposing).toBe("resolved");
-	expect(outcomes).toEqual([]);
+	// The close aborted the run before its timer fired: it ends canceled (graphrefly-ts:D199 (1)).
+	expect(outcomes).toEqual([
+		expect.objectContaining({ kind: "canceled", reason: "runtime-disposed" }),
+	]);
 });

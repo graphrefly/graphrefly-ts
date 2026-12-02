@@ -156,6 +156,8 @@ closingSuite({
 		"dispose inside a batch":
 			"dispose() is synchronous, so its release runs inside the batch, where a release is refused as mid-wave (D124): it cannot release after the batch; its own test below pins what it does",
 		"expired bound": "no bounded step: the gate has no in-flight work and no resource to close",
+		"run stopped within its bound":
+			"no run: the gate admits or refuses run requests and runs none itself, so the close stops no run",
 		"internal write after a holder ended a state":
 			"the gate writes no state: its outputs are projections of its runtime node, so there is no internal write to drop",
 	},

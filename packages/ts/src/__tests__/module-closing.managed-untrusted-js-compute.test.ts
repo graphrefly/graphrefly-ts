@@ -150,6 +150,10 @@ async function build(opts: Options = {}): Promise<BuiltCompute> {
 			return { reply: () => held.get(runId)?.() };
 		},
 		canceledMarks: () => outcomes.filter((outcome) => outcome.kind === "canceled"),
+		canceledRuns: () => ({
+			outcomes: outcomes.filter((outcome) => outcome.kind === "canceled"),
+			statuses: statuses.filter((status) => status.status === "canceled"),
+		}),
 		provokeIssue() {
 			manifests.set({ kind: "not-a-manifest" } as never);
 		},
@@ -223,10 +227,18 @@ describe("shared closing flow: managed-untrusted-js-compute, its own cases", () 
 		]);
 	});
 
-	it("without an expired bound, a close writes no canceled mark (the attempts it stopped stay without an outcome)", async () => {
+	it("without an expired bound, a close marks each attempt it stopped canceled (graphrefly-ts:D199 (1))", async () => {
 		const built = await build();
 		await built.dispose();
-		expect(built.canceledMarks?.()).toEqual([]);
+		expect(built.canceledMarks?.()).toEqual([
+			expect.objectContaining({
+				kind: "canceled",
+				reason: "managed-untrusted-js-compute-canceled",
+			}),
+		]);
+		expect(built.statuses.filter((status) => status.status === "canceled")).toEqual([
+			expect.objectContaining({ runId: "run:js-compute:1" }),
+		]);
 		expect(built.cleanups).toEqual([expect.objectContaining({ state: "succeeded" })]);
 	});
 });

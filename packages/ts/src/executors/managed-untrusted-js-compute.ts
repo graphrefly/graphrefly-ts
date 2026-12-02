@@ -625,10 +625,24 @@ export function managedUntrustedJsComputeRuntime(
 	let closingRecords: readonly Active[] = [];
 	const unsettledAllocation = (record: Active) =>
 		record.allocationPromise !== undefined && !record.allocationSettled;
+	// Marks an attempt the close stopped canceled, as a cancellation would (graphrefly-ts:D199 (1)).
+	const markStoppedByClose = (record: Active) => {
+		if (record.settled) return;
+		record.settled = true;
+		emit(
+			outcomes,
+			outcome(record, {
+				outcome: "canceled",
+				reason: "managed-untrusted-js-compute-canceled",
+			}),
+		);
+		emit(runStatus, status(record.request, "canceled"));
+	};
 	// The shared closing flow (graphrefly-ts:D195): its signal replaces a disposed flag. In-flight
 	// work is the attempts' tasks and their pending sandbox allocations; the external resources are
 	// the sandboxes, killed and then destroyed. Each attempt's driver calls also keep their own
 	// bound, its admitted cleanup deadline, which ends them as `unverifiable` cleanup evidence.
+	// Every attempt the close stops ends canceled when closing begins, while the states are open.
 	const closing = moduleClosing({
 		group,
 		name,
@@ -663,6 +677,7 @@ export function managedUntrustedJsComputeRuntime(
 					record.resolveDispose();
 					record.abortController.abort();
 				}
+				markStoppedByClose(record);
 			}
 		},
 		resources: (): readonly ModuleCloseStep[] => [
@@ -670,20 +685,10 @@ export function managedUntrustedJsComputeRuntime(
 			{ name: "sandbox.destroy", run: () => closeDestroyAll() },
 		],
 		onExpired: (step) => {
-			// The attempts still running are marked canceled, as a cancellation would; a destroy the
-			// bound cut short leaves its cleanup unproven.
+			// The close marked every attempt it stopped canceled when it began; a destroy the bound cut
+			// short leaves its cleanup unproven.
 			for (const record of closingRecords) {
-				if (!record.settled) {
-					record.settled = true;
-					emit(
-						outcomes,
-						outcome(record, {
-							outcome: "canceled",
-							reason: "managed-untrusted-js-compute-canceled",
-						}),
-					);
-					emit(runStatus, status(record.request, "canceled"));
-				}
+				markStoppedByClose(record);
 				if (step === "sandbox.destroy") publishCleanup(record, "unverifiable");
 			}
 		},

@@ -498,6 +498,23 @@ export function localUntrustedJsComputeRuntime(
 			},
 		});
 	};
+	// What an attempt the close stopped before its driver call settles with.
+	const canceledBeforeAllocation: LocalUntrustedJsComputeDriverOutcome = Object.freeze({
+		outcome: "canceled",
+		code: "local-untrusted-js-compute-canceled-before-allocation",
+		cleanup: "succeeded",
+	});
+	// What an attempt the close stopped after its driver answered settles with.
+	const stoppedByClose = (
+		driverOutcome: LocalUntrustedJsComputeDriverOutcome,
+	): LocalUntrustedJsComputeDriverOutcome =>
+		driverOutcome.outcome === "canceled"
+			? driverOutcome
+			: Object.freeze({
+					outcome: "canceled",
+					code: "local-untrusted-js-compute-canceled",
+					cleanup: driverOutcome.cleanup,
+				});
 	// What a canceled attempt whose driver did not answer settles with.
 	const unansweredCancellation: LocalUntrustedJsComputeDriverOutcome = Object.freeze({
 		outcome: "canceled",
@@ -506,9 +523,10 @@ export function localUntrustedJsComputeRuntime(
 	});
 	// The shared closing flow (graphrefly-ts:D195): its signal replaces a disposed flag. The module
 	// has no transport or store to close: each attempt's driver owns its own cleanup, inside the
-	// bounded in-flight wait. Closing aborts every running attempt; when the wait's bound expires,
-	// each attempt still running is settled the way a canceled attempt whose driver did not answer
-	// is: a `canceled` outcome and run status with unverifiable cleanup.
+	// bounded in-flight wait. Closing aborts every running attempt, and each ends canceled
+	// (graphrefly-ts:D199 (1)): when it ends within the wait's bound, with its driver's cleanup
+	// evidence; when the bound expires first, the way a canceled attempt whose driver did not answer
+	// is, with unverifiable cleanup. Either way it gets a `canceled` outcome and run status.
 	const closing = moduleClosing({
 		group,
 		name,
@@ -565,8 +583,10 @@ export function localUntrustedJsComputeRuntime(
 					signal: record.abortController.signal,
 				}),
 			);
-			// Once closing has begun, the attempt makes no driver call (graphrefly-ts:D195).
+			// Once closing has begun, the attempt makes no driver call (graphrefly-ts:D195); it ends
+			// canceled before its allocation, as the close stopped it (graphrefly-ts:D199 (1)).
 			if (closing.closing) {
+				if (!record.settled) settle(record, canceledBeforeAllocation);
 				active.delete(runtimeAttemptKey(record.request));
 				return;
 			}
@@ -593,13 +613,14 @@ export function localUntrustedJsComputeRuntime(
 						cleanup: "failed",
 					});
 		}
-		// An attempt that ends once closing has begun writes nothing; one the close's expired bound
-		// already settled is not settled again.
-		if (closing.closing || record.settled) {
+		// One the close's expired bound already settled is not settled again.
+		if (record.settled) {
 			active.delete(runtimeAttemptKey(record.request));
 			return;
 		}
-		settle(record, driverOutcome);
+		// An attempt that ends once closing has begun ends canceled, with the cleanup evidence its
+		// driver gave, whatever else the driver answered (graphrefly-ts:D199 (1)).
+		settle(record, closing.closing ? stoppedByClose(driverOutcome) : driverOutcome);
 	};
 	/** Settles one attempt: its usage, outcome, run status, cleanup and lifecycle. */
 	const settle = (

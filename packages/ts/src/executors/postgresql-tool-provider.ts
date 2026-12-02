@@ -476,7 +476,7 @@ export function postgresqlToolProviderRuntime(
 		release: () => topology.release({ reason: `${name}:dispose` }),
 		issue: (code, message) => publishIssue(issue(code, message)),
 		stepBoundMs: opts.closeStepBoundMs,
-		// Aborts every running query; each ends on its own (its outcome is not published).
+		// Aborts every running query; each ends on its own, canceled (graphrefly-ts:D199 (1)).
 		onClosing: () => {
 			for (const run of active.values()) {
 				if (run.cancelKind === undefined) run.cancelKind = "dispose";
@@ -709,9 +709,17 @@ export function postgresqlToolProviderRuntime(
 								profileId,
 							),
 					);
-					// Once closing has begun a run's outcome is not published: the close aborted it, or
-					// marked it when the in-flight bound expired.
-					if (!closing.closing && active.get(request.runId) === run) publishOutcome(run, outcome);
+					// A run the in-flight bound's expiry already marked is not published again. Once
+					// closing has begun a run ends with the outcome its abort gives (canceled
+					// "runtime-disposed" for a run the close aborted), whatever the driver answered
+					// (graphrefly-ts:D199 (1)).
+					if (active.get(request.runId) === run)
+						publishOutcome(
+							run,
+							closing.closing
+								? canceledOrTimeout(run, opts, executorId, profileId, limits.statementTimeoutMs)
+								: outcome,
+						);
 				} finally {
 					if (active.get(request.runId) === run) active.delete(request.runId);
 				}

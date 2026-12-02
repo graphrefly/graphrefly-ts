@@ -5,7 +5,7 @@
 import type { DataIssue } from "../data/index.js";
 import { graph } from "../graph/graph.js";
 import type { Node } from "../node/node.js";
-import type { ToolProviderAdapterRunRequested } from "../orchestration/index.js";
+import type { ExecutorOutcome, ToolProviderAdapterRunRequested } from "../orchestration/index.js";
 import {
 	requestToolProviderAdapterRun,
 	toolProviderRunAdmissionProjector,
@@ -92,6 +92,10 @@ async function build(opts: BuildOptions = {}): Promise<Built> {
 	});
 	const issues: DataIssue[] = [];
 	spyWrites(runtime.issues, issues);
+	const outcomes: ExecutorOutcome[] = [];
+	spyWrites(runtime.outcomes as Node<ExecutorOutcome>, outcomes);
+	const statuses: { status: string }[] = [];
+	spyWrites(runtime.runStatus as Node<{ status: string }>, statuses);
 	inputs.set(input);
 	await settle();
 	let runs = 0;
@@ -124,6 +128,12 @@ async function build(opts: BuildOptions = {}): Promise<Built> {
 					}),
 			};
 		},
+		canceledRuns: () => ({
+			outcomes: outcomes.filter(
+				(outcome) => outcome.kind === "canceled" && outcome.reason === "runtime-disposed",
+			),
+			statuses: statuses.filter((status) => status.status === "canceled"),
+		}),
 		provokeIssue() {
 			cancellations.set({ kind: "not-a-cancellation" } as never);
 		},
