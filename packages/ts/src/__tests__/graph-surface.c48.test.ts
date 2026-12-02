@@ -12,8 +12,8 @@ import { graph, graphTopology, renderSnapshot } from "../index.js";
 
 /**
  * A node the graph does not index, named `~timer#n` in describe, reachable only while `result`
- * holds it by a rewire. (A time operator no longer builds a helper timer: its timers are its
- * setup's own, graphrefly-ts:D194 (4).)
+ * holds it by a rewire. (A time operator no longer builds a helper timer: it starts its timers in
+ * its setup, on its graph's timers, graphrefly-ts:D197.)
  */
 function heldHelper(g: graphApi.Graph) {
 	const source = g.state(1);

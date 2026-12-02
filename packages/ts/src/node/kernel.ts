@@ -16,6 +16,7 @@
  */
 import type { Ctx, CtxDep, DepTerminal, NodeFn, Sink } from "../ctx/types.js";
 import { EnvironmentDrivers } from "../graph/environment.js";
+import { hostTimers, type Timers } from "../graph/timers.js";
 import type { Message, Wave } from "../protocol/messages.js";
 import type { Node } from "./node.js";
 
@@ -213,6 +214,8 @@ class Deferred {
 export class Kernel {
 	/** The graph's environment drivers (D130/D131), for the sources built on it. */
 	environment: EnvironmentDrivers = EnvironmentDrivers.empty();
+	/** The graph's timers (graphrefly-ts:D197): every timer a node of the graph starts runs on them. */
+	timers: Timers = hostTimers;
 	report: ((failure: HostFailure) => void) | undefined;
 	/** R-node@4 (graphrefly:D812): require a recipe on every computed instance. */
 	requireRecipe = false;

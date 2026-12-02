@@ -11,7 +11,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { NodeFn } from "../ctx/types.js";
-import { restartable, restartableOf, restartRecipes } from "../graph/restart.js";
+import { restartable, restartableOf } from "../graph/restart.js";
 import {
 	defaultRestoreRegistry,
 	type Graph,
@@ -143,7 +143,7 @@ interface RetryOpts {
 function c43(opts: { rounds?: number; retry?: RetryOpts } = {}) {
 	const counter: Counter = { starts: 0, opens: 0, closes: 0 };
 	const clock = manualClock();
-	const g = graph();
+	const g = graph({ timers: clock.timers });
 	const a = g.state<unknown>(1, { name: "a" });
 	const u = g.node([a], forward, { name: "u", setup: uSetup(counter), recipe: { ref: "c43.u" } });
 	const r = restartable(g, {
@@ -152,7 +152,6 @@ function c43(opts: { rounds?: number; retry?: RetryOpts } = {}) {
 		recipe: { ref: "c43.inner" },
 		rounds: opts.rounds ?? 2,
 		retry: opts.retry ?? { maxAttempts: 2, initialMs: 100 },
-		timers: clock.timers,
 		name: "r",
 	});
 	return { g, a, u, r, counter, clock };
@@ -163,11 +162,10 @@ function restoreC43(checkpoint: ReturnType<Graph["checkpoint"]>) {
 	const clock = manualClock();
 	const registry: GraphRestoreRegistry = {
 		...defaultRestoreRegistry,
-		...restartRecipes(clock.timers),
 		"c43.u": { ref: "c43.u", build: () => ({ fn: forward, setup: uSetup(counter) }) },
 		"c43.inner": { ref: "c43.inner", build: () => ({ fn: innerFn(counter) }) },
 	};
-	const g = restoreGraph(checkpoint, { registry });
+	const g = restoreGraph(checkpoint, { registry, timers: clock.timers });
 	const owner = g.find("r") as Node<unknown>;
 	return {
 		g,
@@ -478,14 +476,13 @@ describe("C-46 (R-checkpoint@3, R-restart@2): restart owners survive a checkpoin
 function c60(opts: { rounds?: number; retry?: RetryOpts } = {}) {
 	const counter: Counter = { starts: 0, opens: 0, closes: 0 };
 	const clock = manualClock();
-	const g = graph();
+	const g = graph({ timers: clock.timers });
 	const u = g.state<unknown>(1, { name: "u" });
 	const o = restartable(g, {
 		deps: [u],
 		fn: innerFn(counter),
 		rounds: opts.rounds,
 		retry: opts.retry ?? { maxAttempts: 3, initialMs: 100 },
-		timers: clock.timers,
 		name: "o",
 	});
 	const s = record(o.node);

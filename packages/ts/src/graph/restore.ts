@@ -55,6 +55,7 @@ import { restartRecipes } from "./restart.js";
 import { type RestoredReceived, restoredNote } from "./restore-first-run.js";
 import { timer } from "./sources.js";
 import { timeRecipes } from "./time.js";
+import { checkedTimers, type Timers } from "./timers.js";
 import * as topology from "./topology.js";
 
 /** Any function a definition may name: an operator's callback (O-common@2). */
@@ -159,6 +160,12 @@ export interface RestoreGraphOptions {
 	 * a recipe. A checkpoint does not hold this requirement, so a host that wants it asks here.
 	 */
 	requireRecipe?: boolean;
+	/**
+	 * The timers the restored graph runs on, and each mounted graph the restore builds
+	 * (graphrefly-ts:D197); the host's when absent. A checkpoint holds no timers, as a graph's
+	 * timers are not JSON.
+	 */
+	timers?: Timers;
 }
 
 type TimerConfig = { ms: number; period?: number };
@@ -987,12 +994,18 @@ function restoreSeedsOf(
 	return seeds;
 }
 
+/** What a restore gives every graph it builds, the mounted ones included. */
+interface ConstructOptions {
+	readonly requireRecipe: boolean;
+	readonly timers: Timers;
+}
+
 function constructPrepared(
 	prepared: PreparedCheckpoint,
 	registry: GraphRestoreRegistry,
-	requireRecipe: boolean,
+	given: ConstructOptions,
 ): Graph {
-	const out = graph({ name: prepared.checkpoint.name, requireRecipe });
+	const out = graph({ name: prepared.checkpoint.name, ...given });
 	try {
 		const built = new Map<string, Node<unknown>>();
 		// R-checkpoint: each node is built after its declared dependencies, otherwise in checkpoint
@@ -1075,7 +1088,7 @@ function constructPrepared(
 			throw notRestorable(unseeded[0] as string, "its restore did not build it under its id");
 
 		for (const mount of prepared.mounts) {
-			topology.mount(out, constructPrepared(mount.prepared, registry, requireRecipe), mount.at);
+			topology.mount(out, constructPrepared(mount.prepared, registry, given), mount.at);
 		}
 	} finally {
 		clearRestoredCollectionMap(out);
@@ -1088,7 +1101,8 @@ function constructPrepared(
  *
  * @param checkpoint - A `graphrefly-ts/checkpoint@2` checkpoint; an earlier format is refused.
  * @param options - The registry of recipe factories, restore extensions and named definitions,
- *   and whether the restored graph requires a recipe on every computed node.
+ *   whether the restored graph requires a recipe on every computed node, and the timers it and
+ *   each mounted graph run on (the host's by default).
  * @returns A new graph with no subscribers; no recipe function has run.
  * @example
  * ```ts
@@ -1110,15 +1124,19 @@ export function restoreGraph(checkpoint: GraphCheckpoint, options: RestoreGraphO
 		throw new Error("restoreGraph: registry must be a Map or object");
 	}
 	for (const key of Object.keys(options)) {
-		if (key !== "registry" && key !== "requireRecipe") {
+		if (key !== "registry" && key !== "requireRecipe" && key !== "timers") {
 			throw new Error(`restoreGraph: unknown option '${key}'`);
 		}
 	}
+	const timers = checkedTimers(options.timers, "restoreGraph");
 	validateCheckpointNodeJson(checkpoint);
 	// JSON admission owns one detached input tree before any registry callback sees its data.
 	const detached = toCheckpointJson(checkpoint) as unknown as GraphCheckpoint;
 	const prepared = prepareCheckpoint(detached, options.registry);
 	if (options.requireRecipe !== undefined && typeof options.requireRecipe !== "boolean")
 		throw new Error("restoreGraph: requireRecipe must be a boolean");
-	return constructPrepared(prepared, options.registry, options.requireRecipe === true);
+	return constructPrepared(prepared, options.registry, {
+		requireRecipe: options.requireRecipe === true,
+		timers,
+	});
 }

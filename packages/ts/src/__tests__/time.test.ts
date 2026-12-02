@@ -18,7 +18,7 @@ const data = (msgs: Message[]) =>
 const types = (msgs: Message[]) => msgs.map((m) => m[0]);
 const timerCount = () => vi.getTimerCount();
 
-// The time operators on the host's timers (hostTimers, graphrefly-ts:D194 (4)), driven with fake
+// The time operators on the host's timers (a graph built without any, graphrefly-ts:D197), driven with fake
 // timers like the source tests. The contract cases are in d817-operators.time.test.ts.
 describe("time operators on the host's timers", () => {
 	beforeEach(() => vi.useFakeTimers());

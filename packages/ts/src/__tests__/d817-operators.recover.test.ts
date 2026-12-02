@@ -19,7 +19,6 @@ import {
 	map,
 	type Node,
 	repeat,
-	restartRecipes,
 	restoreGraph,
 	retry,
 	type StateNode,
@@ -250,15 +249,14 @@ describe("retry (O-retry@1)", () => {
 	});
 
 	it("waits the policy's delay, and the next attempt runs on what its source holds then (OT-583)", () => {
-		const g = graph();
 		const clock = manualClock();
+		const g = graph({ timers: clock.timers });
 		const s = g.state<number>(none<number>());
 		const x = retry(g, {
 			of: failOn3(),
 			deps: [s],
 			maxAttempts: 2,
 			initialMs: 100,
-			timers: clock.timers,
 		});
 		const k = record(x.node);
 		s.set(1);
@@ -269,15 +267,14 @@ describe("retry (O-retry@1)", () => {
 	});
 
 	it("an INVALIDATE of the running inner retracts and uses no attempt (OT-594)", () => {
-		const g = graph();
 		const clock = manualClock();
+		const g = graph({ timers: clock.timers });
 		const s = g.state<number>(none<number>());
 		const x = retry(g, {
 			of: failOn3(),
 			deps: [s],
 			maxAttempts: 3,
 			initialMs: 100,
-			timers: clock.timers,
 		});
 		const k = record(x.node);
 		s.set(3);
@@ -300,15 +297,14 @@ describe("retry (O-retry@1)", () => {
 			},
 			{ registry },
 		);
-		const g = graph();
 		const clock = manualClock();
+		const g = graph({ timers: clock.timers });
 		const s = g.state<number>(none<number>(), { name: "s" });
 		const x = retry(g, {
 			of: map(double),
 			deps: [s],
 			maxAttempts: 3,
 			initialMs: 100,
-			timers: clock.timers,
 			name: "x",
 		});
 		expect(g.definition(x.node).recipe).toMatchObject({ ref: "restart.owner" });
@@ -318,7 +314,8 @@ describe("retry (O-retry@1)", () => {
 		clock.advance(60);
 		const clock2 = manualClock();
 		const r = restoreGraph(JSON.parse(JSON.stringify(g.checkpoint())), {
-			registry: { ...registry, ...restartRecipes(clock2.timers) },
+			registry,
+			timers: clock2.timers,
 		});
 		k.stop();
 		clock.drop();

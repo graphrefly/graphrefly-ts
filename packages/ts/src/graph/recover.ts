@@ -17,8 +17,8 @@
  *   repeat       inner is the operator `of` over `deps` at `<name>/inner`, which the owner renews
  *                with a new instance of its own definition for each attempt and round. retry is an
  *                owner of one round; repeat one of `rounds`, each with a retry policy's attempts.
- *                A delay runs on the `timers` given, or the host's (graphrefly-ts:D194 (4));
- *                `restartRecipes(timers)` gives a restore's registry bound to them.
+ *                A delay runs on the timers of the graph they are built in
+ *                (graphrefly-ts:D197).
  */
 
 import type { Ctx, CtxDep } from "../ctx/types.js";
@@ -34,7 +34,6 @@ import {
 	sendArrays,
 } from "./operators.js";
 import { ownedInner, type Restartable, type RestartRetry } from "./restart.js";
-import type { Timers } from "./sources.js";
 
 /**
  * The handler of a catchError: the Node to follow after the source's ERROR. It is given the host of
@@ -132,7 +131,7 @@ export function catchError<S>(handler: Callback<ErrorHandler<S>>): Operator<S, S
 	};
 }
 
-/** What retry and repeat share: the inner, its dependencies, the timers and the name. */
+/** What retry and repeat share: the inner, its dependencies and the name. */
 interface OwnedOptions<T> {
 	/** The inner: an operator, built at `<name>/inner` over `deps` and renewed for each attempt. */
 	readonly of: Operator<unknown, T>;
@@ -143,8 +142,6 @@ interface OwnedOptions<T> {
 	 * one on the inner, the owner carries its recipe too and a checkpoint can restore both.
 	 */
 	readonly recipe?: unknown;
-	/** The timers a delay runs on (graphrefly-ts:D194 (4)); the host's by default. */
-	readonly timers?: Timers;
 	readonly name?: string;
 }
 
@@ -172,7 +169,6 @@ function owned<T>(
 	return ownedInner<T>(graph, name, opts.deps, {
 		rounds,
 		retry,
-		timers: opts.timers,
 		// The inner operator's inputs and ids, checked before any node is built.
 		check: (innerName) => {
 			checkOperatorInputs(opts.of, opts.deps);
@@ -200,7 +196,7 @@ function owned<T>(
  * full, for the same attempt.
  *
  * @param graph - The graph the owner, its inner and its restart state are built in.
- * @param opts - The inner `of` and its `deps`, the policy, and `timers`, `name`, `recipe`.
+ * @param opts - The inner `of` and its `deps`, the policy, and `name`, `recipe`.
  * @returns The owner, its inner and its restart state.
  * @category operators
  * @example
@@ -235,7 +231,7 @@ export function retry<T>(graph: Graph, opts: RetryOptions<T>): Restartable<T> {
  *
  * @param graph - The graph the owner, its inner and its restart state are built in.
  * @param opts - The inner `of` and its `deps`, `rounds`, an optional `retry` policy, and
- *   `timers`, `name`, `recipe`.
+ *   `name`, `recipe`.
  * @returns The owner, its inner and its restart state.
  * @category operators
  * @example

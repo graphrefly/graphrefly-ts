@@ -87,6 +87,7 @@ import {
 	operatorNodeOfHost,
 } from "./operators.js";
 import { realNodeFn, receivedInNote, restoredFirstRun } from "./restore-first-run.js";
+import { checkedTimers } from "./timers.js";
 
 export type {
 	TopologyGroup,
@@ -185,6 +186,7 @@ export class Graph {
 
 	constructor(opts: GraphOptions = {}) {
 		this._core.environment = opts.environment ?? EnvironmentDrivers.empty();
+		this._core.timers = checkedTimers(opts.timers, "graph");
 		this._profile = opts.profile ? new WeakMap() : undefined;
 		this._core.report = opts.report;
 		this._core.requireRecipe = opts.requireRecipe === true;

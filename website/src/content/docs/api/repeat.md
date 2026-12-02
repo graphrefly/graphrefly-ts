@@ -34,7 +34,7 @@ function repeat(
 | Parameter | Type | Description |
 |---|---|---|
 | `graph` | `Graph` | The graph the owner, its inner and its restart state are built in. |
-| `opts` | `RepeatOptions<T>` | The inner `of` and its `deps`, `rounds`, an optional `retry` policy, and `timers`, `name`, `recipe`. |
+| `opts` | `RepeatOptions<T>` | The inner `of` and its `deps`, `rounds`, an optional `retry` policy, and `name`, `recipe`. |
 
 ## Returns
 

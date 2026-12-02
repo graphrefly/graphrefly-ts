@@ -27,7 +27,7 @@ function restoreGraph(
 | Parameter | Type | Description |
 |---|---|---|
 | `checkpoint` | `GraphCheckpoint` | A `graphrefly-ts/checkpoint@2` checkpoint; an earlier format is refused. |
-| `options` | `RestoreGraphOptions` | The registry of recipe factories, restore extensions and named definitions, and whether the restored graph requires a recipe on every computed node. |
+| `options` | `RestoreGraphOptions` | The registry of recipe factories, restore extensions and named definitions, whether the restored graph requires a recipe on every computed node, and the timers it and each mounted graph run on (the host's by default). |
 
 ## Returns
 

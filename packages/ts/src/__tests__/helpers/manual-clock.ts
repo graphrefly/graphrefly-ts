@@ -2,8 +2,8 @@
  * A clock a test owns, ported from graphrefly reference/operators/clock.mjs for the trace runner's
  * `advance` step (operators/README.md, "A clock it owns"). Test-only.
  *
- * Operators that need time are given `timers`, { set(fn, ms), clear(handle) }, and never read the
- * time (graphrefly-ts:D194 (4)). Here they are this clock's, and no time passes but by advance(ms).
+ * A graph is given `timers`, { set(fn, ms), clear(handle) }, and its nodes never read the time
+ * (graphrefly-ts:D197). Here they are this clock's, and no time passes but by advance(ms).
  * A timer fires when the clock reaches its due time, and a timer started by a firing is due from
  * that firing's time, so one advance over several periods fires each. Two timers due at the same
  * instant fire in the order they were set, or, with `reverse`, the later one first: no rule gives

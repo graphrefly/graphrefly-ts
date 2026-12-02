@@ -37,7 +37,7 @@ function retry(
 | Parameter | Type | Description |
 |---|---|---|
 | `graph` | `Graph` | The graph the owner, its inner and its restart state are built in. |
-| `opts` | `RetryOptions<T>` | The inner `of` and its `deps`, the policy, and `timers`, `name`, `recipe`. |
+| `opts` | `RetryOptions<T>` | The inner `of` and its `deps`, the policy, and `name`, `recipe`. |
 
 ## Returns
 

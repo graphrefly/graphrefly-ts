@@ -1,6 +1,7 @@
 import type { Node, NodeOptions } from "../node/node.js";
 import type { GraphCheckpointJson } from "./checkpoint.js";
 import type { EnvironmentDrivers } from "./environment.js";
+import type { Timers } from "./timers.js";
 
 /** Map a tuple of Nodes to the tuple of their value types (typed value-level fn args). */
 export type DepValues<D extends readonly Node<unknown>[]> = {
@@ -42,6 +43,13 @@ export interface GraphOptions {
 	name?: string;
 	/** Graph-owned environment drivers for source/adapter boundaries (D130/D131). */
 	environment?: EnvironmentDrivers;
+	/**
+	 * The timers every node of this graph starts its timers on: the time operators, retry and
+	 * repeat, restartable, the timer sources and fromCron's poll (graphrefly-ts:D197). The host's
+	 * when absent. None of those takes timers of its own; a part that must run on other timers is
+	 * built in a graph of its own, and a mounted graph runs on its own graph's timers.
+	 */
+	timers?: Timers;
 	/**
 	 * Count and time each run of this graph's registered nodes, for graphProfile (D39; default
 	 * off). The count is the graph's own (graphrefly-ts:D193 (2)).

@@ -39,25 +39,12 @@ import type { Graph } from "./graph.js";
 import type { SugarOpts } from "./graph-types.js";
 import { initNode, jsonOrUndefined, type Operator } from "./operators.js";
 
+export { hostTimers, type Timers } from "./timers.js";
+
 /**
  * Values accepted by {@link fromAny}: an existing Node, a Promise, an (a)sync iterable, or a
  * bare scalar. The universal coercion target for higher-order operators (CSP-2.7).
  */
-/**
- * Timers an operator is given, as graphrefly reference/operators/recover.mjs has them: the
- * operator starts and clears them and reads no time itself (graphrefly-ts:D194 (4)).
- */
-export interface Timers {
-	set(fn: () => void, ms: number): unknown;
-	clear(handle: unknown): void;
-}
-
-/** The host's timers: the default of an operator given none. */
-export const hostTimers: Timers = Object.freeze({
-	set: (fn: () => void, ms: number): unknown => setTimeout(fn, ms),
-	clear: (handle: unknown): void => clearTimeout(handle as ReturnType<typeof setTimeout>),
-});
-
 export type NodeInput<T> = Node<T> | PromiseLike<T> | AsyncIterable<T> | Iterable<T> | T;
 
 /** Host-boundary options for {@link singleFromAny}. */
@@ -542,16 +529,19 @@ export function fromCron(
 	if (!Number.isFinite(tickMs) || tickMs <= 0) {
 		throw new RangeError("fromCron: tickMs must be a positive finite number");
 	}
-	return source<Date | number | string>("fromCron", (ctx) => {
+	return source<Date | number | string>("fromCron", (ctx, host) => {
+		// The poll runs on the graph's timers (graphrefly-ts:D197); the time it matches is the wall
+		// clock's.
+		const { timers } = host;
 		let done = false;
 		let lastFiredKey: string | undefined;
 		let firedTimezoneDay: string | undefined;
 		const firedTimezoneMinutes = new Set<string>();
-		let intervalId: ReturnType<typeof setInterval> | undefined;
+		let poll: unknown;
 		const cleanup = () => {
 			done = true;
-			if (intervalId !== undefined) clearInterval(intervalId);
-			intervalId = undefined;
+			if (poll !== undefined) timers.clear(poll);
+			poll = undefined;
 			signal?.removeEventListener("abort", onAbort);
 		};
 		const onAbort = () => {
@@ -588,8 +578,14 @@ export function fromCron(
 			return cleanup;
 		}
 		signal?.addEventListener("abort", onAbort, { once: true });
+		const next = () => {
+			poll = undefined;
+			if (done) return;
+			poll = timers.set(next, tickMs);
+			check();
+		};
 		check();
-		intervalId = setInterval(check, tickMs);
+		if (!done) poll = timers.set(next, tickMs);
 		return cleanup;
 	});
 }
@@ -812,7 +808,9 @@ export function fromWebhookWithOptions(
 
 function timerSource(factory: string, ms: number, opts?: TimerSourceOpts): Operator<never, number> {
 	const { period, signal } = opts ?? {};
-	const op = source<number>(factory, (ctx) => {
+	const op = source<number>(factory, (ctx, host) => {
+		// The graph's timers (graphrefly-ts:D197): each tick, the first and each period's, is one.
+		const { timers } = host;
 		let done = false;
 		// The tick count is private state (R-checkpoint@1), so a restored source counts on.
 		const nextCount = () => {
@@ -820,12 +818,11 @@ function timerSource(factory: string, ms: number, opts?: TimerSourceOpts): Opera
 			ctx.state.set(count + 1);
 			return count;
 		};
-		let t: ReturnType<typeof setTimeout> | undefined;
-		let iv: ReturnType<typeof setInterval> | undefined;
+		let t: unknown;
 		const cleanup = () => {
 			done = true;
-			if (t !== undefined) clearTimeout(t);
-			if (iv !== undefined) clearInterval(iv);
+			if (t !== undefined) timers.clear(t);
+			t = undefined;
 			signal?.removeEventListener("abort", onAbort);
 		};
 		const onAbort = () => {
@@ -833,15 +830,18 @@ function timerSource(factory: string, ms: number, opts?: TimerSourceOpts): Opera
 			cleanup();
 			ctx.down([["ERROR", errorPayload(signal?.reason)]]);
 		};
-		const finish = () => {
+		// Each period's tick is due from the one before it, as the clock fired it.
+		const tick = () => {
+			t = undefined;
 			if (done) return;
-			if (period != null) {
-				ctx.down([["DATA", nextCount()]]);
-				iv = setInterval(() => {
-					if (done) return;
-					ctx.down([["DATA", nextCount()]]);
-				}, period);
-			} else {
+			t = timers.set(tick, period as number);
+			ctx.down([["DATA", nextCount()]]);
+		};
+		const finish = () => {
+			t = undefined;
+			if (done) return;
+			if (period != null) tick();
+			else {
 				// One-shot: DATA then COMPLETE in one wave (terminal-is-forever).
 				done = true;
 				signal?.removeEventListener("abort", onAbort);
@@ -853,7 +853,7 @@ function timerSource(factory: string, ms: number, opts?: TimerSourceOpts): Opera
 			return;
 		}
 		signal?.addEventListener("abort", onAbort, { once: true });
-		t = setTimeout(finish, ms);
+		t = timers.set(finish, ms);
 		return cleanup;
 	});
 	// A signal is a host object, so a timer that takes one is local-only (R-checkpoint).

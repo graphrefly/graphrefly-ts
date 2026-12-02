@@ -19,10 +19,7 @@ import { bufferTime } from "@graphrefly/ts/operators";
 ## Signature
 
 ```ts
-function bufferTime(
-	ms: number,
-	opts: TimeOptions = {},
-): Operator<S, S[]>
+function bufferTime(ms: number): Operator<S, S[]>
 ```
 
 ## Parameters
@@ -30,7 +27,6 @@ function bufferTime(
 | Parameter | Type | Description |
 |---|---|---|
 | `ms` | `number` | The window, a positive integer of milliseconds. |
-| `opts` | `TimeOptions` | `timers` to run on; the host's by default. |
 
 ## Returns
 

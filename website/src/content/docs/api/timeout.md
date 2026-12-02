@@ -19,10 +19,7 @@ import { timeout } from "@graphrefly/ts/operators";
 ## Signature
 
 ```ts
-function timeout(
-	ms: number,
-	opts: TimeOptions = {},
-): Operator<S, S>
+function timeout(ms: number): Operator<S, S>
 ```
 
 ## Parameters
@@ -30,7 +27,6 @@ function timeout(
 | Parameter | Type | Description |
 |---|---|---|
 | `ms` | `number` | The deadline, a positive integer of milliseconds. |
-| `opts` | `TimeOptions` | `timers` to run on; the host's by default. |
 
 ## Returns
 

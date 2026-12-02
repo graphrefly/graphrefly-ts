@@ -78,6 +78,9 @@ const ALLOW_ALL = new Set<string>([
  * unless explicitly listed for a sanctioned boundary file.
  */
 const ALLOW_LABELS = new Map<string, ReadonlySet<string>>([
+	// graphrefly-ts:D197 the host's timers, the default a graph gives its nodes; every timed node
+	// starts its timers on its graph's timers, never on the host's directly.
+	["packages/ts/src/graph/timers.ts", new Set<string>(["setTimeout("])],
 	// D641 committed-fact journal is application-infrastructure over passive storage.
 	// Promise.resolve installs its single-handle serializer before caller/backend code
 	// and normalizes synchronous host adapter throws; it never enters the graph wave core.

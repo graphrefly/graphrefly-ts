@@ -408,7 +408,6 @@ export {
 	bufferTime,
 	debounce,
 	delay,
-	type TimeOptions,
 	throttle,
 	timeout,
 	timeRecipes,

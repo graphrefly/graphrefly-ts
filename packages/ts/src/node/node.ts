@@ -7,6 +7,7 @@ import { assertLocalName } from "./naming.js";
 
 import type { NodeFn, Sink } from "../ctx/types.js";
 import type { EnvironmentDrivers } from "../graph/environment.js";
+import type { Timers } from "../graph/timers.js";
 import {
 	bindKNode,
 	copyData,
@@ -152,10 +153,13 @@ export function makeNode<T>(
 
 /**
  * What an operator or source is given where it is built (graphrefly-ts:D193 (3), (5)): its graph's
- * environment drivers and a way to build nodes in that graph, such as an inner or a timer.
+ * environment drivers and timers (graphrefly-ts:D197), and a way to build nodes in that graph,
+ * such as an inner.
  */
 export interface OperatorHost {
 	readonly environment: EnvironmentDrivers;
+	/** The graph's timers (graphrefly-ts:D197): an operator starts and clears its timers on them. */
+	readonly timers: Timers;
 	/** The dependencies the operator's node was built with (its declared ones); [] otherwise. */
 	readonly deps: readonly Node<unknown>[];
 	/** Build a node in this graph: a state with no dependencies and no function, else computed. */
@@ -195,6 +199,9 @@ export function hostOfKernel(kernel: Kernel): OperatorHost {
 			get environment() {
 				return kernel.environment;
 			},
+			get timers() {
+				return kernel.timers;
+			},
 			deps: [],
 			node: (deps, fn, opts = {}) => makeNode(kernel, deps, fn, opts),
 			find: (id) => registeredFinder?.(kernel, id),
@@ -214,6 +221,9 @@ export function hostWithDeps(
 	const out: OperatorHost = {
 		get environment() {
 			return host.environment;
+		},
+		get timers() {
+			return host.timers;
 		},
 		deps: [...deps],
 		node: host.node,

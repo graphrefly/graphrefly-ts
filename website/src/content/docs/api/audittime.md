@@ -19,10 +19,7 @@ import { auditTime } from "@graphrefly/ts/operators";
 ## Signature
 
 ```ts
-function auditTime(
-	ms: number,
-	opts: TimeOptions = {},
-): Operator<S, S>
+function auditTime(ms: number): Operator<S, S>
 ```
 
 ## Parameters
@@ -30,7 +27,6 @@ function auditTime(
 | Parameter | Type | Description |
 |---|---|---|
 | `ms` | `number` | The window, a positive integer of milliseconds. |
-| `opts` | `TimeOptions` | `timers` to run on; the host's by default. |
 
 ## Returns
 

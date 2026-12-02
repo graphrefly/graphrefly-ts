@@ -20,7 +20,6 @@ function restartOwner(
 	graph: Graph,
 	id: string,
 	config: RestartOwnerConfig,
-	timers: Timers = hostTimers,
 ): Required<GraphRecipeBuild>
 ```
 
@@ -31,7 +30,6 @@ function restartOwner(
 | `graph` | `Graph` | Missing @param graph JSDoc. |
 | `id` | `string` | Missing @param id JSDoc. |
 | `config` | `RestartOwnerConfig` | Missing @param config JSDoc. |
-| `timers` | `Timers` | Missing @param timers JSDoc. |
 
 ## Returns
 
@@ -45,7 +43,6 @@ This page was generated from source JSDoc, but the structured API tags are incom
 - Missing `@param graph`.
 - Missing `@param id`.
 - Missing `@param config`.
-- Missing `@param timers`.
 - Missing `@category`.
 - Missing `@example`.
 

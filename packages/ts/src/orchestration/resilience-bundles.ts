@@ -10,7 +10,6 @@ import {
 	shouldRetry,
 } from "../graph/resilience.js";
 import type { GraphRecipeFactory } from "../graph/restore.js";
-import type { Timers } from "../graph/sources.js";
 import { timeout as timeoutOperator } from "../graph/time.js";
 import type { Node } from "../node/node.js";
 
@@ -330,14 +329,10 @@ export function timeoutBundle<T>(
 	graph: Graph,
 	source: Node<T>,
 	ms: number,
-	opts: { name?: string; timers?: Timers } = {},
+	opts: { name?: string } = {},
 ): TimeoutBundle<T> {
 	const name = moduleName(graph, opts.name, "timeout");
-	const node = graph.initNode(
-		timeoutOperator<T>(ms, opts.timers === undefined ? {} : { timers: opts.timers }),
-		[source as Node<unknown>],
-		{ name },
-	);
+	const node = graph.initNode(timeoutOperator<T>(ms), [source as Node<unknown>], { name });
 	const status = graph.node<"running" | "completed" | "errored">(
 		[node],
 		(ctx) => {

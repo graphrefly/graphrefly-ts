@@ -4,8 +4,8 @@
  *
  * TS harness for the active root contracts O-debounce@1, O-throttle@1, O-auditTime@1, O-delay@1,
  * O-bufferTime@1 and O-timeout@1, read with O-common@2 ("A timer's firing is a new wave";
- * ~/src/graphrefly/operators/contracts.jsonl at the pinned root commit) and graphrefly-ts:D194 (4)
- * (an operator is given timers { set, clear } and reads no time itself). The cases are written
+ * ~/src/graphrefly/operators/contracts.jsonl at the pinned root commit) and graphrefly-ts:D197
+ * (an operator runs on its graph's timers { set, clear } and reads no time itself). The cases are written
  * from the contract sentences; the canonical traces they echo are named, and the trace report
  * (traces:report) is the package's result against those traces.
  */
@@ -64,9 +64,9 @@ const OPS: ReadonlyArray<readonly [string, TimeOp]> = [
 
 /** One source `s` and the operator `x` over it, on the clock's timers. */
 function over<T>(clock: ManualClock, op: TimeOp, ms = 100, initial: T = none<T>()) {
-	const g = graph();
+	const g = graph({ timers: clock.timers });
 	const s = g.state<T>(initial, { name: "s" });
-	const x = g.initNode(op<T>(ms, { timers: clock.timers }), [s], { name: "x" });
+	const x = g.initNode(op<T>(ms), [s], { name: "x" });
 	return { g, s, x };
 }
 
@@ -75,9 +75,7 @@ function restored(g: Graph, clock: ManualClock, stops: readonly (() => void)[] =
 	const checkpoint = JSON.parse(JSON.stringify(g.checkpoint()));
 	for (const stop of stops) stop();
 	clock.drop();
-	return restoreGraph(checkpoint, {
-		registry: { ...defaultRestoreRegistry, ...timeRecipes(clock.timers) },
-	});
+	return restoreGraph(checkpoint, { registry: defaultRestoreRegistry, timers: clock.timers });
 }
 const stateIn = <T>(g: Graph, id: string) => g.find(id) as unknown as StateNode<T>;
 
@@ -85,7 +83,7 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-describe("the time family's shape (O-common@2, graphrefly-ts:D194 (4))", () => {
+describe("the time family's shape (O-common@2, graphrefly-ts:D197)", () => {
 	it("each is an operator built with g.initNode over one source, carrying its recipe { ms }", () => {
 		const clock = manualClock();
 		for (const [name, op] of OPS) {
@@ -354,9 +352,9 @@ describe("O-auditTime@1", () => {
 describe("O-delay@1", () => {
 	it("sends the arrays of one wave as they came, each a wave of its own (OT-489)", () => {
 		const clock = manualClock();
-		const g = graph();
+		const g = graph({ timers: clock.timers });
 		const s = g.node<number>([], null);
-		const x = g.initNode(delay<number>(100, { timers: clock.timers }), [s]);
+		const x = g.initNode(delay<number>(100), [s]);
 		const r = record(x);
 		g.batch(() => {
 			s.set(1);
@@ -403,9 +401,9 @@ describe("O-delay@1", () => {
 
 	it("a restored delay starts every queued item's timer again in full, and a saved source value is not queued again (OT-23)", () => {
 		const clock = manualClock();
-		const g = graph();
+		const g = graph({ timers: clock.timers });
 		const s = g.state<number>(none<number>(), { name: "s" });
-		const d = g.initNode(delay<number>(100, { timers: clock.timers }), [s], { name: "d" });
+		const d = g.initNode(delay<number>(100), [s], { name: "d" });
 		const sum = define("sum", (acc: number, v: number) => acc + v);
 		const a = g.initNode(scan(sum, 0), [d], { name: "a" });
 		const r = record(a);
@@ -416,7 +414,8 @@ describe("O-delay@1", () => {
 		r.stop();
 		clock.drop();
 		const h = restoreGraph(checkpoint, {
-			registry: restoreRegistry([sum], { ...defaultRestoreRegistry, ...timeRecipes(clock.timers) }),
+			registry: restoreRegistry([sum], { ...defaultRestoreRegistry }),
+			timers: clock.timers,
 		});
 		const k = record(h.find("a") as Node<unknown>);
 		expect(k.arrays).toEqual([start(["DATA", 10])]);

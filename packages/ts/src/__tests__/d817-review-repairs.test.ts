@@ -900,7 +900,7 @@ describe("review finding 12: a restart owner removes the abort listener of each 
 		};
 		try {
 			const clock = manualClock();
-			const g = graph();
+			const g = graph({ timers: clock.timers });
 			const s = g.state(0, { name: "s" });
 			const r = retry(g, {
 				of: map((v: number) => {
@@ -910,7 +910,6 @@ describe("review finding 12: a restart owner removes the abort listener of each 
 				deps: [s],
 				maxAttempts: 1000,
 				initialMs: 1,
-				timers: clock.timers,
 				name: "r",
 			});
 			r.node.subscribe(() => {});

@@ -20,9 +20,9 @@
  * takes the state's current value as served, so a request made before or while it was inactive
  * does not restart the inner it has just activated.
  *
- * Time: a retry's delay runs on the `timers` the owner is given, or the host's; the owner reads
- * no time itself (graphrefly-ts:D194 (4)). Timers are not JSON, so `restartRecipes(timers)` gives
- * a restore's registry bound to them.
+ * Time: a retry's delay runs on the timers of the graph the owner is built in, `graph({ timers })`
+ * or the host's; the owner reads no time itself and takes no timers of its own
+ * (graphrefly-ts:D197), so a restored owner runs on the timers `restoreGraph` is given.
  */
 import type { Ctx, CtxDep, NodeFn } from "../ctx/types.js";
 import { type Node, type StateNode, terminalOfNode } from "../node/node.js";
@@ -30,10 +30,9 @@ import { graphNodeIdOf } from "../node/runtime-accessors.js";
 import type { NodeOptions } from "../node/types.js";
 import type { Message } from "../protocol/messages.js";
 import type { GraphCheckpointJson } from "./checkpoint.js";
-import type { Graph } from "./graph.js";
+import { type Graph, hostOfGraph } from "./graph.js";
 import { assertModuleBuild, moduleName } from "./module-naming.js";
 import type { GraphRecipeBuild, GraphRecipeFactory } from "./restore.js";
-import { hostTimers, type Timers } from "./sources.js";
 
 /**
  * The retry policy, as graphrefly reference/operators/recover.mjs has it: `maxAttempts` counts
@@ -115,8 +114,9 @@ export function restartOwner(
 	graph: Graph,
 	id: string,
 	config: RestartOwnerConfig,
-	timers: Timers = hostTimers,
 ): Required<GraphRecipeBuild> {
+	// The graph's timers (graphrefly-ts:D197): a retry's delay runs on them.
+	const { timers } = hostOfGraph(graph);
 	const n = config.deps.length;
 	const { rounds, retry } = config;
 	let declared: readonly Node<unknown>[] | undefined;
@@ -268,7 +268,6 @@ export interface RestartableOptions<T> {
 	readonly rounds?: number;
 	/** Within a round, an ERROR of attempt n is retried after the policy's delay. Default none. */
 	readonly retry?: RestartRetry;
-	readonly timers?: Timers;
 	readonly name?: string;
 }
 
@@ -287,7 +286,6 @@ export function restartable<T>(graph: Graph, opts: RestartableOptions<T>): Resta
 	return ownedInner<T>(graph, name, opts.deps, {
 		rounds: opts.rounds,
 		retry: opts.retry,
-		timers: opts.timers,
 		inner: (deps, innerName) =>
 			graph.node<T>(deps, opts.fn, {
 				name: innerName,
@@ -309,7 +307,6 @@ export function ownedInner<T>(
 	opts: {
 		readonly rounds?: number;
 		readonly retry?: RestartRetry;
-		readonly timers?: Timers;
 		readonly inner: (deps: readonly Node<unknown>[], innerName: string) => Node<T>;
 		/** Refuse, before anything is built, what building the inner `innerName` would refuse. */
 		readonly check?: (innerName: string) => void;
@@ -327,7 +324,7 @@ export function ownedInner<T>(
 	const restartState = graph.state<number>(undefined as never, { name: `${name}/restart` });
 	const inner = opts.inner(deps, `${name}/inner`);
 	const config: RestartOwnerConfig = { deps: deps.map((d) => graphNodeIdOf(d)), rounds, retry };
-	const built = restartOwner(graph, name, config, opts.timers);
+	const built = restartOwner(graph, name, config);
 	const recipe = graph.definition(inner).recipe;
 	const node = graph.node<T>(
 		[...deps, inner as Node<unknown>, restartState as Node<unknown>],
@@ -377,15 +374,16 @@ function ownerConfig(config: GraphCheckpointJson | undefined): RestartOwnerConfi
 	};
 }
 
-/** The registry of a restore, bound to the timers the restored owners run on. */
-export function restartRecipes(
-	timers: Timers = hostTimers,
-): Readonly<Record<string, GraphRecipeFactory<RestartOwnerConfig>>> {
+/**
+ * The registry of a restore for restart owners; the default registry holds it. A restored owner
+ * runs on the restored graph's timers (graphrefly-ts:D197).
+ */
+export function restartRecipes(): Readonly<Record<string, GraphRecipeFactory<RestartOwnerConfig>>> {
 	return Object.freeze({
 		[RESTART_OWNER_REF]: {
 			ref: RESTART_OWNER_REF,
 			validateConfig: ownerConfig,
-			build: (config, ctx) => restartOwner(ctx.graph, ctx.id, config, timers),
+			build: (config, ctx) => restartOwner(ctx.graph, ctx.id, config),
 		},
 	});
 }

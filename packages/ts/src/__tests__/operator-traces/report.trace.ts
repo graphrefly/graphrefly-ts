@@ -4,8 +4,8 @@
  * a package"). Run with `pnpm --filter @graphrefly/ts run traces:report`; not part of `pnpm test`.
  *
  * The traces are read from the sibling root checkout (or GRAPHREFLY_ROOT) and must match the pinned
- * digest: a missing or different file fails closed. The time operators, and a retry's or a repeat's
- * delays, run on the runner's own clock, whose timers they are given (graphrefly-ts:D194 (4)), so no
+ * digest: a missing or different file fails closed. The trace's graph runs on the runner's own
+ * clock, so the time operators, and a retry's or a repeat's delays, do (graphrefly-ts:D197), and no
  * time passes for them but by an `advance` step. No host timer is installed or faked: a trace during
  * which anything sets a host timer with a delay fails (class error), so no operator reads time of
  * its own.
@@ -95,7 +95,7 @@ afterAll(() => {
 		packageRevision: __GRAPHREFLY_TS_PACKAGE_REVISION__,
 		sourceRevision: process.env.GRAPHREFLY_TS_SOURCE_REVISION ?? "working tree",
 		clock:
-			"the runner's own clock (a port of reference/operators/clock.mjs): its timers { set, clear } are given to the time operators and to retry's and repeat's delays (graphrefly-ts:D194 (4)), only advance steps move it, and two timers due at once fire in the order they were set; no host timer is faked, and a trace that sets one with a delay fails",
+			"the runner's own clock (a port of reference/operators/clock.mjs): its timers { set, clear } are the trace's graph's, and a restored graph's, so the time operators and retry's and repeat's delays run on them (graphrefly-ts:D197), only advance steps move it, and two timers due at once fire in the order they were set; no host timer is faked, and a trace that sets one with a delay fails",
 		hostTimersSet: hostTimers,
 		ships: CONTRACT_OPERATORS.filter((op) => NOT_SHIPPED[op] === undefined),
 		notShipped: NOT_SHIPPED,

@@ -7,10 +7,10 @@
  * Each is one operator node over its source, built with `g.initNode(op, [source])`, with its recipe
  * `{ ref, config: { ms } }`. It builds no node besides its own: its timers are its setup's.
  *
- * Time. An operator is given `timers`, { set(fn, ms), clear(handle) }, and never reads the time: it
- * starts a timer and cancels it (graphrefly-ts:D194 (4)). Without one it takes the host's
- * ({@link hostTimers}). Timers are not JSON, so a recipe cannot hold them: {@link timeRecipes}
- * gives the registry of a restore, bound to the timers the restoring host runs on. A timer's firing
+ * Time. An operator runs on the timers of the graph it is built in, { set(fn, ms), clear(handle) },
+ * given by `graph({ timers })` or the host's, and never reads the time: it starts a timer and
+ * cancels it (graphrefly-ts:D197). It takes no timers of its own, so its recipe is all a restore
+ * needs: the restored graph's timers are those `restoreGraph` is given. A timer's firing
  * sends through the ctx of the run that started it, after that run returned, so each firing is a
  * wave of its own (O-common@2), and belongs to the lifetime: the cleanup clears what is still
  * running, and what a closed lifetime's ctx sends is dropped (R-lifetime).
@@ -41,13 +41,7 @@ import type { Message } from "../protocol/messages.js";
 import type { GraphCheckpointJson } from "./checkpoint.js";
 import { checkOperatorInputs, type Operator, operatorNodeFn, operatorSetup } from "./operators.js";
 import type { GraphRecipeBuild, GraphRecipeFactory } from "./restore.js";
-import { hostTimers, type Timers } from "./sources.js";
-
-/** Options of a time operator. */
-export interface TimeOptions {
-	/** The timers it starts and clears; the host's ({@link hostTimers}) when none are given. */
-	readonly timers?: Timers;
-}
+import type { Timers } from "./timers.js";
 
 const occurrences = (d: CtxDep): unknown[] => d.waves.flat();
 const completed = (d: CtxDep): boolean => d.terminal?.kind === "complete";
@@ -67,33 +61,43 @@ function checked(name: string, ms: number): number {
 	return ms;
 }
 
-// The timers one lifetime runs, under its signal, which every ctx of the lifetime shares.
-const lifetimes = new WeakMap<AbortSignal, Set<unknown>>();
+// The timers one lifetime runs, under its signal, which every ctx of the lifetime shares, and the
+// timers of the graph it runs in, which its setup and every run are given by their host.
+interface Lifetime {
+	readonly timers: Timers;
+	readonly handles: Set<unknown>;
+}
+const lifetimes = new WeakMap<AbortSignal, Lifetime>();
+/** Binds the lifetime of `ctx` to its graph's timers, at its setup and each run. */
+function bind(ctx: Ctx, host: OperatorHost): void {
+	if (!lifetimes.has(ctx.signal))
+		lifetimes.set(ctx.signal, { timers: host.timers, handles: new Set() });
+}
+function lifetime(ctx: Ctx): Lifetime {
+	const found = lifetimes.get(ctx.signal);
+	if (found === undefined) throw new Error("a time operator ran outside its lifetime");
+	return found;
+}
 function running(ctx: Ctx): Set<unknown> {
-	let set = lifetimes.get(ctx.signal);
-	if (set === undefined) {
-		set = new Set();
-		lifetimes.set(ctx.signal, set);
-	}
-	return set;
+	return lifetime(ctx).handles;
 }
 /** Starts a timer of the lifetime and gives its handle. */
-function start(ctx: Ctx, timers: Timers, ms: number, fn: () => void): unknown {
-	const set = running(ctx);
+function start(ctx: Ctx, ms: number, fn: () => void): unknown {
+	const { timers, handles } = lifetime(ctx);
 	const handle = timers.set(() => {
-		set.delete(handle);
+		handles.delete(handle);
 		fn();
 	}, ms);
-	set.add(handle);
+	handles.add(handle);
 	return handle;
 }
 /** Cancels every timer of the lifetime: each operator's cleanup. */
-function stopAll(ctx: Ctx, timers: Timers): void {
-	const set = running(ctx);
-	for (const handle of set) timers.clear(handle);
-	set.clear();
+function stopAll(ctx: Ctx): void {
+	const { timers, handles } = lifetime(ctx);
+	for (const handle of handles) timers.clear(handle);
+	handles.clear();
 }
-const cleanup = (ctx: Ctx, timers: Timers) => () => stopAll(ctx, timers);
+const cleanup = (ctx: Ctx) => () => stopAll(ctx);
 /** A restored operator's first run (ctx.seed), whose source no longer holds a value. */
 const lostItsValue = (ctx: Ctx, source: CtxDep): boolean => ctx.seed !== undefined && !source.has;
 
@@ -106,10 +110,10 @@ interface Candidate {
 	candidate: unknown[];
 }
 
-function debounceOf(ms: number, timers: Timers): Built {
+function debounceOf(ms: number): Built {
 	const wait = (ctx: Ctx) => {
-		stopAll(ctx, timers);
-		start(ctx, timers, ms, () => {
+		stopAll(ctx);
+		start(ctx, ms, () => {
 			const candidate = ctx.state.get<Candidate>()?.candidate ?? [];
 			ctx.state.set({ candidate: [] });
 			ctx.down(data(candidate));
@@ -120,7 +124,7 @@ function debounceOf(ms: number, timers: Timers): Built {
 		let candidate = ctx.state.get<Candidate>()?.candidate ?? [];
 		if (source.invalidated || lostItsValue(ctx, source)) {
 			candidate = [];
-			stopAll(ctx, timers);
+			stopAll(ctx);
 		}
 		if (source.invalidated) ctx.down([["INVALIDATE"]]);
 		const error = errorOf(source);
@@ -142,12 +146,12 @@ function debounceOf(ms: number, timers: Timers): Built {
 	// A restored debounce that holds a candidate waits a full interval again.
 	const setup = (ctx: Ctx) => {
 		if ((ctx.state.get<Candidate>()?.candidate.length ?? 0) > 0) wait(ctx);
-		return cleanup(ctx, timers);
+		return cleanup(ctx);
 	};
 	return { body, setup };
 }
 
-function throttleOf(ms: number, timers: Timers): Built {
+function throttleOf(ms: number): Built {
 	const body = (ctx: Ctx) => {
 		const source = ctx.deps[0] as CtxDep;
 		if (source.invalidated) ctx.down([["INVALIDATE"]]);
@@ -159,16 +163,16 @@ function throttleOf(ms: number, timers: Timers): Built {
 		const values = occurrences(source);
 		if (values.length > 0 && running(ctx).size === 0) {
 			ctx.down([["DATA", values[0]]]);
-			start(ctx, timers, ms, () => {});
+			start(ctx, ms, () => {});
 		}
 		if (completed(source)) ctx.down([["COMPLETE"]]);
 	};
-	return { body, setup: (ctx) => cleanup(ctx, timers) };
+	return { body, setup: (ctx) => cleanup(ctx) };
 }
 
-function auditTimeOf(ms: number, timers: Timers): Built {
+function auditTimeOf(ms: number): Built {
 	const open = (ctx: Ctx) =>
-		start(ctx, timers, ms, () => {
+		start(ctx, ms, () => {
 			const candidate = ctx.state.get<Candidate>()?.candidate ?? [];
 			if (candidate.length === 0) return;
 			ctx.state.set({ candidate: [] });
@@ -198,7 +202,7 @@ function auditTimeOf(ms: number, timers: Timers): Built {
 	// A restored auditTime that holds a candidate opens a full window again.
 	const setup = (ctx: Ctx) => {
 		if ((ctx.state.get<Candidate>()?.candidate.length ?? 0) > 0) open(ctx);
-		return cleanup(ctx, timers);
+		return cleanup(ctx);
 	};
 	return { body, setup };
 }
@@ -209,12 +213,12 @@ interface DelayItem {
 	complete: boolean;
 }
 
-function delayOf(ms: number, timers: Timers): Built {
+function delayOf(ms: number): Built {
 	// The delays are equal, so the items come due in queue order, and a firing sends the head of
 	// the queue, whichever timer it is: source order does not rest on which of two timers due
 	// together fires first.
 	const later = (ctx: Ctx) =>
-		start(ctx, timers, ms, () => {
+		start(ctx, ms, () => {
 			const [item, ...queue] = ctx.state.get<{ queue: DelayItem[] }>()?.queue ?? [];
 			if (item === undefined) return;
 			ctx.state.set({ queue });
@@ -227,7 +231,7 @@ function delayOf(ms: number, timers: Timers): Built {
 		const queue = ctx.state.get<{ queue: DelayItem[] }>()?.queue ?? [];
 		const error = errorOf(source);
 		if (error) {
-			stopAll(ctx, timers);
+			stopAll(ctx);
 			ctx.state.set({ queue: [] });
 			ctx.down([error]);
 			return;
@@ -247,12 +251,12 @@ function delayOf(ms: number, timers: Timers): Built {
 	// A restored delay starts a full delay again for every item it holds.
 	const setup = (ctx: Ctx) => {
 		for (const _ of ctx.state.get<{ queue: DelayItem[] }>()?.queue ?? []) later(ctx);
-		return cleanup(ctx, timers);
+		return cleanup(ctx);
 	};
 	return { body, setup };
 }
 
-function bufferTimeOf(ms: number, timers: Timers): Built {
+function bufferTimeOf(ms: number): Built {
 	const body = (ctx: Ctx) => {
 		const source = ctx.deps[0] as CtxDep;
 		const items = [...(ctx.state.get<{ items: unknown[] }>()?.items ?? []), ...occurrences(source)];
@@ -273,7 +277,7 @@ function bufferTimeOf(ms: number, timers: Timers): Built {
 	// Windows follow one another from the activation, whatever the source does.
 	const setup = (ctx: Ctx) => {
 		const window = (): void => {
-			start(ctx, timers, ms, () => {
+			start(ctx, ms, () => {
 				window();
 				const items = ctx.state.get<{ items: unknown[] }>()?.items ?? [];
 				if (items.length === 0) return;
@@ -282,15 +286,15 @@ function bufferTimeOf(ms: number, timers: Timers): Built {
 			});
 		};
 		window();
-		return cleanup(ctx, timers);
+		return cleanup(ctx);
 	};
 	return { body, setup };
 }
 
-function timeoutOf(ms: number, timers: Timers): Built {
+function timeoutOf(ms: number): Built {
 	const watch = (ctx: Ctx) => {
-		stopAll(ctx, timers);
-		start(ctx, timers, ms, () => ctx.down([["ERROR", "timeout"]]));
+		stopAll(ctx);
+		start(ctx, ms, () => ctx.down([["ERROR", "timeout"]]));
 	};
 	const body = (ctx: Ctx) => {
 		const source = ctx.deps[0] as CtxDep;
@@ -307,7 +311,7 @@ function timeoutOf(ms: number, timers: Timers): Built {
 	// The deadline runs from the activation.
 	const setup = (ctx: Ctx) => {
 		watch(ctx);
-		return cleanup(ctx, timers);
+		return cleanup(ctx);
 	};
 	return { body, setup };
 }
@@ -323,16 +327,22 @@ const FACTORIES = {
 
 type TimeRef = keyof typeof FACTORIES;
 
-function timeOperator<S, T>(name: TimeRef, ms: number, opts: TimeOptions): Operator<S, T> {
+function timeOperator<S, T>(name: TimeRef, ms: number): Operator<S, T> {
 	checked(name, ms);
-	const { body, setup } = FACTORIES[name](ms, opts.timers ?? hostTimers);
+	const { body, setup } = FACTORIES[name](ms);
 	return {
 		factory: name,
 		inputs: 1,
 		recipe: { ref: name, config: { ms } },
 		opts: timePolicies,
-		body,
-		setup,
+		body: (ctx, host) => {
+			bind(ctx, host);
+			body(ctx);
+		},
+		setup: (ctx, host) => {
+			bind(ctx, host);
+			return setup(ctx);
+		},
 	};
 }
 
@@ -344,7 +354,6 @@ function timeOperator<S, T>(name: TimeRef, ms: number, opts: TimeOptions): Opera
  * candidate and its timer.
  *
  * @param ms - The quiet interval, a positive integer of milliseconds.
- * @param opts - `timers` to run on; the host's by default.
  * @returns An operator over one source.
  * @category operators
  * @example
@@ -355,8 +364,8 @@ function timeOperator<S, T>(name: TimeRef, ms: number, opts: TimeOptions): Opera
  * const settled = graph().initNode(debounce<string>(300), [query]);
  * ```
  */
-export function debounce<S>(ms: number, opts: TimeOptions = {}): Operator<S, S> {
-	return timeOperator("debounce", ms, opts);
+export function debounce<S>(ms: number): Operator<S, S> {
+	return timeOperator("debounce", ms);
 }
 
 /**
@@ -366,7 +375,6 @@ export function debounce<S>(ms: number, opts: TimeOptions = {}): Operator<S, S> 
  * keeps no interval.
  *
  * @param ms - The interval, a positive integer of milliseconds.
- * @param opts - `timers` to run on; the host's by default.
  * @returns An operator over one source.
  * @category operators
  * @example
@@ -377,8 +385,8 @@ export function debounce<S>(ms: number, opts: TimeOptions = {}): Operator<S, S> 
  * const sampled = graph().initNode(throttle<number>(100), [pointer]);
  * ```
  */
-export function throttle<S>(ms: number, opts: TimeOptions = {}): Operator<S, S> {
-	return timeOperator("throttle", ms, opts);
+export function throttle<S>(ms: number): Operator<S, S> {
+	return timeOperator("throttle", ms);
 }
 
 /**
@@ -388,7 +396,6 @@ export function throttle<S>(ms: number, opts: TimeOptions = {}): Operator<S, S> 
  * retracts the output, drops the candidate and keeps the window's end.
  *
  * @param ms - The window, a positive integer of milliseconds.
- * @param opts - `timers` to run on; the host's by default.
  * @returns An operator over one source.
  * @category operators
  * @example
@@ -399,8 +406,8 @@ export function throttle<S>(ms: number, opts: TimeOptions = {}): Operator<S, S> 
  * const latest = graph().initNode(auditTime<number>(100), [pointer]);
  * ```
  */
-export function auditTime<S>(ms: number, opts: TimeOptions = {}): Operator<S, S> {
-	return timeOperator("auditTime", ms, opts);
+export function auditTime<S>(ms: number): Operator<S, S> {
+	return timeOperator("auditTime", ms);
 }
 
 /**
@@ -410,7 +417,6 @@ export function auditTime<S>(ms: number, opts: TimeOptions = {}): Operator<S, S>
  * sent.
  *
  * @param ms - The delay, a positive integer of milliseconds.
- * @param opts - `timers` to run on; the host's by default.
  * @returns An operator over one source.
  * @category operators
  * @example
@@ -421,8 +427,8 @@ export function auditTime<S>(ms: number, opts: TimeOptions = {}): Operator<S, S>
  * const later = graph().initNode(delay<number>(100), [source]);
  * ```
  */
-export function delay<S>(ms: number, opts: TimeOptions = {}): Operator<S, S> {
-	return timeOperator("delay", ms, opts);
+export function delay<S>(ms: number): Operator<S, S> {
+	return timeOperator("delay", ms);
 }
 
 /**
@@ -432,7 +438,6 @@ export function delay<S>(ms: number, opts: TimeOptions = {}): Operator<S, S> {
  * INVALIDATE retracts the output and keeps the collected payloads and the window's end.
  *
  * @param ms - The window, a positive integer of milliseconds.
- * @param opts - `timers` to run on; the host's by default.
  * @returns An operator over one source.
  * @category operators
  * @example
@@ -443,8 +448,8 @@ export function delay<S>(ms: number, opts: TimeOptions = {}): Operator<S, S> {
  * const batches = graph().initNode(bufferTime<number>(1000), [source]);
  * ```
  */
-export function bufferTime<S>(ms: number, opts: TimeOptions = {}): Operator<S, S[]> {
-	return timeOperator("bufferTime", ms, opts);
+export function bufferTime<S>(ms: number): Operator<S, S[]> {
+	return timeOperator("bufferTime", ms);
 }
 
 /**
@@ -454,7 +459,6 @@ export function bufferTime<S>(ms: number, opts: TimeOptions = {}): Operator<S, S
  * restored timeout measures again from its first activation.
  *
  * @param ms - The deadline, a positive integer of milliseconds.
- * @param opts - `timers` to run on; the host's by default.
  * @returns An operator over one source.
  * @category operators
  * @example
@@ -465,8 +469,8 @@ export function bufferTime<S>(ms: number, opts: TimeOptions = {}): Operator<S, S
  * const guarded = graph().initNode(timeout<string>(5000), [reply]);
  * ```
  */
-export function timeout<S>(ms: number, opts: TimeOptions = {}): Operator<S, S> {
-	return timeOperator("timeout", ms, opts);
+export function timeout<S>(ms: number): Operator<S, S> {
+	return timeOperator("timeout", ms);
 }
 
 function msConfig(ref: string, config: GraphCheckpointJson | undefined): { ms: number } {
@@ -480,10 +484,9 @@ function msConfig(ref: string, config: GraphCheckpointJson | undefined): { ms: n
 }
 
 /**
- * The registry of a restore for the time operators, bound to the timers the restored operators run
- * on (graphrefly-ts:D194 (4)); the default registry holds the one bound to the host's timers.
+ * The registry of a restore for the time operators; the default registry holds it. A restored
+ * operator runs on the restored graph's timers (graphrefly-ts:D197).
  *
- * @param timers - The timers the restored operators run on; the host's by default.
  * @returns The recipe factories of the six time operators, keyed by ref.
  * @category operators
  * @example
@@ -491,17 +494,15 @@ function msConfig(ref: string, config: GraphCheckpointJson | undefined): { ms: n
  * import { defaultRestoreRegistry, restoreGraph } from "@graphrefly/ts/graph";
  * import { timeRecipes } from "@graphrefly/ts/operators";
  *
- * const g = restoreGraph(saved, { registry: { ...defaultRestoreRegistry, ...timeRecipes(timers) } });
+ * const g = restoreGraph(saved, { registry: { ...timeRecipes() }, timers });
  * ```
  */
-export function timeRecipes(
-	timers: Timers = hostTimers,
-): Readonly<Record<string, GraphRecipeFactory<{ ms: number }>>> {
+export function timeRecipes(): Readonly<Record<string, GraphRecipeFactory<{ ms: number }>>> {
 	const entry = (ref: TimeRef): GraphRecipeFactory<{ ms: number }> => ({
 		ref,
 		validateConfig: (config) => msConfig(ref, config),
 		build(config, ctx): GraphRecipeBuild {
-			const op = timeOperator(ref, config.ms, { timers });
+			const op = timeOperator(ref, config.ms);
 			const host: OperatorHost = ctx.host;
 			checkOperatorInputs(op, host.deps);
 			const setup = operatorSetup(op, host);

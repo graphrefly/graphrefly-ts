@@ -19,10 +19,7 @@ import { delay } from "@graphrefly/ts/operators";
 ## Signature
 
 ```ts
-function delay(
-	ms: number,
-	opts: TimeOptions = {},
-): Operator<S, S>
+function delay(ms: number): Operator<S, S>
 ```
 
 ## Parameters
@@ -30,7 +27,6 @@ function delay(
 | Parameter | Type | Description |
 |---|---|---|
 | `ms` | `number` | The delay, a positive integer of milliseconds. |
-| `opts` | `TimeOptions` | `timers` to run on; the host's by default. |
 
 ## Returns
 

@@ -20,10 +20,7 @@ import { debounce } from "@graphrefly/ts/operators";
 ## Signature
 
 ```ts
-function debounce(
-	ms: number,
-	opts: TimeOptions = {},
-): Operator<S, S>
+function debounce(ms: number): Operator<S, S>
 ```
 
 ## Parameters
@@ -31,7 +28,6 @@ function debounce(
 | Parameter | Type | Description |
 |---|---|---|
 | `ms` | `number` | The quiet interval, a positive integer of milliseconds. |
-| `opts` | `TimeOptions` | `timers` to run on; the host's by default. |
 
 ## Returns
 

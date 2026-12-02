@@ -19,10 +19,7 @@ import { throttle } from "@graphrefly/ts/operators";
 ## Signature
 
 ```ts
-function throttle(
-	ms: number,
-	opts: TimeOptions = {},
-): Operator<S, S>
+function throttle(ms: number): Operator<S, S>
 ```
 
 ## Parameters
@@ -30,7 +27,6 @@ function throttle(
 | Parameter | Type | Description |
 |---|---|---|
 | `ms` | `number` | The interval, a positive integer of milliseconds. |
-| `opts` | `TimeOptions` | `timers` to run on; the host's by default. |
 
 ## Returns
 

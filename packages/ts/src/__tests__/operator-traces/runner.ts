@@ -4,9 +4,9 @@
  * graphrefly-ts:D191 (6). Test-only: nothing here is exported by the package.
  *
  * The runner builds each trace's nodes on one graph with the TS operators, runs its steps, and
- * compares what each sink received, receiver by receiver. It gives the time operators, and a
- * retry's or a repeat's delay, the timers of a clock it owns (README "A clock it owns";
- * graphrefly-ts:D194 (4)), which only an `advance` step moves; latestAsync the jobs it owns, which
+ * compares what each sink received, receiver by receiver. It builds the graph, and a restored one,
+ * on the timers of a clock it owns, so the time operators and a retry's or a repeat's delay run on
+ * them (README "A clock it owns"; graphrefly-ts:D197), and only an `advance` step moves it; latestAsync the jobs it owns, which
  * only a `resolve` or a `reject` step settles (README "Jobs it owns"); and a registry for a
  * `restore` step, under which every node of a trace is rebuilt from its op and args. The caller
  * checks that no host timer is set while a trace runs (see report.trace.ts).
@@ -46,7 +46,6 @@ import {
 	race,
 	reduce,
 	repeat,
-	restartRecipes,
 	restoreGraph,
 	retry,
 	type StateNode,
@@ -337,7 +336,7 @@ function same(a: unknown, b: unknown): boolean {
 interface Env {
 	/** The graph the trace currently runs on (it changes at a restore). */
 	readonly graph: () => Graph;
-	/** The clock whose timers the time operators run on. */
+	/** The clock whose timers the trace's graph, and so its time operators, run on. */
 	readonly clock: ManualClock;
 	/** The jobs latestAsync's `job` started, in start order, each under its node (README). */
 	readonly jobs: TraceJob[];
@@ -540,17 +539,17 @@ function operatorFor(node: TraceNode, env: Env): Operator<unknown, unknown> {
 				a.capacity === undefined ? undefined : { concurrent: a.capacity as number },
 			);
 		case "debounce":
-			return debounce(a.ms as number, { timers: env.clock.timers });
+			return debounce(a.ms as number);
 		case "throttle":
-			return throttle(a.ms as number, { timers: env.clock.timers });
+			return throttle(a.ms as number);
 		case "auditTime":
-			return auditTime(a.ms as number, { timers: env.clock.timers });
+			return auditTime(a.ms as number);
 		case "delay":
-			return delay(a.ms as number, { timers: env.clock.timers });
+			return delay(a.ms as number);
 		case "bufferTime":
-			return bufferTime(a.ms as number, { timers: env.clock.timers }) as Operator<unknown, unknown>;
+			return bufferTime(a.ms as number) as Operator<unknown, unknown>;
 		case "timeout":
-			return timeout(a.ms as number, { timers: env.clock.timers });
+			return timeout(a.ms as number);
 		case "catchError":
 			return catchError(handler(a, env));
 		case "latestAsync":
@@ -598,14 +597,13 @@ function build(g: Graph, node: TraceNode, env: Env): Node<unknown> {
 	}
 	if (node.op === "retry" || node.op === "repeat") {
 		// The inner `of` over the node's dependencies at `<id>/inner`, with a recipe of the runner's
-		// so a restore builds it again; its delays run on the runner's clock.
+		// so a restore builds it again; its delays run on the graph's timers, the runner's clock.
 		const inner = innerOf(node);
 		const common = {
 			of: operatorFor(inner, env),
 			deps,
 			name: node.id,
 			recipe: recipeOf(inner),
-			timers: env.clock.timers,
 		};
 		const a = node.args ?? {};
 		if (node.op === "retry") {
@@ -636,7 +634,7 @@ function build(g: Graph, node: TraceNode, env: Env): Node<unknown> {
 /** The restore registry: every trace node kind rebuilt from its op and args (README). */
 function registryFor(trace: Trace, env: Env): Record<string, GraphRestoreEntry> {
 	const registry: Record<string, GraphRestoreEntry> = {};
-	// A retry's or a repeat's owner is restored by its own recipe, on the runner's clock; its inner
+	// A retry's or a repeat's owner is restored by its own recipe, on the graph's timers; its inner
 	// by the runner's recipe of the operator it names.
 	const kinds = trace.nodes.flatMap((n) =>
 		n.op === "retry" || n.op === "repeat" ? [innerOf(n)] : [n],
@@ -670,7 +668,7 @@ function registryFor(trace: Trace, env: Env): Record<string, GraphRestoreEntry> 
 			},
 		} as GraphRestoreEntry;
 	}
-	return { ...registry, ...restartRecipes(env.clock.timers) };
+	return registry;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -778,8 +776,8 @@ async function settle(): Promise<void> {
 }
 
 /**
- * Run one trace. The time operators and a retry's or a repeat's delays run on the trace's own
- * clock, the timers they are given (graphrefly-ts:D194 (4)); no time passes but by an advance step.
+ * Run one trace. Its graph runs on the trace's own clock, so the time operators and a retry's or a
+ * repeat's delays do (graphrefly-ts:D197); no time passes but by an advance step.
  */
 export async function runTrace(trace: Trace): Promise<TraceResult> {
 	const id = trace.id;
@@ -805,8 +803,11 @@ export async function runTrace(trace: Trace): Promise<TraceResult> {
 		};
 	}
 
-	let g = graph({ name: "trace", report: () => {} });
-	const env: Env = { graph: () => g, clock: manualClock(), jobs: [] };
+	// The graph gives the timers (graphrefly-ts:D197): the runner's clock is the graph's, and the
+	// restored graph's.
+	const clock = manualClock();
+	let g = graph({ name: "trace", report: () => {}, timers: clock.timers });
+	const env: Env = { graph: () => g, clock, jobs: [] };
 	const registry = registryFor(trace, env);
 	const subscriptions = new Map<string, () => void>();
 	let received: Received = [];
@@ -903,7 +904,10 @@ export async function runTrace(trace: Trace): Promise<TraceResult> {
 				// A restore leaves the captured graph's timers behind: none fires afterwards (README).
 				env.clock.drop();
 				// The package's own recipes too: a higher-order operator's inner slots carry one.
-				g = restoreGraph(checkpoint, { registry: { ...defaultRestoreRegistry, ...registry } });
+				g = restoreGraph(checkpoint, {
+					registry: { ...defaultRestoreRegistry, ...registry },
+					timers: env.clock.timers,
+				});
 			} else if (step[0] === "resolve" || step[0] === "reject") {
 				// The oldest unsettled job the node started for that input (README); a job of the
 				// captured graph can still be settled, and nothing it sends is compared.
