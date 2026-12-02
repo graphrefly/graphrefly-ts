@@ -293,6 +293,8 @@ it("postgresql-tool-provider: a query that answers after the bound expired, whil
 	await new Promise<void>((resolve) => setTimeout(resolve, 150));
 	expect(built.calls).toContain("driver.close");
 	expect(outcomes).toEqual([expect.objectContaining({ kind: "canceled" })]);
+	// The window is still open: the close has not reached its release.
+	expect(built.g.find(built.memberId)).toBeDefined();
 	replyQuery();
 	await settle();
 	expect(await disposing).toEqual(["in-flight work", "driver.close"]);
