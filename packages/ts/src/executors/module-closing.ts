@@ -90,11 +90,17 @@ export const IN_FLIGHT_STEP = "in-flight work";
 
 /**
  * The kind of an error a driver threw, as a canceled record's `metadata.errorType` carries it
- * (graphrefly-ts:D201 (2)): the error's name, or its typeof when it is not an Error. The message is
- * not carried, since it may hold host, SQL or driver detail. @internal
+ * (graphrefly-ts:D201 (2)): the error's name, or its typeof when it is not an Error or its name is
+ * not a string it can read. The message is not carried, since it may hold host, SQL or driver
+ * detail. It never throws, so a close never loses a run's record to a driver's error. @internal
  */
 export function driverErrorType(error: unknown): string {
-	return error instanceof Error ? error.name : typeof error;
+	try {
+		if (error instanceof Error && typeof error.name === "string") return error.name;
+	} catch {
+		// A name getter that throws: the error's kind is its typeof.
+	}
+	return typeof error;
 }
 const INPUT_STEP = "input unsubscribe";
 

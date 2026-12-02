@@ -48,7 +48,12 @@ async function build(
 ): Promise<HttpBuilt> {
 	const g = graph();
 	const calls: string[] = [];
-	const held: Array<{ resolve(): void; abort(): void; fail(): void }> = [];
+	const held: Array<{
+		resolve(): void;
+		abort(): void;
+		fail(): void;
+		rejectWith(error: unknown): void;
+	}> = [];
 	let hold = false;
 	const inputs = g.node<ToolProviderAdapterInput<HttpToolArguments>>([], null, { name: "inputs" });
 	// The suite's input stands beside the module's first subscribed input: the module subscribes
@@ -94,6 +99,7 @@ async function build(
 					},
 					fail: () =>
 						reject(Object.assign(new Error("connection reset"), { name: "ConnectionResetError" })),
+					rejectWith: (error: unknown) => reject(error),
 				});
 			});
 		},
@@ -137,6 +143,10 @@ async function build(
 					fetch.fail();
 				}),
 			failErrorType: "ConnectionResetError",
+			rejectWith: (error: unknown) =>
+				held.splice(0).forEach((fetch) => {
+					fetch.rejectWith(error);
+				}),
 		};
 	};
 	return {
@@ -294,5 +304,29 @@ describe("http-tool-provider-runtime: what a canceled record carries (graphrefly
 		expect(
 			(built.outcomes[0] as { metadata?: Record<string, unknown> }).metadata?.errorType,
 		).toBeUndefined();
+	});
+});
+
+describe("http-tool-provider-runtime: an error whose name cannot be read (graphrefly-ts:D201 (2))", () => {
+	it("a fetch that rejects, once the close aborted it, with an error whose name getter throws still ends canceled, once", async () => {
+		const built = await build();
+		const work = await built.inFlight!();
+		const hostile = new Error("hostile");
+		Object.defineProperty(hostile, "name", {
+			get() {
+				throw new Error("no name");
+			},
+		});
+		const disposing = built.dispose();
+		await settle();
+		(work as unknown as { rejectWith(error: unknown): void }).rejectWith(hostile);
+		await disposing;
+		expect(built.outcomes).toEqual([
+			expect.objectContaining({
+				kind: "canceled",
+				reason: "runtime-disposed",
+				metadata: expect.objectContaining({ errorType: "object" }),
+			}),
+		]);
 	});
 });

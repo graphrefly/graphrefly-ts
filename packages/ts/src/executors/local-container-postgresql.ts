@@ -1440,7 +1440,11 @@ export function localContainerPostgresqlRuntime(
 				phase(run, "waiting");
 				result = safeDriverResult(await opts.driver.wait(run.binding, context));
 			} catch (error: unknown) {
-				errorType = driverErrorType(error);
+				// The kind of a driver error once the run was aborted (graphrefly-ts:D201 (2)): not the
+				// module's own abort between driver calls (throwIfAborted gives the abort's reason), and not
+				// an error thrown before any abort.
+				if (abortController.signal.aborted && error !== abortController.signal.reason)
+					errorType = driverErrorType(error);
 				failure = Object.freeze({
 					kind: "issue",
 					code: run.cancelled ? "local-container-canceled" : "local-container-execution-failed",

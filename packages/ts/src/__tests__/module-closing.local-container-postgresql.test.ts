@@ -461,3 +461,47 @@ it("local-container-postgresql: a user cancellation admitted before closing keep
 		}),
 	]);
 });
+
+describe("local-container-postgresql: errorType only for a driver error once the run was aborted (graphrefly-ts:D201 (2))", () => {
+	const errorTypes = (outcomes: ExecutorOutcome[]) =>
+		outcomes.map((outcome) => ({
+			kind: outcome.kind,
+			errorType: (outcome as { metadata?: Record<string, unknown> }).metadata?.errorType,
+		}));
+
+	it("a close that stops the run between driver calls: canceled, with no errorType (the module's own abort is no driver error)", async () => {
+		const built = await build();
+		const work = await built.inFlight!();
+		const disposing = Promise.resolve(built.dispose()).catch((error: unknown) => error);
+		await turns();
+		work.reply();
+		await disposing;
+		expect(errorTypes(built.outcomes)).toEqual([{ kind: "canceled", errorType: undefined }]);
+	});
+
+	it("a user cancellation that stops the run between driver calls: canceled, with no errorType", async () => {
+		const built = await build();
+		const work = await built.inFlight!();
+		await built.userCancel();
+		work.reply();
+		await turns(20);
+		expect(errorTypes(built.outcomes)).toEqual([{ kind: "canceled", errorType: undefined }]);
+		await Promise.resolve(built.dispose()).catch(() => undefined);
+	});
+
+	it("a wait that failed before any abort, then a user cancellation admitted during cleanup: no errorType", async () => {
+		const built = await build();
+		built.waitGate.hold();
+		built.cleanupGate.hold();
+		built.admit();
+		await turns();
+		built.failWait();
+		built.waitGate.release();
+		await turns();
+		await built.userCancel();
+		built.cleanupGate.release();
+		await turns(20);
+		expect(errorTypes(built.outcomes)).toEqual([{ kind: "canceled", errorType: undefined }]);
+		await Promise.resolve(built.dispose()).catch(() => undefined);
+	});
+});
