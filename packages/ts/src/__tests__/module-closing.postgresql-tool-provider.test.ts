@@ -84,7 +84,11 @@ interface Harness {
 }
 
 async function harness(
-	opts: BuildOptions & { statementTimeoutMs?: number; holdPlan?: boolean } = {},
+	opts: BuildOptions & {
+		statementTimeoutMs?: number;
+		holdPlan?: boolean;
+		closeStepBoundMs?: number;
+	} = {},
 ): Promise<Harness> {
 	const g = graph();
 	const calls: string[] = [];
@@ -117,6 +121,7 @@ async function harness(
 	const runtime = postgresqlToolProviderRuntime(g, {
 		...catalogOptions,
 		statementTimeoutMs: opts.statementTimeoutMs ?? 60_000,
+		...(opts.closeStepBoundMs === undefined ? {} : { closeStepBoundMs: opts.closeStepBoundMs }),
 		name: NAME,
 		inputs: moduleInputs,
 		admittedRunRequests: [admitted],
@@ -223,7 +228,7 @@ it("postgresql-tool-provider: a run timer that fires once closing began writes n
 		(error: unknown) => error,
 	);
 	// The run's statement timer fires while the dispose waits for the run.
-	await new Promise<void>((resolve) => setTimeout(resolve, 40));
+	await new Promise<void>((resolve) => setTimeout(resolve, 150));
 	replyQuery();
 	expect(await disposing).toBe("resolved");
 	// The close aborted the run before its timer fired, so the timer is not its outcome; the
@@ -237,7 +242,7 @@ it("postgresql-tool-provider: a run whose own timer fired before closing began e
 	await settle();
 	expect(built.calls).toContain("client.query");
 	// The statement timer fires while the query is held, before the dispose.
-	await new Promise<void>((resolve) => setTimeout(resolve, 40));
+	await new Promise<void>((resolve) => setTimeout(resolve, 150));
 	const disposing = Promise.resolve(built.dispose()).then(
 		() => "resolved",
 		(error: unknown) => error,
@@ -268,5 +273,29 @@ it("postgresql-tool-provider: a dispose made by a subscriber of the run's starte
 	expect(outcomes).toEqual([
 		expect.objectContaining({ kind: "canceled", reason: "runtime-disposed" }),
 	]);
+	expect(statuses.map((status) => status.status)).toEqual(["requested", "started", "canceled"]);
+});
+
+it("postgresql-tool-provider: a query that answers after the bound expired, while the close still runs its driver.close step, adds no second record (D199 (1))", async () => {
+	// driver.close hangs, so the close is still before its release when the query answers.
+	const { built, outcomes, statuses, admitted, replyQuery } = await harness({
+		hang: "transport",
+		closeStepBoundMs: 100,
+	});
+	admitted.set(run({ runId: "run:late" }));
+	await settle();
+	expect(built.calls).toContain("client.query");
+	const disposing = Promise.resolve(built.dispose()).then(
+		() => "resolved",
+		(error: { name?: string; timedOutSteps?: string[] }) => error.timedOutSteps,
+	);
+	// The in-flight bound expires (the run is marked canceled), then driver.close runs and hangs.
+	await new Promise<void>((resolve) => setTimeout(resolve, 150));
+	expect(built.calls).toContain("driver.close");
+	expect(outcomes).toEqual([expect.objectContaining({ kind: "canceled" })]);
+	replyQuery();
+	await settle();
+	expect(await disposing).toEqual(["in-flight work", "driver.close"]);
+	expect(outcomes).toHaveLength(1);
 	expect(statuses.map((status) => status.status)).toEqual(["requested", "started", "canceled"]);
 });

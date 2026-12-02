@@ -900,7 +900,12 @@ export function httpToolProviderRuntime(
 		};
 		closing.track(
 			Promise.resolve(driver.fetch({ ...prepared.request, signal: controller.signal })).then(
-				(response) => settle(() => httpResponseResult(prepared.request, response, config)),
+				// Once closing has begun, a run whose own timer fired first ends with that timeout, even
+				// when its fetch answers later (graphrefly-ts:D199 (1)).
+				(response) =>
+					closing.closing && run.timedOut
+						? stoppedByClose(run)
+						: settle(() => httpResponseResult(prepared.request, response, config)),
 				// Once the close has aborted the fetch, any error ends the run canceled, or with its
 				// timeout when its own timer fired first (graphrefly-ts:D199 (1)).
 				(error: unknown) =>

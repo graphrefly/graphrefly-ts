@@ -194,7 +194,7 @@ describe("http-tool-provider-runtime: what a run the close stops ends with (grap
 	it("a fetch whose own timer fired before closing began ends with its timeout", async () => {
 		const built = await build({ timeoutMs: 20 });
 		const work = await built.inFlight!();
-		await new Promise<void>((resolve) => setTimeout(resolve, 40));
+		await new Promise<void>((resolve) => setTimeout(resolve, 150));
 		const disposing = built.dispose();
 		await settle();
 		work.abortReply!();
@@ -209,7 +209,7 @@ describe("http-tool-provider-runtime: the run's own timer and the close (graphre
 		const work = await built.inFlight!();
 		const disposing = built.dispose();
 		// The fetch ignores the close's abort; the run's timer fires meanwhile.
-		await new Promise<void>((resolve) => setTimeout(resolve, 40));
+		await new Promise<void>((resolve) => setTimeout(resolve, 150));
 		work.abortReply!();
 		await disposing;
 		expect(built.outcomes).toEqual([
@@ -220,12 +220,25 @@ describe("http-tool-provider-runtime: the run's own timer and the close (graphre
 	it("a run whose own timer fired before closing began ends with its timeout when the bound expires", async () => {
 		const built = await build({ timeoutMs: 20, closeStepBoundMs: 30 });
 		await built.inFlight!();
-		await new Promise<void>((resolve) => setTimeout(resolve, 40));
+		await new Promise<void>((resolve) => setTimeout(resolve, 150));
 		const result = await Promise.resolve(built.dispose()).then(
 			() => "resolved",
 			(error: { name?: string }) => error.name,
 		);
 		expect(result).toBe("DisposeTimedOutError");
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
+	});
+});
+
+describe("http-tool-provider-runtime: a response after the run's own timeout (graphrefly-ts:D199 (1))", () => {
+	it("a run whose own timer fired before closing began ends with its timeout, even when its fetch answers later", async () => {
+		const built = await build({ timeoutMs: 20 });
+		const work = await built.inFlight!();
+		await new Promise<void>((resolve) => setTimeout(resolve, 150));
+		const disposing = built.dispose();
+		await settle();
+		work.reply();
+		await disposing;
 		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
 	});
 });

@@ -342,7 +342,9 @@ export function closingSuite(harness: ClosingHarness): void {
 				await advance(60_000);
 				const error = (await result) as { name?: string; timedOutSteps?: string[] };
 				vi.useRealTimers();
-				// The run the bound marked gets no second record when its driver answers later.
+				// A driver answer after the close writes nothing and throws nothing. (An answer inside the
+				// window between the expired bound and the release is tested per module, where a close
+				// step can hold that window open.)
 				if (built.allOutcomes !== undefined) {
 					const recorded = built.allOutcomes().length;
 					const seen = await unhandled(async () => {
