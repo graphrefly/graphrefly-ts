@@ -1,4 +1,5 @@
 import { moduleName } from "../graph/module-naming.js";
+import { IN_FLIGHT_STEP, moduleClosing } from "./module-closing.js";
 /**
  * Concrete Layer C tool-provider adapter pack v0 (D283/D359-D362).
  *
@@ -13,6 +14,8 @@ import { realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import type { DataIssue } from "../data/index.js";
 import type { Graph } from "../graph/graph.js";
+import { moduleWrite } from "../graph/module-closing.js";
+import * as topologyModule from "../graph/topology.js";
 import { canonicalTupleKey, compoundTupleKey } from "../identity.js";
 import type { Node } from "../node/node.js";
 import {
@@ -184,6 +187,11 @@ export interface HttpToolProviderRuntimeOptions {
 	readonly driver?: HttpToolProviderDriver;
 	readonly now?: () => number;
 	readonly publicText?: ToolProviderPublicTextPolicy;
+	/**
+	 * The bound of each step of `dispose()` (the wait for running fetches), in milliseconds; 5 s
+	 * when absent (graphrefly-ts:D195 (1)).
+	 */
+	readonly closeStepBoundMs?: number;
 }
 
 export interface HttpToolProviderRuntimeBundle {
@@ -194,7 +202,23 @@ export interface HttpToolProviderRuntimeBundle {
 	readonly status: Node<AgentRequestStatusChanged>;
 	readonly issues: Node<DataIssue>;
 	readonly audit: Node<AgentRuntimeAuditRecord>;
-	dispose(): void;
+	/**
+	 * Closes the runtime through the shared closing flow (graphrefly-ts:D195): stops its inputs,
+	 * aborts every running fetch and waits for it, bounded by `closeStepBoundMs`, ends each run it
+	 * stopped canceled (`runtime-disposed`, graphrefly-ts:D199 (1)), and releases its group, which
+	 * ends its states. Rejects with `ReleaseRefusedError` when a holder keeps the group (a later
+	 * call retries only the release) and with `DisposeTimedOutError` when the bound expired.
+	 */
+	dispose(): Promise<void>;
+}
+
+/** A fetch the HTTP runtime started and has not settled. */
+interface HttpRun {
+	readonly controller: AbortController;
+	readonly input: ToolProviderAdapterInput<HttpToolArguments>;
+	readonly request: ToolProviderAdapterRunRequested;
+	readonly timeout: ReturnType<typeof setTimeout>;
+	settled: boolean;
 }
 
 const LOCAL_BUILTIN_TOOLS = Object.freeze([
@@ -590,30 +614,33 @@ export function httpToolProviderRuntime(
 	const name = moduleName(graph, opts.name, "httpToolProviderRuntime");
 	const providerId = opts.providerId ?? "http";
 	const catalog = httpToolProviderCatalog(opts);
-	const outcomes = graph.node<ExecutorOutcome<HttpToolResult>>([], null, {
+	const topology = topologyModule.group(graph, { name });
+	const outcomes = topology.node<ExecutorOutcome<HttpToolResult>>([], null, {
 		name: `${name}/outcomes`,
 	});
-	const runStatus = graph.node<ToolProviderAdapterRunStatus>([], null, {
+	const runStatus = topology.node<ToolProviderAdapterRunStatus>([], null, {
 		name: `${name}/runStatus`,
 	});
-	const status = graph.node<AgentRequestStatusChanged>([], null, { name: `${name}/status` });
-	const issues = graph.node<DataIssue>([], null, { name: `${name}/issues` });
-	const audit = graph.node<AgentRuntimeAuditRecord>([], null, { name: `${name}/audit` });
+	const status = topology.node<AgentRequestStatusChanged>([], null, { name: `${name}/status` });
+	const issues = topology.node<DataIssue>([], null, { name: `${name}/issues` });
+	const audit = topology.node<AgentRuntimeAuditRecord>([], null, { name: `${name}/audit` });
 	const inputs = new Map<string, ToolProviderAdapterInput<HttpToolArguments>>();
 	const executions = new Set<string>();
-	const active = new Set<AbortController>();
+	const active = new Set<HttpRun>();
 	const config = httpRuntimeConfig(opts);
 	const driver = opts.driver ?? defaultHttpToolProviderDriver(config.maxResponseBytes);
 	const forwardedRunStatusKeys = new Set<string>();
 	let auditSeq = 0;
-	let disposed = false;
+	// The module's own writes end nowhere once its group is released or a holder ended the state
+	// (graphrefly-ts:D193 (8)); a holder's write is still refused by R-terminals.
+	const emit = moduleWrite(topology);
 
 	function nowMs(): number | undefined {
 		return opts.now?.();
 	}
 
 	function publishIssue(nextIssue: DataIssue): void {
-		issues.set(nextIssue);
+		emit(issues, nextIssue);
 	}
 
 	function publishAudit(
@@ -623,7 +650,7 @@ export function httpToolProviderRuntime(
 		issueCode?: string,
 	): void {
 		auditSeq += 1;
-		audit.set({
+		emit(audit, {
 			id: compoundTupleKey("tool-provider-adapter-audit", [name, String(auditSeq)]),
 			kind,
 			subjectId,
@@ -643,7 +670,7 @@ export function httpToolProviderRuntime(
 		const statusKey = canonicalTupleKey([request.runId, nextStatus]);
 		if (forwardedRunStatusKeys.has(statusKey)) return;
 		forwardedRunStatusKeys.add(statusKey);
-		runStatus.set({
+		emit(runStatus, {
 			kind: "tool-provider-adapter-run-status",
 			runId: request.runId,
 			adapterInputId: request.adapterInputId,
@@ -664,7 +691,7 @@ export function httpToolProviderRuntime(
 		statusIssues?: readonly DataIssue[],
 	): void {
 		if (input.effectRunId === undefined) return;
-		status.set({
+		emit(status, {
 			kind: "status",
 			requestId: input.requestId,
 			operationId: input.operationId,
@@ -691,7 +718,7 @@ export function httpToolProviderRuntime(
 			occurredAtMs: nowMs(),
 			publicText: opts.publicText,
 		});
-		outcomes.set(outcome);
+		emit(outcomes, outcome);
 		const statusIssues = outcomeIssues(outcome);
 		for (const statusIssue of statusIssues) publishIssue(statusIssue);
 		publishRequestStatus(input, agentStatusForOutcome(outcome), statusIssues);
@@ -704,8 +731,49 @@ export function httpToolProviderRuntime(
 		});
 	}
 
+	/** Ends a run the close stopped canceled, once (graphrefly-ts:D199 (1)). */
+	function stoppedByClose(run: HttpRun): void {
+		clearTimeout(run.timeout);
+		active.delete(run);
+		if (run.settled) return;
+		run.settled = true;
+		publishOutcome(run.input, run.request, {
+			kind: "canceled",
+			reason: "runtime-disposed",
+			evidenceRefs: defaultEvidenceRefs(run.input),
+		});
+	}
+
+	// The shared closing flow (graphrefly-ts:D195): its signal replaces a disposed flag. The runtime
+	// has no transport or store, and its driver no close: the close's work is each running fetch,
+	// aborted when closing begins and waited for, bounded. Every run the close stops ends canceled
+	// (`runtime-disposed`), whether its fetch settles within the bound or the bound expires first
+	// (graphrefly-ts:D199 (1)).
+	const closing = moduleClosing({
+		group: topology,
+		name,
+		release: () => topology.release({ reason: `${name}:dispose` }),
+		issue: (code, message) => publishIssue(issue(code, message)),
+		stepBoundMs: opts.closeStepBoundMs,
+		onClosing: () => {
+			for (const run of active) run.controller.abort();
+		},
+		onExpired: (step) => {
+			if (step !== IN_FLIGHT_STEP) return;
+			for (const run of [...active]) stoppedByClose(run);
+		},
+		onClosed: () => {
+			for (const run of active) clearTimeout(run.timeout);
+			active.clear();
+			inputs.clear();
+			executions.clear();
+			forwardedRunStatusKeys.clear();
+		},
+	});
+
 	function execute(request: ToolProviderAdapterRunRequested): void {
-		if (disposed || (request.providerId !== undefined && request.providerId !== providerId)) return;
+		if (closing.closing || (request.providerId !== undefined && request.providerId !== providerId))
+			return;
 		const input = inputs.get(request.adapterInputId);
 		if (input === undefined || input.providerId !== providerId) return;
 		const coordinate = canonicalTupleKey([
@@ -787,7 +855,14 @@ export function httpToolProviderRuntime(
 			return;
 		}
 		const controller = new AbortController();
-		active.add(controller);
+		const run: HttpRun = {
+			controller,
+			input,
+			request,
+			timeout: setTimeout(() => controller.abort(), config.timeoutMs),
+			settled: false,
+		};
+		active.add(run);
 		publishRunStatus(request, "started");
 		publishRequestStatus(input, "in-flight");
 		publishAudit("http-tool-provider-runtime-started", input.requestId, {
@@ -796,70 +871,96 @@ export function httpToolProviderRuntime(
 			method: prepared.request.method,
 			origin: new URL(prepared.request.url).origin,
 		});
-		const timeout = setTimeout(() => controller.abort(), config.timeoutMs);
-		Promise.resolve(driver.fetch({ ...prepared.request, signal: controller.signal })).then(
-			(response) => {
-				clearTimeout(timeout);
-				active.delete(controller);
-				if (disposed) return;
-				publishOutcome(input, request, httpResponseResult(prepared.request, response, config));
-			},
-			(error: unknown) => {
-				clearTimeout(timeout);
-				active.delete(controller);
-				if (disposed) return;
-				publishOutcome(input, request, httpErrorResult(error, config));
-			},
+		// The fetch is in-flight work the close waits for. Once closing has begun it ends canceled,
+		// whatever the driver answered (graphrefly-ts:D199 (1)).
+		const settle = (result: () => ToolProviderAdapterRunResult<HttpToolResult>) => {
+			if (closing.closing) {
+				stoppedByClose(run);
+				return;
+			}
+			clearTimeout(run.timeout);
+			active.delete(run);
+			if (run.settled) return;
+			run.settled = true;
+			publishOutcome(input, request, result());
+		};
+		closing.track(
+			Promise.resolve(driver.fetch({ ...prepared.request, signal: controller.signal })).then(
+				(response) => settle(() => httpResponseResult(prepared.request, response, config)),
+				(error: unknown) => settle(() => httpErrorResult(error, config)),
+			),
 		);
 	}
 
-	const unsubscribeInputs = opts.inputs.subscribe((incoming) => {
-		for (const msg of incoming) {
-			if (msg[0] !== "DATA") {
-				continue;
+	closing.input(
+		opts.inputs.subscribe((incoming) => {
+			for (const msg of incoming) {
+				if (msg[0] !== "DATA") {
+					continue;
+				}
+				const input = msg[1] as ToolProviderAdapterInput<HttpToolArguments>;
+				if (input.providerId === providerId) inputs.set(input.adapterInputId, input);
 			}
-			const input = msg[1] as ToolProviderAdapterInput<HttpToolArguments>;
-			if (input.providerId === providerId) inputs.set(input.adapterInputId, input);
-		}
-	});
+		}),
+	);
 	const autoRunReadyInputs =
 		opts.autoRunReadyInputs ?? (opts.runRequests === undefined || opts.runRequests.length === 0);
+	const runsName = `${name}/runs`;
 	const runProjector = toolProviderAdapterRunProjector(graph, {
-		name: `${name}/runs`,
+		name: runsName,
 		inputs: opts.inputs,
 		runRequests: opts.runRequests,
 		autoRunReadyInputs,
 		now: opts.now,
 	});
-	const unsubscribeRunStatus = runProjector.status.subscribe((incoming) => {
-		for (const msg of incoming) {
-			if (msg[0] !== "DATA") {
-				continue;
+	// The run projector's nodes are the runtime's too: its group holds them, so the release ends
+	// them with the runtime's own states (graphrefly-ts:D193 (8)).
+	const projectorRuntime = graph.find(`${runsName}/runtime`);
+	if (projectorRuntime !== undefined) topology.add(projectorRuntime);
+	for (const member of [
+		runProjector.requests,
+		runProjector.status,
+		runProjector.issues,
+		runProjector.audit,
+	])
+		topology.add(member);
+	closing.input(
+		runProjector.status.subscribe((incoming) => {
+			for (const msg of incoming) {
+				if (msg[0] !== "DATA") {
+					continue;
+				}
+				const nextStatus = msg[1] as ToolProviderAdapterRunStatus;
+				const statusKey = canonicalTupleKey([nextStatus.runId, nextStatus.status]);
+				if (forwardedRunStatusKeys.has(statusKey)) {
+					continue;
+				}
+				forwardedRunStatusKeys.add(statusKey);
+				emit(runStatus, nextStatus);
 			}
-			const nextStatus = msg[1] as ToolProviderAdapterRunStatus;
-			const statusKey = canonicalTupleKey([nextStatus.runId, nextStatus.status]);
-			if (forwardedRunStatusKeys.has(statusKey)) {
-				continue;
+		}),
+	);
+	closing.input(
+		runProjector.issues.subscribe((incoming) => {
+			for (const msg of incoming) {
+				if (msg[0] === "DATA") publishIssue(msg[1] as DataIssue);
 			}
-			forwardedRunStatusKeys.add(statusKey);
-			runStatus.set(nextStatus);
-		}
-	});
-	const unsubscribeRunIssues = runProjector.issues.subscribe((incoming) => {
-		for (const msg of incoming) {
-			if (msg[0] === "DATA") publishIssue(msg[1] as DataIssue);
-		}
-	});
-	const unsubscribeRunAudit = runProjector.audit.subscribe((incoming) => {
-		for (const msg of incoming) {
-			if (msg[0] === "DATA") audit.set(msg[1] as AgentRuntimeAuditRecord);
-		}
-	});
-	const unsubscribeRunRequests = runProjector.requests.subscribe((incoming) => {
-		for (const msg of incoming) {
-			if (msg[0] === "DATA") execute(msg[1] as ToolProviderAdapterRunRequested);
-		}
-	});
+		}),
+	);
+	closing.input(
+		runProjector.audit.subscribe((incoming) => {
+			for (const msg of incoming) {
+				if (msg[0] === "DATA") emit(audit, msg[1] as AgentRuntimeAuditRecord);
+			}
+		}),
+	);
+	closing.input(
+		runProjector.requests.subscribe((incoming) => {
+			for (const msg of incoming) {
+				if (msg[0] === "DATA") execute(msg[1] as ToolProviderAdapterRunRequested);
+			}
+		}),
+	);
 	return Object.freeze({
 		catalogs: Object.freeze([catalog]),
 		runRequests: runProjector.requests,
@@ -868,17 +969,7 @@ export function httpToolProviderRuntime(
 		status,
 		issues,
 		audit,
-		dispose() {
-			if (disposed) return;
-			disposed = true;
-			unsubscribeInputs();
-			unsubscribeRunStatus();
-			unsubscribeRunIssues();
-			unsubscribeRunAudit();
-			unsubscribeRunRequests();
-			for (const controller of active) controller.abort();
-			active.clear();
-		},
+		dispose: () => closing.dispose(),
 	} satisfies HttpToolProviderRuntimeBundle);
 }
 

@@ -7,9 +7,12 @@
 import { describe, expect, it } from "vitest";
 import {
 	MANAGED_CLOUD_POSTGRESQL_PROTOCOL,
+	type ManagedCloudPostgresqlAuthorizationRecheckDriver,
 	type ManagedCloudPostgresqlManifest,
 	type ManagedCloudPostgresqlReadiness,
+	type ManagedCloudPostgresqlSqlClient,
 	managedCloudPostgresqlRuntime,
+	postgresql16ManagedCloudControlStore,
 } from "../executors/managed-cloud-postgresql.js";
 import { graph } from "../graph/graph.js";
 import type { Node } from "../node/node.js";
@@ -38,12 +41,12 @@ class HeldStore extends Store {
 	heldHeartbeat?: () => void;
 	heldExpire?: () => void;
 	log: string[] = [];
-	override async persistCancellation() {
+	override async persistCancellation(...args: Parameters<Store["persistCancellation"]>) {
 		if (this.holdCancel)
 			await new Promise<void>((r) => {
 				this.heldCancel = r;
 			});
-		return super.persistCancellation();
+		return super.persistCancellation(...args);
 	}
 	override async heartbeat(i: Parameters<Store["heartbeat"]>[0]) {
 		if (this.holdHeartbeat)
@@ -65,8 +68,11 @@ class HeldStore extends Store {
 	}
 }
 
-/** A runtime with one claimed lease; the closing bound is 30 ms. */
-async function claimed(store: HeldStore) {
+/** A runtime started on the store, with no lease of its own; the closing bound is 30 ms. */
+async function started(
+	store: HeldStore,
+	opts: { authorizationRecheck?: ManagedCloudPostgresqlAuthorizationRecheckDriver } = {},
+) {
 	const g = graph();
 	const inputs = g.node([], null);
 	const admitted = g.node<ToolProviderAdapterRunRequested>([], null);
@@ -85,13 +91,23 @@ async function claimed(store: HeldStore) {
 		cancellationRequests: [cancels as never],
 		store,
 		transport,
-		authorizationRecheck: allowAuthorizationRecheckDriver(),
+		authorizationRecheck: opts.authorizationRecheck ?? allowAuthorizationRecheckDriver(),
 		now: () => 10,
 		closeStepBoundMs: 30,
 	});
 	inputs.set(input());
 	manifests.set(manifest());
 	postures.set(readiness());
+	await settle();
+	return { g, runtime, transport, cancels, admitted };
+}
+
+/** A runtime with one claimed lease; the closing bound is 30 ms. */
+async function claimed(
+	store: HeldStore,
+	opts: { authorizationRecheck?: ManagedCloudPostgresqlAuthorizationRecheckDriver } = {},
+) {
+	const { g, runtime, transport, cancels, admitted } = await started(store, opts);
 	admitted.set(run());
 	await settle();
 	transport.onMessage?.({
@@ -398,7 +414,7 @@ describe("D195 (4): sends stop when closing begins; committed results are record
 					// The valid fact comes first: checking all facts before recording any would lose it.
 					return [
 						{ ...lifecycle("expired"), fencingToken: 2 },
-						{ ...lifecycle("expired"), runId: "run:9", fencingToken: 2 },
+						{ ...lifecycle("expired"), runId: "run:9", fencingToken: 2, occurredAtMs: -1 },
 					];
 				}
 			}
@@ -439,5 +455,218 @@ describe("D195 (4): sends stop when closing begins; committed results are record
 		await expiring;
 		await disposing;
 		expect(facts.map((f) => f.state)).toContain("expired");
+	});
+});
+
+describe("D199: managed-cloud expiry facts, late authorization and pending cancellations", () => {
+	const lifecycleSpy = (runtime: Awaited<ReturnType<typeof claimed>>["runtime"]) => {
+		const facts: { state: string; runId?: string; leaseId?: string }[] = [];
+		spyWrites(
+			runtime.lifecycle as unknown as Node<{ state: string; runId?: string; leaseId?: string }>,
+			facts,
+		);
+		const issues: { code: string }[] = [];
+		spyWrites(runtime.issues as unknown as Node<{ code: string }>, issues);
+		return { facts, issues };
+	};
+
+	it("an expiry for a lease this runtime does not hold is recorded as the store returned it; the caller is not rejected (D199 (2))", async () => {
+		class Foreign extends HeldStore {
+			override async expire() {
+				return [{ ...lifecycle("expired"), runId: "run:9", leaseId: "lease:9", fencingToken: 7 }];
+			}
+		}
+		const store = new Foreign();
+		const { runtime } = await claimed(store);
+		const { facts, issues } = lifecycleSpy(runtime);
+		await expect(runtime.expire()).resolves.toBeUndefined();
+		expect(facts).toEqual([
+			expect.objectContaining({ state: "expired", runId: "run:9", leaseId: "lease:9" }),
+		]);
+		expect(issues).toEqual([]);
+		await runtime.dispose();
+	});
+
+	for (const held of [true, false])
+		it(`an expiry fact in another state than expired, for a ${held ? "held" : "foreign"} lease, is invalid: one issue, nothing recorded, the caller rejected (D199 (3))`, async () => {
+			class Settled extends HeldStore {
+				override async expire() {
+					return [
+						held
+							? { ...lifecycle("settled"), fencingToken: 2 }
+							: { ...lifecycle("settled"), runId: "run:9", leaseId: "lease:9", fencingToken: 1 },
+					];
+				}
+			}
+			const store = new Settled();
+			const { runtime } = await claimed(store);
+			const { facts, issues } = lifecycleSpy(runtime);
+			await expect(runtime.expire()).rejects.toThrow(TypeError);
+			expect(facts).toEqual([]);
+			expect(issues.map((i) => i.code)).toEqual(["managed-cloud-expiry-evidence-invalid"]);
+			await runtime.dispose();
+		});
+
+	it("an expire() batch records its valid facts, for a held and a foreign lease, and refuses the one in another state (D199 (2), (3))", async () => {
+		class Mixed extends HeldStore {
+			override async expire() {
+				return [
+					{ ...lifecycle("lost"), fencingToken: 2 },
+					{ ...lifecycle("expired"), fencingToken: 2 },
+					{ ...lifecycle("expired"), runId: "run:9", leaseId: "lease:9", fencingToken: 7 },
+				];
+			}
+		}
+		const store = new Mixed();
+		const { runtime } = await claimed(store);
+		const { facts, issues } = lifecycleSpy(runtime);
+		await expect(runtime.expire()).rejects.toThrow(TypeError);
+		expect(facts.map((f) => `${f.state}:${f.runId}`)).toEqual(["expired:run:1", "expired:run:9"]);
+		expect(issues.map((i) => i.code)).toEqual(["managed-cloud-expiry-evidence-invalid"]);
+		await runtime.dispose();
+	});
+
+	for (const fault of [
+		undefined,
+		"no claimed lifecycle evidence",
+		"lifecycle evidence that is not a claim",
+		"lifecycle evidence for another lease",
+	] as const)
+		it(
+			fault === undefined
+				? "a valid claim whose authorization lands once closing began is recorded as abandoned"
+				: `a claim with ${fault}, whose authorization lands once closing began, is a driver failure as when open`,
+			async () => {
+				class Claim extends HeldStore {
+					fault?: typeof fault;
+					override async claim(): ReturnType<Store["claim"]> {
+						const result = await super.claim();
+						if (this.fault === undefined) return result;
+						return {
+							...result,
+							lifecycle:
+								this.fault === "no claimed lifecycle evidence"
+									? undefined
+									: this.fault === "lifecycle evidence that is not a claim"
+										? { ...result.lifecycle, state: "heartbeat-current" }
+										: { ...result.lifecycle, leaseId: "lease:OTHER" },
+						} as unknown as Awaited<ReturnType<Store["claim"]>>;
+					}
+				}
+				const store = new Claim();
+				const allow = allowAuthorizationRecheckDriver();
+				let holdAuthorization = false;
+				let releaseAuthorization: (() => void) | undefined;
+				const { runtime, transport } = await claimed(store, {
+					authorizationRecheck: {
+						...allow,
+						async authorizeClaim(request) {
+							if (holdAuthorization)
+								await new Promise<void>((r) => {
+									releaseAuthorization = r;
+								});
+							return allow.authorizeClaim(request);
+						},
+					},
+				});
+				const { issues } = lifecycleSpy(runtime);
+				store.fault = fault;
+				holdAuthorization = true;
+				transport.onMessage?.(claimMessage("message:claim:2"));
+				await settle();
+				expect(releaseAuthorization).toBeDefined();
+				const sent = transport.sent.length;
+				const disposing = runtime.dispose();
+				await settle();
+				releaseAuthorization?.();
+				await disposing;
+				expect(transport.sent.slice(sent)).toEqual([]);
+				expect(issues.map((i) => i.code)).toEqual([
+					fault === undefined
+						? "managed-cloud-lease-abandoned-on-close"
+						: "managed-cloud-worker-driver-failed",
+				]);
+			},
+		);
+
+	it("a cancellation persisted once closing began is sent by the next runtime on the same store when it redelivers (D199 (4))", async () => {
+		const store = new HeldStore();
+		const first = await claimed(store);
+		store.holdCancel = true;
+		first.cancels.set(cancellation);
+		await settle();
+		const disposing = first.runtime.dispose();
+		await settle();
+		store.heldCancel?.();
+		await disposing;
+		expect(first.transport.sent.filter((m) => m.kind === "cancel")).toEqual([]);
+		// The next start: a new runtime on the same store, holding no lease or cancellation in memory.
+		const next = await started(store);
+		await next.runtime.redeliverPendingCancellations();
+		expect(next.transport.sent).toEqual([
+			expect.objectContaining({
+				kind: "cancel",
+				cancellationId: "cancel:1",
+				messageId: "cancel:cancel:1:redelivery",
+				leaseId: "lease:1",
+				fencingToken: 1,
+			}),
+		]);
+		await next.runtime.dispose();
+	});
+
+	it("a cancellation the worker acknowledged is not redelivered (D199 (4))", async () => {
+		const store = new HeldStore();
+		const { runtime, transport, cancels } = await claimed(store);
+		cancels.set(cancellation);
+		await settle();
+		transport.onMessage?.({
+			kind: "cancel-ack",
+			messageId: "message:cancel-ack:1",
+			cancellationId: "cancel:1",
+			...lease,
+		});
+		await settle();
+		const sent = transport.sent.length;
+		await runtime.redeliverPendingCancellations();
+		expect(transport.sent.slice(sent)).toEqual([]);
+		await runtime.dispose();
+	});
+});
+
+describe("D199 (4): the PostgreSQL control store lists pending cancellations", () => {
+	it("returns each persisted, unacknowledged cancellation whose lease is still claimed, unexpired and the one it targets", async () => {
+		const seen: { sql: string; values: readonly unknown[] }[] = [];
+		const client: ManagedCloudPostgresqlSqlClient = {
+			async transaction(work) {
+				return work({
+					query: async <R extends Record<string, unknown>>(
+						sql: string,
+						values: readonly unknown[],
+					) => {
+						seen.push({ sql, values });
+						return { rows: [{ cancellation } as unknown as R] };
+					},
+				});
+			},
+			async close() {},
+		};
+		const store = postgresql16ManagedCloudControlStore(client);
+		expect(await store.pendingCancellations(10)).toEqual([cancellation]);
+		expect(seen).toHaveLength(1);
+		expect(seen[0]?.values).toEqual([10]);
+		const sql = seen[0]?.sql ?? "";
+		expect(sql.startsWith("SELECT cancellation FROM graphrefly_managed_cloud_v2")).toBe(true);
+		for (const filter of [
+			"state='claimed'",
+			"lease_expires_at_ms>$1",
+			"cancellation IS NOT NULL",
+			"NOT (cancellation ? 'acknowledged')",
+			"cancellation->>'leaseId'=lease_id",
+			"(cancellation->>'fencingToken')::bigint=fencing_token",
+			"cancellation->>'sessionEpoch'=session_epoch",
+			"cancellation->>'workerId'=worker_id",
+		])
+			expect(sql).toContain(filter);
 	});
 });

@@ -343,6 +343,15 @@ export interface ManagedCloudPostgresqlControlStoreDriver {
 		input: ManagedCloudPostgresqlCancellationRequested,
 		nowMs: number,
 	): PromiseLike<ManagedCloudPostgresqlStoreResult>;
+	/**
+	 * The cancellations persisted and not acknowledged whose lease is still claimed and unexpired
+	 * at `nowMs`, each as it was persisted, which names the lease it targets as the store holds it
+	 * (graphrefly-ts:D199 (4)). `redeliverPendingCancellations()` reads them here, so a
+	 * cancellation persisted but never sent is found by the next runtime on the same store.
+	 */
+	pendingCancellations(
+		nowMs: number,
+	): PromiseLike<readonly ManagedCloudPostgresqlCancellationRequested[]>;
 	acknowledgeCancellation(
 		input: Extract<ManagedCloudPostgresqlWorkerMessage, { kind: "cancel-ack" }>,
 		nowMs: number,
@@ -516,6 +525,17 @@ export function postgresql16ManagedCloudControlStore(
 			return result.accepted
 				? { ...result, lifecycle: leaseLifecycle("cancel-pending", input, nowMs) }
 				: result;
+		},
+		async pendingCancellations(nowMs) {
+			const sql = `SELECT cancellation FROM graphrefly_managed_cloud_v2 WHERE state='claimed' AND lease_expires_at_ms>$1 AND cancellation IS NOT NULL AND NOT (cancellation ? 'acknowledged') AND cancellation->>'runId'=run_id AND (cancellation->>'attempt')::integer=attempt AND cancellation->>'leaseId'=lease_id AND (cancellation->>'fencingToken')::bigint=fencing_token AND cancellation->>'workerId'=worker_id AND cancellation->>'sessionEpoch'=session_epoch ORDER BY admission_seq`;
+			assertSqlBindings(sql, [nowMs]);
+			return client.transaction(async (tx) =>
+				(
+					await tx.query<{ cancellation: ManagedCloudPostgresqlCancellationRequested }>(sql, [
+						nowMs,
+					])
+				).rows.map((row) => row.cancellation),
+			);
 		},
 		async acknowledgeCancellation(input, nowMs) {
 			const result = await one(
@@ -1071,7 +1091,16 @@ export interface ManagedCloudPostgresqlRuntimeBundle {
 	readonly cancellations: Node<ManagedCloudPostgresqlCancellationPosture>;
 	readonly issues: Node<DataIssue>;
 	readonly audit: Node<AgentRuntimeAuditRecord>;
+	/**
+	 * Asks the store to expire every lease past its time and records each fact it returns
+	 * (graphrefly-ts:D199 (2), (3)); rejects, after the valid ones are recorded, when a fact is
+	 * invalid.
+	 */
 	expire(): Promise<void>;
+	/**
+	 * Sends again every cancellation the store holds as persisted and not acknowledged, read from
+	 * the store (graphrefly-ts:D199 (4)).
+	 */
 	redeliverPendingCancellations(): Promise<void>;
 	/**
 	 * Closes the runtime through the shared closing flow (graphrefly-ts:D195): stops its inputs,
@@ -1271,7 +1300,6 @@ export function managedCloudPostgresqlRuntime(
 		readonly ManagedCloudPostgresqlCredentialLifecycleFact[]
 	>();
 	const settlingLeases = new Map<string, symbol>();
-	const pendingCancellations = new Map<string, ManagedCloudPostgresqlCancellationRequested>();
 	// The module's own writes end nowhere once its group is released or a holder ended the state
 	// (graphrefly-ts:D193 (8)); a holder's write is still refused by R-terminals.
 	const emit = moduleWrite(group);
@@ -1298,7 +1326,6 @@ export function managedCloudPostgresqlRuntime(
 			activeEnvelopes.clear();
 			activeCredentialLifecycle.clear();
 			settlingLeases.clear();
-			pendingCancellations.clear();
 		},
 	});
 	/** A terminal fact must match the active lease it ends. */
@@ -1309,9 +1336,8 @@ export function managedCloudPostgresqlRuntime(
 			assertTerminalLifecycle(fact, active);
 		}
 	};
-	const emitLifecycle = (raw: ManagedCloudPostgresqlLifecycleFact) => {
-		const fact = snapshotLifecycle(raw);
-		checkLifecycle(fact);
+	/** Writes a checked lifecycle fact and its audit record. */
+	const writeLifecycle = (fact: ManagedCloudPostgresqlLifecycleFact) => {
 		emit(lifecycle, fact);
 		emit(audit, {
 			id: `managed-cloud-postgresql-audit:${fact.runId ?? "session"}:${fact.attempt ?? 0}:${fact.state}:${fact.occurredAtMs}`,
@@ -1325,6 +1351,11 @@ export function managedCloudPostgresqlRuntime(
 				code: fact.code,
 			},
 		});
+	};
+	const emitLifecycle = (raw: ManagedCloudPostgresqlLifecycleFact) => {
+		const fact = snapshotLifecycle(raw);
+		checkLifecycle(fact);
+		writeLifecycle(fact);
 		if (
 			["expired", "lost"].includes(fact.state) &&
 			fact.runId !== undefined &&
@@ -1335,9 +1366,21 @@ export function managedCloudPostgresqlRuntime(
 			activeEnvelopes.delete(key);
 			activeCredentialLifecycle.delete(key);
 			settlingLeases.delete(key);
-			for (const [id, request] of pendingCancellations)
-				if (leaseKey(request) === key) pendingCancellations.delete(id);
 		}
+	};
+	/**
+	 * Records one fact of the store's expire() reply (graphrefly-ts:D199 (2), (3)): it may only
+	 * carry the state expired; for a lease this runtime holds it must fence that lease and ends it,
+	 * and for any other lease (an earlier process's, another runtime's on the same table, a claim
+	 * abandoned on close) it is recorded as the store returned it, with no lease comparison.
+	 */
+	const recordExpiry = (raw: ManagedCloudPostgresqlLifecycleFact) => {
+		const fact = snapshotLifecycle(raw);
+		if (fact.state !== "expired")
+			throw new TypeError("Store expiry evidence must carry the state expired.");
+		if (activeLeases.has(leaseKey(fact as ManagedCloudPostgresqlLeaseCoordinates)))
+			emitLifecycle(fact);
+		else writeLifecycle(fact);
 	};
 	const publishCredentialLifecycle = (raw: ManagedCloudPostgresqlCredentialLifecycleFact) => {
 		const fact = snapshotCredentialLifecycle(raw);
@@ -1532,7 +1575,6 @@ export function managedCloudPostgresqlRuntime(
 							attempt: request.attempt,
 							state: "persisted-pending",
 						});
-						pendingCancellations.set(request.cancellationId, request);
 						// Once closing has begun the cancel is not sent, so it is not called dispatched;
 						// it stays persisted-pending in the store.
 						if (closing.closing) return;
@@ -1665,6 +1707,11 @@ export function managedCloudPostgresqlRuntime(
 							);
 						}
 						if (closing.closing) {
+							// The claim's lifecycle evidence is checked as it is while open: evidence that
+							// does not match the lease is a driver failure, not an abandoned lease.
+							if (result.lifecycle === undefined)
+								throw new TypeError("Accepted claim requires exact claimed lifecycle evidence.");
+							assertLifecycleForLease(result.lifecycle, lease, "claimed");
 							abandoned(
 								lease,
 								"its authorization landed once closing had begun; no grant was sent",
@@ -1876,7 +1923,6 @@ export function managedCloudPostgresqlRuntime(
 			}
 			if (result.lifecycle !== undefined) emitLifecycle(result.lifecycle);
 			if (message.kind === "cancel-ack") {
-				pendingCancellations.delete(message.cancellationId);
 				emit(cancellations, {
 					kind: "managed-cloud-postgresql-cancellation-posture",
 					cancellationId: message.cancellationId,
@@ -1892,8 +1938,6 @@ export function managedCloudPostgresqlRuntime(
 				activeEnvelopes.delete(key);
 				activeCredentialLifecycle.delete(key);
 				releaseSettlementFence();
-				for (const [id, request] of pendingCancellations)
-					if (leaseKey(request) === key) pendingCancellations.delete(id);
 			}
 			if (message.kind !== "claim")
 				await transport.send(message.workerId, message.sessionEpoch, {
@@ -1933,21 +1977,23 @@ export function managedCloudPostgresqlRuntime(
 			if (closing.closing) return Promise.resolve();
 			const work = (async () => {
 				const facts = await opts.store.expire(now());
-				// The store committed these, so each one that passes emitLifecycle's checks (its shape, and
-				// for an expired or lost fact its active lease) is recorded, open or closing, until the
-				// close clears its leases (just before its release ends the writes); after that none is
-				// written. Each fact that fails writes one issue and the caller is rejected, after the
-				// others are recorded.
+				// The store committed these, so each one that passes recordExpiry's checks (its shape, the
+				// state expired, and for a lease this runtime holds that it fences it) is recorded, open
+				// or closing, until the close clears its leases (just before its release ends the
+				// writes); after that none is written. Each fact that fails writes one issue and the
+				// caller is rejected, after the others are recorded.
 				if (recordsCleared) return;
+				if (!Array.isArray(facts))
+					throw new TypeError("Managed-cloud store expiry evidence must be an array.");
 				let invalid: unknown;
 				for (const fact of facts) {
 					try {
-						emitLifecycle(fact);
+						recordExpiry(fact);
 					} catch (error) {
 						invalid ??= error;
 						issue(
 							"managed-cloud-expiry-evidence-invalid",
-							"Managed-cloud store expiry evidence was invalid or matched no active lease.",
+							"Managed-cloud store expiry evidence was invalid, not expired, or did not fence the lease it names.",
 						);
 					}
 				}
@@ -1964,18 +2010,20 @@ export function managedCloudPostgresqlRuntime(
 		},
 		dispose: () => closing.dispose(),
 	};
+	// Reads the pending cancellations from the store, not from memory, so the next runtime on the
+	// same store sends one persisted but never sent (graphrefly-ts:D199 (4)). The store returns only
+	// those whose lease is still claimed, unexpired and the one they target.
 	async function redeliver() {
-		for (const request of pendingCancellations.values()) {
+		const pending = await opts.store.pendingCancellations(now());
+		if (!Array.isArray(pending))
+			throw new TypeError("Managed-cloud pending cancellations must be an array.");
+		for (const raw of pending) {
 			if (closing.closing) return;
-			const current = activeLeases.get(leaseKey(request));
-			if (
-				current === undefined ||
-				current.sessionEpoch !== request.sessionEpoch ||
-				current.fencingToken !== request.fencingToken
-			) {
+			const request = snapshotCancellation(raw);
+			if (request === undefined) {
 				issue(
-					"managed-cloud-cancellation-stale-session",
-					"Pending cancellation no longer targets the current fenced session.",
+					"managed-cloud-cancellation-invalid",
+					"Managed-cloud store returned a pending cancellation with invalid pins.",
 				);
 				continue;
 			}

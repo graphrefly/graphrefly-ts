@@ -1269,15 +1269,44 @@ export function customerHostedPostgresqlRuntime(
 		issues,
 		audit,
 		// Once closing has begun it makes no store or driver call; while it runs, the close waits
-		// for it as in-flight work.
+		// for it as in-flight work. Each fact the store returned is checked on its own
+		// (graphrefly-ts:D199 (2), (3)): it may only carry the state expired; for a lease this runtime
+		// holds it must fence that lease, and for any other lease (an earlier process's, another
+		// runtime's on the same table, a claim abandoned on close) it is recorded as the store
+		// returned it. Each valid fact is recorded, each invalid one writes an issue, and the caller
+		// is then rejected. The worker is stopped only when a lease this runtime holds expired.
 		expire() {
 			if (closing.closing) return Promise.resolve();
 			const work = (async () => {
-				const facts = (await opts.store.expire(now())).map(storeLifecycle);
-				for (const fact of facts) assertCurrentTerminal(fact, active);
-				if (facts.length > 0 && !closing.closing)
-					await stopCustomerHostedWorkerOnDisconnect(opts.workerDriver);
-				for (const f of facts) emitLife(f);
+				const raw = await opts.store.expire(now());
+				if (!Array.isArray(raw))
+					throw new TypeError("Customer-hosted store expiry evidence must be an array.");
+				const valid: CustomerHostedPostgresqlLifecycleFact[] = [];
+				let held = false;
+				let invalid: unknown;
+				for (const value of raw) {
+					try {
+						const fact = storeLifecycle(value);
+						if (fact.state !== "expired")
+							throw new TypeError("Store expiry evidence must carry the state expired.");
+						if (!fact.runId || !fact.attempt)
+							throw new TypeError("Terminal lifecycle lacks run coordinates.");
+						if (active.has(`${fact.runId}:${fact.attempt}`)) {
+							assertCurrentTerminal(fact, active);
+							held = true;
+						}
+						valid.push(fact);
+					} catch (error) {
+						invalid ??= error;
+						issue(
+							"customer-hosted-expiry-evidence-invalid",
+							"Customer-hosted store expiry evidence was invalid, not expired, or did not fence the lease it names.",
+						);
+					}
+				}
+				if (held && !closing.closing) await stopCustomerHostedWorkerOnDisconnect(opts.workerDriver);
+				for (const f of valid) emitLife(f);
+				if (invalid !== undefined) throw invalid;
 			})();
 			closing.track(work);
 			return work;

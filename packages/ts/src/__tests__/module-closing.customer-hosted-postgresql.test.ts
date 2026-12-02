@@ -85,6 +85,8 @@ function fixture(opts: BuildOptions = {}) {
 	});
 	const postures = g.node<CustomerHostedPostgresqlReadiness>([], null, { name: "postures" });
 	let admitted: CustomerHostedPostgresqlAdmittedEnvelope | undefined;
+	// What the next store.expire returns.
+	const expiry: { facts: unknown[] } = { facts: [] };
 	const logged =
 		<A extends unknown[]>(
 			method: string,
@@ -147,7 +149,7 @@ function fixture(opts: BuildOptions = {}) {
 		},
 		expire: async () => {
 			calls.push("store.expire");
-			return [];
+			return expiry.facts as CustomerHostedPostgresqlLifecycleFact[];
 		},
 		close: () => {
 			calls.push("store.close");
@@ -215,6 +217,9 @@ function fixture(opts: BuildOptions = {}) {
 		held,
 		issues,
 		lifecycle,
+		expiry,
+		/** The lease the store grants for the admitted run. */
+		currentLease: () => lease(admitted),
 		claim: () => onMessage?.(claimMessage),
 		message: (value: unknown) => onMessage?.(value),
 		admitRun: () => {
@@ -335,5 +340,57 @@ describe("customer-hosted-postgresql: its own closing cases", () => {
 		await settle();
 		expect(f.calls.slice(mark)).toEqual([]);
 		expect(f.issues.map((issue) => issue.code)).toEqual(["dispose-timed-out", ABANDONED]);
+	});
+});
+
+describe("customer-hosted-postgresql: expiry facts (graphrefly-ts:D199 (2), (3))", () => {
+	const INVALID = "customer-hosted-expiry-evidence-invalid";
+
+	it("expire() records each valid fact, held or foreign, names each invalid one, then rejects", async () => {
+		const f = fixture();
+		await f.ready();
+		f.holds.execute = true;
+		f.claim();
+		await settle();
+		expect(f.calls).toContain("driver.execute");
+		const held = f.currentLease();
+		f.expiry.facts = [
+			// The held lease, fenced wrongly: invalid.
+			life("expired", { ...held, fencingToken: 5 }),
+			// Another state than expired: invalid.
+			life("settled", { ...held, fencingToken: 2 }),
+			// The held lease, fenced by the expiry: recorded; the worker is stopped.
+			life("expired", { ...held, fencingToken: 2 }),
+			// A lease this runtime never granted: recorded as the store returned it.
+			life("expired", { ...held, runId: "run-9", leaseId: "lease-9", fencingToken: 3 }),
+		];
+		const mark = f.calls.length;
+		await expect(f.runtime.expire()).rejects.toThrow(TypeError);
+		expect(
+			f.lifecycle.filter((fact) => fact.state === "expired").map((fact) => fact.runId),
+		).toEqual(["run-1", "run-9"]);
+		expect(f.lifecycle.map((fact) => fact.state)).not.toContain("settled");
+		expect(f.issues.map((issue) => issue.code)).toEqual([INVALID, INVALID]);
+		expect(f.calls.slice(mark).filter((call) => call.startsWith("worker.stop"))).toHaveLength(1);
+		f.held.execute?.();
+		await f.runtime.dispose().catch(() => undefined);
+	});
+
+	it("an expiry for a lease this runtime never granted is recorded; the caller is not rejected and no worker is stopped", async () => {
+		const f = fixture();
+		await f.ready();
+		f.expiry.facts = [
+			life("expired", { ...f.currentLease(), runId: "run-9", leaseId: "lease-9", fencingToken: 3 }),
+		];
+		const mark = f.calls.length;
+		await expect(f.runtime.expire()).resolves.toBeUndefined();
+		expect(f.lifecycle.at(-1)).toMatchObject({
+			state: "expired",
+			runId: "run-9",
+			leaseId: "lease-9",
+		});
+		expect(f.issues).toEqual([]);
+		expect(f.calls.slice(mark)).toEqual(["store.expire"]);
+		await f.runtime.dispose();
 	});
 });

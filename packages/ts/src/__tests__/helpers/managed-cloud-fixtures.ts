@@ -7,6 +7,7 @@ import {
 	type ManagedCloudPostgresqlAttemptCredentialDriver,
 	type ManagedCloudPostgresqlAuthorizationRecheckDriver,
 	type ManagedCloudPostgresqlAuthorizationRecheckResult,
+	type ManagedCloudPostgresqlCancellationRequested,
 	type ManagedCloudPostgresqlControlMessage,
 	type ManagedCloudPostgresqlControlStoreDriver,
 	type ManagedCloudPostgresqlCredentialLifecycleFact,
@@ -303,6 +304,8 @@ export class Store implements ManagedCloudPostgresqlControlStoreDriver {
 	readonly schemaRevision = MANAGED_CLOUD_POSTGRESQL_SCHEMA_REVISION;
 	calls: string[] = [];
 	envelope?: Parameters<ManagedCloudPostgresqlControlStoreDriver["admit"]>[0];
+	/** The cancellations persisted and not acknowledged while their lease is claimed. */
+	pending = new Map<string, ManagedCloudPostgresqlCancellationRequested>();
 	async admit(
 		envelope: Parameters<ManagedCloudPostgresqlControlStoreDriver["admit"]>[0],
 		_nowMs?: number,
@@ -345,18 +348,24 @@ export class Store implements ManagedCloudPostgresqlControlStoreDriver {
 			? { accepted: true, code: "renewed", lifecycle: lifecycle("heartbeat-current") }
 			: { accepted: false, code: "stale-fence" };
 	}
-	async persistCancellation() {
+	async persistCancellation(input?: ManagedCloudPostgresqlCancellationRequested) {
 		this.calls.push("persist-cancel");
+		if (input !== undefined) this.pending.set(input.cancellationId, input);
 		return { accepted: true, code: "cancel-persisted", lifecycle: lifecycle("cancel-pending") };
 	}
-	async acknowledgeCancellation() {
+	async acknowledgeCancellation(input?: { readonly cancellationId: string }) {
 		this.calls.push("cancel-ack");
+		if (input !== undefined) this.pending.delete(input.cancellationId);
 		return { accepted: true, code: "cancel-ack", lifecycle: lifecycle("cancel-acknowledged") };
+	}
+	async pendingCancellations(_nowMs?: number) {
+		return [...this.pending.values()];
 	}
 	async settle(
 		input: Parameters<ManagedCloudPostgresqlControlStoreDriver["settle"]>[0],
 	): Promise<ManagedCloudPostgresqlStoreResult> {
 		this.calls.push(`settle:${input.settlementId}`);
+		this.pending.clear();
 		const base = {
 			outcomeId: "outcome:1",
 			executorId: "executor:pg",
@@ -412,10 +421,12 @@ export class Store implements ManagedCloudPostgresqlControlStoreDriver {
 	}
 	async expire() {
 		this.calls.push("expire");
+		this.pending.clear();
 		return [{ ...lifecycle("expired"), fencingToken: 2 }];
 	}
 	async disconnect() {
 		this.calls.push("disconnect");
+		this.pending.clear();
 		return [{ ...lifecycle("lost"), fencingToken: 2 }];
 	}
 	async close() {

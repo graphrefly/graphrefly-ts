@@ -765,6 +765,7 @@ const constructors: [string, Build][] = [
 					claim: cold,
 					heartbeat: cold,
 					persistCancellation: cold,
+					pendingCancellations: cold,
 					acknowledgeCancellation: cold,
 					settle: cold,
 					expire: cold,

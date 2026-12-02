@@ -29,7 +29,7 @@ import {
 	requestToolProviderAdapterRun,
 	toolProviderRunAdmissionProjector,
 } from "../orchestration/index.js";
-import { collectData } from "./helpers/collect.js";
+import { collectData, stopCollecting } from "./helpers/collect.js";
 
 describe("tool-provider concrete adapters (D283/D359-D362)", () => {
 	it("local builtin binding exposes deterministic pure tools without fallback tools", () => {
@@ -419,7 +419,9 @@ describe("tool-provider concrete adapters (D283/D359-D362)", () => {
 					}),
 				}),
 			]);
-			runtime.dispose();
+			// The test's collectors hold the outputs: stop them so the release goes through.
+			stopCollecting();
+			return runtime.dispose();
 		});
 	});
 
@@ -473,7 +475,9 @@ describe("tool-provider concrete adapters (D283/D359-D362)", () => {
 					]),
 				}),
 			]);
-			runtime.dispose();
+			// The test's collectors hold the outputs: stop them so the release goes through.
+			stopCollecting();
+			return runtime.dispose();
 		});
 	});
 
@@ -554,7 +558,9 @@ describe("tool-provider concrete adapters (D283/D359-D362)", () => {
 						}),
 					}),
 				]);
-				runtime.dispose();
+				// The test's collectors hold the outputs: stop them so the release goes through.
+				stopCollecting();
+				return runtime.dispose();
 			});
 	});
 
@@ -585,11 +591,13 @@ describe("tool-provider concrete adapters (D283/D359-D362)", () => {
 			.then(() => Promise.resolve())
 			.then(() => {
 				expect(seenInit).toEqual(expect.objectContaining({ redirect: "manual" }));
-				runtime.dispose();
 				globalThis.fetch = originalFetch;
+				stopCollecting();
+				return runtime.dispose();
 			})
 			.catch((error: unknown) => {
-				runtime.dispose();
+				stopCollecting();
+				void runtime.dispose().catch(() => undefined);
 				globalThis.fetch = originalFetch;
 				throw error;
 			});
@@ -652,7 +660,9 @@ describe("tool-provider concrete adapters (D283/D359-D362)", () => {
 					"value",
 				),
 			).toBe(false);
-			runtime.dispose();
+			// The test's collectors hold the outputs: stop them so the release goes through.
+			stopCollecting();
+			return runtime.dispose();
 		});
 	});
 
