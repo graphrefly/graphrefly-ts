@@ -113,6 +113,12 @@ export interface ReactiveCollectionPersistenceHandle {
 	readonly cursor: StateNode<ReactiveCollectionPersistenceCursor>;
 	flush(done?: (status: ReactiveCollectionPersistenceStatus) => void): void;
 	snapshot(done?: (status: ReactiveCollectionPersistenceStatus) => void): void;
+	/**
+	 * Ends the adapter once every write queued before it has settled, then calls done with the
+	 * disposed status. It has no time bound, on purpose (graphrefly-ts:D201 (3)): it waits for the
+	 * pending writes rather than drop them, so a write that never settles leaves it pending and done
+	 * uncalled. A caller that needs a limit puts its own timer around it.
+	 */
 	dispose(done?: (status: ReactiveCollectionPersistenceStatus) => void): void;
 }
 

@@ -1670,15 +1670,17 @@ function httpErrorResult(
 	error: unknown,
 	config: HttpRuntimeConfig,
 ): ToolProviderAdapterRunResult<HttpToolResult> {
-	const aborted = error instanceof Error && error.name === "AbortError";
-	if (aborted) {
+	// The error's kind is read without ever throwing, so a run never loses its record to its
+	// fetch's error (graphrefly-ts:D201 (2)).
+	const errorType = driverErrorType(error);
+	if (errorType === "AbortError") {
 		return { kind: "timeout", timeoutMs: config.timeoutMs, retryable: true };
 	}
 	return {
 		kind: "failure",
 		error: issue("http-fetch-failed", "HTTP fetch failed before producing a response."),
 		retryable: true,
-		metadata: Object.freeze({ errorType: error instanceof Error ? error.name : typeof error }),
+		metadata: Object.freeze({ errorType }),
 	};
 }
 

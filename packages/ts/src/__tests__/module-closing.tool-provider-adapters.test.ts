@@ -330,3 +330,41 @@ describe("http-tool-provider-runtime: an error whose name cannot be read (graphr
 		]);
 	});
 });
+
+describe("http-tool-provider-runtime: an error kind that is not a readable string (graphrefly-ts:D201 (2))", () => {
+	it("an error whose name is not a string, once the close aborted the fetch: canceled, naming its typeof", async () => {
+		const built = await build();
+		const work = await built.inFlight!();
+		const odd = Object.assign(new Error("odd"), { name: {} as unknown as string });
+		const disposing = built.dispose();
+		await settle();
+		(work as unknown as { rejectWith(error: unknown): void }).rejectWith(odd);
+		await disposing;
+		expect(built.outcomes).toEqual([
+			expect.objectContaining({
+				kind: "canceled",
+				metadata: expect.objectContaining({ errorType: "object" }),
+			}),
+		]);
+	});
+
+	it("with no close, a fetch that rejects with an error whose name getter throws still ends with one failure", async () => {
+		const built = await build();
+		const work = await built.inFlight!();
+		const hostile = new Error("hostile");
+		Object.defineProperty(hostile, "name", {
+			get() {
+				throw new Error("no name");
+			},
+		});
+		(work as unknown as { rejectWith(error: unknown): void }).rejectWith(hostile);
+		await settle();
+		expect(built.outcomes).toEqual([
+			expect.objectContaining({
+				kind: "failure",
+				metadata: expect.objectContaining({ errorType: "object" }),
+			}),
+		]);
+		await built.dispose();
+	});
+});
