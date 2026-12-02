@@ -262,6 +262,120 @@ describe("D161 persistReactiveCollection and openPersistentReactive*", () => {
 		expect(persistence.status.cache?.state).toBe("disposed");
 	});
 
+	it("dispose from flush's done loses none of the writes queued before the flush (graphrefly-ts:D201 (3))", async () => {
+		const g = graph();
+		const snapshots = memoryKv<unknown>();
+		const releases: Array<() => void> = [];
+		const appended: number[] = [];
+		let seq = 0;
+		const changes = {
+			append(value: ReactiveCollectionChangeFrame<"reactiveList", ListChange<number>>) {
+				return new Promise<{ key: string; seq: number; value: typeof value }>((resolve) => {
+					const nextSeq = seq;
+					seq += 1;
+					releases.push(() => {
+						appended.push(nextSeq);
+						resolve({ key: `controlled/${nextSeq}`, seq: nextSeq, value });
+					});
+				});
+			},
+			read() {
+				return Promise.resolve([]);
+			},
+			truncateAfter() {
+				return Promise.resolve();
+			},
+			size() {
+				return Promise.resolve(0);
+			},
+		};
+		const list = reactiveList<number>(g, [0], { name: "flushThenDisposeList" });
+		const persistence = persistReactiveCollection(g, list, {
+			kind: "reactiveList",
+			name: "flushThenDisposeList/persistence",
+			snapshotStore: snapshots,
+			snapshotKey: "flush-then-dispose/snapshot",
+			changeLog: changes,
+			snapshotOnAttach: false,
+		});
+
+		list.append(1);
+		list.append(2);
+		list.append(3);
+		const disposed = waitControl((done) =>
+			persistence.flush(() => {
+				persistence.dispose(done);
+			}),
+		);
+		// Each write is held until released; release them one by one as they start.
+		for (let k = 0; k < 3; k += 1) {
+			for (let turn = 0; turn < 20 && releases.length === 0; turn += 1)
+				await new Promise<void>((resolve) => setImmediate(resolve));
+			releases.shift()?.();
+		}
+		await disposed;
+
+		expect(appended).toEqual([0, 1, 2]);
+		expect(persistence.status.cache?.state).toBe("disposed");
+	});
+
+	it("dispose straight after flush drops the writes still queued and calls flush's done early (graphrefly-ts:D201 (3))", async () => {
+		const g = graph();
+		const snapshots = memoryKv<unknown>();
+		const releases: Array<() => void> = [];
+		const appended: number[] = [];
+		let seq = 0;
+		const changes = {
+			append(value: ReactiveCollectionChangeFrame<"reactiveList", ListChange<number>>) {
+				return new Promise<{ key: string; seq: number; value: typeof value }>((resolve) => {
+					const nextSeq = seq;
+					seq += 1;
+					releases.push(() => {
+						appended.push(nextSeq);
+						resolve({ key: `controlled/${nextSeq}`, seq: nextSeq, value });
+					});
+				});
+			},
+			read() {
+				return Promise.resolve([]);
+			},
+			truncateAfter() {
+				return Promise.resolve();
+			},
+			size() {
+				return Promise.resolve(0);
+			},
+		};
+		const list = reactiveList<number>(g, [0], { name: "flushAndDisposeList" });
+		const persistence = persistReactiveCollection(g, list, {
+			kind: "reactiveList",
+			name: "flushAndDisposeList/persistence",
+			snapshotStore: snapshots,
+			snapshotKey: "flush-and-dispose/snapshot",
+			changeLog: changes,
+			snapshotOnAttach: false,
+		});
+
+		list.append(1);
+		list.append(2);
+		list.append(3);
+		let flushed = false;
+		persistence.flush(() => {
+			flushed = true;
+		});
+		const disposed = waitControl((done) => persistence.dispose(done));
+		// The flush was queued behind the writes and is cleared with them: its done runs at once.
+		expect(flushed).toBe(true);
+		for (let turn = 0; turn < 20 && releases.length === 0; turn += 1)
+			await new Promise<void>((resolve) => setImmediate(resolve));
+		releases.shift()?.();
+		await disposed;
+
+		// Only the write already running when dispose came was written.
+		expect(appended).toEqual([0]);
+		expect(persistence.status.cache?.state).toBe("disposed");
+	});
+
 	it("preserves post-enqueue snapshot cadence counts when a queued snapshot settles", async () => {
 		const g = graph();
 		const snapshots = memoryKv<unknown>();

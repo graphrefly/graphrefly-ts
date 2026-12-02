@@ -156,7 +156,11 @@ export interface AgenticMemoryRecordsPersistenceHandle {
 	 * Stops observing, drops the writes still queued (calling each one's done without running it),
 	 * waits for the one write already running, then calls done with the disposed status. It has no
 	 * time bound (graphrefly-ts:D201 (3)): a running write that never settles leaves it pending and
-	 * done uncalled. A caller that needs a limit puts its own timer around it.
+	 * done uncalled. A caller that needs a limit puts its own timer around it. To keep the writes
+	 * queued before a flush, call dispose from that flush's done: a dispose called straight after flush() drops the
+	 * queued flush with the writes and calls its done at once. A dispose called again before the
+	 * first has ended drops the first one's queued dispose as well, calling its done at once with
+	 * the status of that moment.
 	 */
 	dispose(done?: (status: AgenticMemoryRecordsPersistenceStatus) => void): void;
 }
