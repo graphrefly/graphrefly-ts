@@ -409,7 +409,9 @@ describe("agentic-memory storage adapter: a thenable whose then cannot be read",
 					// cannot be read.
 					if (calls === 1)
 						return {
+							// biome-ignore lint/suspicious/noThenProperty: the test needs a thenable append result.
 							then: () =>
+								// biome-ignore lint/suspicious/noThenProperty: the test needs a then that cannot be read.
 								Object.defineProperty({}, "then", {
 									get() {
 										throw new Error("unreadable then");
