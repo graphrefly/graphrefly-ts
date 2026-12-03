@@ -14,7 +14,7 @@ import type {
 	ToolProviderAdapterRunRequested,
 	ToolProviderAdapterRunStatus,
 } from "../orchestration/index.js";
-import { moduleClosing } from "./module-closing.js";
+import { moduleClosing, sweepOnInputs } from "./module-closing.js";
 import {
 	type PostgresqlQueryToolArguments,
 	postgresqlQueryToolArgumentsFromIntent,
@@ -347,7 +347,8 @@ export interface ManagedCloudPostgresqlControlStoreDriver {
 	 * The cancellations persisted and not acknowledged whose lease is still claimed and unexpired
 	 * at `nowMs`, each as it was persisted, which names the lease it targets as the store holds it
 	 * (graphrefly-ts:D199 (4)). It lists the whole table's, every runtime's on it included: there is
-	 * no runtime owner column. `redeliverPendingCancellations()` reads them here, so a cancellation
+	 * no runtime owner column. Each cancellation redelivery (the `cancellationRedeliveries` input)
+	 * reads them here, so a cancellation
 	 * persisted but never sent is found by the next runtime on the same store; it sends each through
 	 * its own transport, so only a cancellation whose worker session that transport holds reaches its
 	 * worker, and resending one already sent is the redelivery the worker protocol expects.
@@ -1081,6 +1082,27 @@ export interface ManagedCloudPostgresqlRuntimeOptions {
 	readonly manifests: readonly Node<ManagedCloudPostgresqlManifest>[];
 	readonly readiness: readonly Node<ManagedCloudPostgresqlReadiness>[];
 	readonly cancellationRequests?: readonly Node<ManagedCloudPostgresqlCancellationRequested>[];
+	/**
+	 * Each DATA on one of these starts an expiry sweep (graphrefly-ts:D207): the store expires every
+	 * lease past its time, in the whole table, and the runtime records each fact it returns, each
+	 * checked on its own (graphrefly-ts:D199 (2), (3)); an invalid fact writes a
+	 * `managed-cloud-expiry-evidence-invalid` issue, and a store call that fails a
+	 * `managed-cloud-expiry-driver-failed` one. The caller picks the cadence, e.g. an `interval(ms)`
+	 * node on the graph's timers or a store event. At most one sweep runs at a time: DATA while it
+	 * runs ask for one more once it ends, however many arrive. An input that holds a value when the
+	 * runtime subscribes starts one sweep then. With none, the runtime sweeps nothing.
+	 */
+	readonly expirySweeps?: readonly Node<unknown>[];
+	/**
+	 * Each DATA on one of these starts a cancellation redelivery (graphrefly-ts:D207): the runtime
+	 * sends again every cancellation the store holds as persisted and not acknowledged, read from the
+	 * store, so the next runtime on the same store sends one persisted but never sent
+	 * (graphrefly-ts:D199 (4)); one its transport cannot send writes a
+	 * `managed-cloud-cancellation-redelivery-unsent` issue and stays pending, and a store read that
+	 * fails writes a `managed-cloud-redelivery-driver-failed` one. Run like the expiry sweep, on its
+	 * own: at most one at a time, DATA while it runs asking for one more once it ends.
+	 */
+	readonly cancellationRedeliveries?: readonly Node<unknown>[];
 	readonly store: ManagedCloudPostgresqlControlStoreDriver;
 	readonly transport: ManagedCloudPostgresqlTransportDriver;
 	readonly authorizationRecheck: ManagedCloudPostgresqlAuthorizationRecheckDriver;
@@ -1101,17 +1123,6 @@ export interface ManagedCloudPostgresqlRuntimeBundle {
 	readonly cancellations: Node<ManagedCloudPostgresqlCancellationPosture>;
 	readonly issues: Node<DataIssue>;
 	readonly audit: Node<AgentRuntimeAuditRecord>;
-	/**
-	 * Asks the store to expire every lease past its time and records each fact it returns
-	 * (graphrefly-ts:D199 (2), (3)); rejects, after the valid ones are recorded, when a fact is
-	 * invalid.
-	 */
-	expire(): Promise<void>;
-	/**
-	 * Sends again every cancellation the store holds as persisted and not acknowledged, read from
-	 * the store (graphrefly-ts:D199 (4)).
-	 */
-	redeliverPendingCancellations(): Promise<void>;
 	/**
 	 * Closes the runtime through the shared closing flow (graphrefly-ts:D195): stops its inputs,
 	 * waits for in-flight work, closes the transport, then the store, each step bounded, and
@@ -1443,16 +1454,16 @@ export function managedCloudPostgresqlRuntime(
 				sessionEpoch: lease.sessionEpoch,
 			},
 		} as DataIssue);
-	// Once closing has begun, no new work starts (graphrefly-ts:D195).
-	const runAsync = (work: () => Promise<void>, code: string) =>
-		closing.start(work, (caught) =>
-			issue(
-				code,
-				caught instanceof TypeError && /^(Control-store|Invalid managed-cloud)/.test(caught.message)
-					? caught.message
-					: "Managed-cloud runtime-private operation failed.",
-			),
+	// A failure of runtime-private work writes one issue with its code.
+	const failed = (code: string) => (caught: unknown) =>
+		issue(
+			code,
+			caught instanceof TypeError && /^(Control-store|Invalid managed-cloud)/.test(caught.message)
+				? caught.message
+				: "Managed-cloud runtime-private operation failed.",
 		);
+	// Once closing has begun, no new work starts (graphrefly-ts:D195).
+	const runAsync = (work: () => Promise<void>, code: string) => closing.start(work, failed(code));
 	closing.input(
 		opts.inputs.subscribe((incoming) => {
 			for (const m of incoming) {
@@ -1972,6 +1983,21 @@ export function managedCloudPostgresqlRuntime(
 	runAsync(async () => {
 		await opts.transport.start(onMessage, onDisconnect);
 	}, "managed-cloud-transport-start-failed");
+	// The sweeps are driven by their inputs, not called (graphrefly-ts:D207); each is work the close
+	// waits for, none starts once closing has begun, and a store reply that lands after the close
+	// cleared its records writes nothing.
+	sweepOnInputs(
+		closing,
+		opts.expirySweeps ?? [],
+		expire,
+		failed("managed-cloud-expiry-driver-failed"),
+	);
+	sweepOnInputs(
+		closing,
+		opts.cancellationRedeliveries ?? [],
+		redeliver,
+		failed("managed-cloud-redelivery-driver-failed"),
+	);
 	return {
 		admittedEnvelopes,
 		lifecycle,
@@ -1981,45 +2007,30 @@ export function managedCloudPostgresqlRuntime(
 		cancellations,
 		issues,
 		audit,
-		// Each is work the close waits for. Once closing has begun neither starts, and a store reply
-		// that lands after it writes nothing.
-		expire() {
-			if (closing.closing) return Promise.resolve();
-			const work = (async () => {
-				const facts = await opts.store.expire(now());
-				// The store committed these, so each one that passes recordExpiry's checks (its shape, the
-				// state expired, and for a lease this runtime holds that it fences it) is recorded, open
-				// or closing, until the close clears its leases (just before its release ends the
-				// writes); after that none is written. Each fact that fails writes one issue and the
-				// caller is rejected, after the others are recorded.
-				if (recordsCleared) return;
-				if (!Array.isArray(facts))
-					throw new TypeError("Managed-cloud store expiry evidence must be an array.");
-				let invalid: unknown;
-				for (const fact of facts) {
-					try {
-						recordExpiry(fact);
-					} catch (error) {
-						invalid ??= error;
-						issue(
-							"managed-cloud-expiry-evidence-invalid",
-							"Managed-cloud store expiry evidence was invalid, not expired, or did not fence the lease it names.",
-						);
-					}
-				}
-				if (invalid !== undefined) throw invalid;
-			})();
-			closing.track(work);
-			return work;
-		},
-		redeliverPendingCancellations() {
-			if (closing.closing) return Promise.resolve();
-			const work = redeliver();
-			closing.track(work);
-			return work;
-		},
 		dispose: () => closing.dispose(),
 	};
+	// Asks the store to expire every lease past its time and records each fact it returns
+	// (graphrefly-ts:D199 (2), (3)). The store committed these, so each one that passes recordExpiry's
+	// checks (its shape, the state expired, and for a lease this runtime holds that it fences it) is
+	// recorded, open or closing, until the close clears its leases (just before its release ends the
+	// writes); after that none is written. Each fact that fails writes one issue, and the others are
+	// still recorded.
+	async function expire() {
+		const facts = await opts.store.expire(now());
+		if (recordsCleared) return;
+		if (!Array.isArray(facts))
+			throw new TypeError("Managed-cloud store expiry evidence must be an array.");
+		for (const fact of facts) {
+			try {
+				recordExpiry(fact);
+			} catch {
+				issue(
+					"managed-cloud-expiry-evidence-invalid",
+					"Managed-cloud store expiry evidence was invalid, not expired, or did not fence the lease it names.",
+				);
+			}
+		}
+	}
 	// Reads the pending cancellations from the store, not from memory, so the next runtime on the
 	// same store sends one persisted but never sent (graphrefly-ts:D199 (4)). The store returns only
 	// those whose lease is still claimed, unexpired and the one they target.

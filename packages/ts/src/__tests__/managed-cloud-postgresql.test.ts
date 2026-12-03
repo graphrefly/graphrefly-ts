@@ -792,6 +792,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 		const manifests = g.node<ManagedCloudPostgresqlManifest>([], null);
 		const postures = g.node<ManagedCloudPostgresqlReadiness>([], null);
 		const cancels = g.node([], null);
+		const redeliveries = g.node<number>([], null);
 		const store = new Store();
 		const transport = new Transport();
 		const runtime = managedCloudPostgresqlRuntime(g, {
@@ -800,6 +801,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 			manifests: [manifests],
 			readiness: [postures],
 			cancellationRequests: [cancels as never],
+			cancellationRedeliveries: [redeliveries],
 			store,
 			transport,
 			authorizationRecheck: allowAuthorizationRecheckDriver(),
@@ -835,7 +837,8 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 		);
 		expect(states.map((s) => s.state)).toEqual(["persisted-pending", "dispatched-unconfirmed"]);
 		const dispatched = transport.sent.filter((message) => message.kind === "cancel").length;
-		await runtime.redeliverPendingCancellations();
+		redeliveries.set(1);
+		await settle();
 		expect(transport.sent.filter((message) => message.kind === "cancel")).toHaveLength(
 			dispatched + 1,
 		);
@@ -889,7 +892,8 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 
 		const expired = await activeRuntime();
 		const expiredFacts = collectData(expired.runtime.lifecycle);
-		await expired.runtime.expire();
+		expired.sweep();
+		await settle();
 		expect(expiredFacts.at(-1)).toMatchObject({ state: "expired", fencingToken: 2 });
 		stopCollecting();
 		await expired.runtime.dispose();
@@ -2446,6 +2450,8 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 		const manifests = g.node<ManagedCloudPostgresqlManifest>([], null);
 		const postures = g.node<ManagedCloudPostgresqlReadiness>([], null);
 		const cancels = g.node([], null);
+		const sweeps = g.node<number>([], null);
+		const redeliveries = g.node<number>([], null);
 		const transport = new Transport();
 		const runtime = managedCloudPostgresqlRuntime(g, {
 			inputs: inputs as never,
@@ -2453,6 +2459,8 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 			manifests: [manifests],
 			readiness: [postures],
 			cancellationRequests: [cancels as never],
+			expirySweeps: [sweeps],
+			cancellationRedeliveries: [redeliveries],
 			store,
 			transport,
 			authorizationRecheck: allowAuthorizationRecheckDriver(),
@@ -2491,8 +2499,10 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 		});
 		await settle();
 		const cancelCount = transport.sent.filter((message) => message.kind === "cancel").length;
-		await runtime.expire();
-		await runtime.redeliverPendingCancellations();
+		sweeps.set(1);
+		await settle();
+		redeliveries.set(1);
+		await settle();
 		expect(transport.sent.filter((message) => message.kind === "cancel")).toHaveLength(cancelCount);
 		expect(facts.at(-1)).toMatchObject({ state: "expired", runId: "run:1", fencingToken: 2 });
 		transport.onMessage?.({
@@ -2580,6 +2590,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 
 async function activeRuntime(store = new Store()) {
 	const g = graph();
+	const sweeps = g.node<number>([], null);
 	const inputs = g.node([], null);
 	const admitted = g.node<ToolProviderAdapterRunRequested>([], null);
 	const manifests = g.node<ManagedCloudPostgresqlManifest>([], null);
@@ -2590,6 +2601,7 @@ async function activeRuntime(store = new Store()) {
 		admittedRunRequests: [admitted],
 		manifests: [manifests],
 		readiness: [postures],
+		expirySweeps: [sweeps],
 		store,
 		transport,
 		authorizationRecheck: allowAuthorizationRecheckDriver(),
@@ -2612,7 +2624,13 @@ async function activeRuntime(store = new Store()) {
 		authAttestationRef: { kind: "attestation", id: "auth:1" },
 	});
 	await settle();
-	return { runtime, transport, store, g };
+	let ticks = 0;
+	/** One DATA on the expiry sweep input. */
+	const sweep = () => {
+		ticks += 1;
+		sweeps.set(ticks);
+	};
+	return { runtime, transport, store, g, sweep };
 }
 
 /**

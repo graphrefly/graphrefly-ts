@@ -2,7 +2,8 @@
  * graphrefly-ts:EXECUTOR-LIFECYCLE-AFTER-RELEASE-TS, repairs after the independent review at
  * 98b91f0a: in-flight work makes no transport call once closing has begun, a module's own write
  * is dropped once its close has reached the release (also when the release is refused), and
- * managed-cloud's expire() and redeliverPendingCancellations() are work the close waits for.
+ * managed-cloud's expiry sweep and cancellation redelivery (driven by their inputs since
+ * graphrefly-ts:D207) are work the close waits for.
  */
 import { describe, expect, it } from "vitest";
 import {
@@ -83,6 +84,8 @@ async function started(
 	const manifests = g.node<ManagedCloudPostgresqlManifest>([], null);
 	const postures = g.node<ManagedCloudPostgresqlReadiness>([], null);
 	const cancels = g.node<unknown>([], null);
+	const sweeps = g.node<number>([], null);
+	const redeliveries = g.node<number>([], null);
 	const transport = opts.transport ?? new Transport();
 	transport.close = async () => {
 		store.log.push("transport.close");
@@ -93,6 +96,8 @@ async function started(
 		manifests: [manifests],
 		readiness: [postures],
 		cancellationRequests: [cancels as never],
+		expirySweeps: [sweeps],
+		cancellationRedeliveries: [redeliveries],
 		store,
 		transport,
 		authorizationRecheck: opts.authorizationRecheck ?? allowAuthorizationRecheckDriver(),
@@ -103,7 +108,26 @@ async function started(
 	manifests.set(manifest());
 	postures.set(readiness());
 	await settle();
-	return { g, runtime, transport, cancels, admitted };
+	let ticks = 0;
+	return {
+		g,
+		runtime,
+		transport,
+		cancels,
+		admitted,
+		/** One DATA on the expiry sweep input, then a few turns. */
+		async sweep() {
+			ticks += 1;
+			sweeps.set(ticks);
+			await settle();
+		},
+		/** One DATA on the redelivery input, then a few turns. */
+		async redeliver() {
+			ticks += 1;
+			redeliveries.set(ticks);
+			await settle();
+		},
+	};
 }
 
 /** A runtime with one claimed lease; the closing bound is 30 ms. */
@@ -114,7 +138,8 @@ async function claimed(
 		transport?: Transport;
 	} = {},
 ) {
-	const { g, runtime, transport, cancels, admitted } = await started(store, opts);
+	const begun = await started(store, opts);
+	const { runtime, transport, admitted } = begun;
 	admitted.set(run());
 	await settle();
 	transport.onMessage?.({
@@ -129,7 +154,7 @@ async function claimed(
 		authAttestationRef: { kind: "attestation", id: "auth:1" },
 	});
 	await settle();
-	return { g, runtime, transport, cancels };
+	return begun;
 }
 
 const cancellation = {
@@ -174,22 +199,20 @@ describe("review of 98b91f0a: managed-cloud late in-flight work", () => {
 		await runtime.dispose();
 	});
 
-	it("dispose waits for an expire() in flight; its late reply neither throws nor writes", async () => {
+	it("dispose waits for an expiry sweep in flight; its late reply writes no issue", async () => {
 		const store = new HeldStore();
-		const { runtime } = await claimed(store);
-		const expiring = runtime.expire().then(
-			() => "resolved",
-			(error: Error) => `rejected: ${error.message}`,
-		);
-		await settle();
+		const { runtime, sweep } = await claimed(store);
+		const issues: { code: string }[] = [];
+		spyWrites(runtime.issues as unknown as Node<{ code: string }>, issues);
+		await sweep();
 		const disposing = runtime.dispose().then(
 			() => "resolved",
 			(error: Error) => error.name,
 		);
 		await settle();
 		store.heldExpire?.();
-		expect(await expiring).toBe("resolved");
 		expect(await disposing).toBe("resolved");
+		expect(issues).toEqual([]);
 		expect(store.log).toEqual([
 			"store.expire",
 			"store.expire replied",
@@ -198,17 +221,17 @@ describe("review of 98b91f0a: managed-cloud late in-flight work", () => {
 		]);
 	});
 
-	it("redeliverPendingCancellations() sends a pending cancel before closing, and nothing once closing has begun", async () => {
+	it("a redelivery sends a pending cancel before closing, and nothing once closing has begun", async () => {
 		const store = new HeldStore();
-		const { runtime, transport, cancels } = await claimed(store);
+		const { runtime, transport, cancels, redeliver } = await claimed(store);
 		cancels.set(cancellation);
 		await settle();
 		let sent = transport.sent.length;
-		await runtime.redeliverPendingCancellations();
+		await redeliver();
 		expect(transport.sent.slice(sent).map((m) => m.kind)).toEqual(["cancel"]);
 		sent = transport.sent.length;
 		const disposing = runtime.dispose();
-		await runtime.redeliverPendingCancellations();
+		await redeliver();
 		expect(transport.sent.slice(sent)).toEqual([]);
 		await disposing;
 	});
@@ -410,7 +433,7 @@ describe("D195 (4): sends stop when closing begins; committed results are record
 			}
 		});
 
-	it("an expire() reply with one bad fact records the valid one, writes one issue for the bad one and rejects, open or closing", async () => {
+	it("an expiry sweep reply with one bad fact records the valid one and writes one issue for the bad one, open or closing", async () => {
 		for (const closingFirst of [false, true]) {
 			class BadExpire extends HeldStore {
 				override async expire() {
@@ -426,20 +449,16 @@ describe("D195 (4): sends stop when closing begins; committed results are record
 				}
 			}
 			const store = new BadExpire();
-			const { runtime } = await claimed(store);
+			const { runtime, sweep } = await claimed(store);
 			const facts: { state: string }[] = [];
 			spyWrites(runtime.lifecycle as unknown as Node<{ state: string }>, facts);
 			const issues: { code: string }[] = [];
 			spyWrites(runtime.issues as unknown as Node<{ code: string }>, issues);
-			const expiring = runtime.expire().then(
-				() => "resolved",
-				() => "rejected",
-			);
-			await settle();
+			await sweep();
 			const disposing = closingFirst ? runtime.dispose() : undefined;
 			await settle();
 			store.heldExpire?.();
-			expect(await expiring, `closing=${closingFirst}`).toBe("rejected");
+			await settle();
 			expect(facts.filter((f) => f.state === "expired").length, `closing=${closingFirst}`).toBe(1);
 			expect(
 				issues.map((i) => i.code),
@@ -449,17 +468,15 @@ describe("D195 (4): sends stop when closing begins; committed results are record
 		}
 	});
 
-	it("an expire() whose store reply lands inside the wait records the expiry", async () => {
+	it("an expiry sweep whose store reply lands inside the wait records the expiry", async () => {
 		const store = new HeldStore();
-		const { runtime } = await claimed(store);
+		const { runtime, sweep } = await claimed(store);
 		const facts: { state: string }[] = [];
 		spyWrites(runtime.lifecycle as unknown as Node<{ state: string }>, facts);
-		const expiring = runtime.expire();
-		await settle();
+		await sweep();
 		const disposing = runtime.dispose();
 		await settle();
 		store.heldExpire?.();
-		await expiring;
 		await disposing;
 		expect(facts.map((f) => f.state)).toContain("expired");
 	});
@@ -477,16 +494,16 @@ describe("D199: managed-cloud expiry facts, late authorization and pending cance
 		return { facts, issues };
 	};
 
-	it("an expiry for a lease this runtime does not hold is recorded as the store returned it; the caller is not rejected (D199 (2))", async () => {
+	it("an expiry for a lease this runtime does not hold is recorded as the store returned it, with no issue (D199 (2))", async () => {
 		class Foreign extends HeldStore {
 			override async expire() {
 				return [{ ...lifecycle("expired"), runId: "run:9", leaseId: "lease:9", fencingToken: 7 }];
 			}
 		}
 		const store = new Foreign();
-		const { runtime } = await claimed(store);
+		const { runtime, sweep } = await claimed(store);
 		const { facts, issues } = lifecycleSpy(runtime);
-		await expect(runtime.expire()).resolves.toBeUndefined();
+		await sweep();
 		expect(facts).toEqual([
 			expect.objectContaining({ state: "expired", runId: "run:9", leaseId: "lease:9" }),
 		]);
@@ -495,7 +512,7 @@ describe("D199: managed-cloud expiry facts, late authorization and pending cance
 	});
 
 	for (const held of [true, false])
-		it(`an expiry fact in another state than expired, for a ${held ? "held" : "foreign"} lease, is invalid: one issue, nothing recorded, the caller rejected (D199 (3))`, async () => {
+		it(`an expiry fact in another state than expired, for a ${held ? "held" : "foreign"} lease, is invalid: one issue, nothing recorded (D199 (3))`, async () => {
 			class Settled extends HeldStore {
 				override async expire() {
 					return [
@@ -506,15 +523,15 @@ describe("D199: managed-cloud expiry facts, late authorization and pending cance
 				}
 			}
 			const store = new Settled();
-			const { runtime } = await claimed(store);
+			const { runtime, sweep } = await claimed(store);
 			const { facts, issues } = lifecycleSpy(runtime);
-			await expect(runtime.expire()).rejects.toThrow(TypeError);
+			await sweep();
 			expect(facts).toEqual([]);
 			expect(issues.map((i) => i.code)).toEqual(["managed-cloud-expiry-evidence-invalid"]);
 			await runtime.dispose();
 		});
 
-	it("an expire() batch records its valid facts, for a held and a foreign lease, and refuses the one in another state (D199 (2), (3))", async () => {
+	it("an expiry sweep's batch records its valid facts, for a held and a foreign lease, and refuses the one in another state (D199 (2), (3))", async () => {
 		class Mixed extends HeldStore {
 			override async expire() {
 				return [
@@ -525,9 +542,9 @@ describe("D199: managed-cloud expiry facts, late authorization and pending cance
 			}
 		}
 		const store = new Mixed();
-		const { runtime } = await claimed(store);
+		const { runtime, sweep } = await claimed(store);
 		const { facts, issues } = lifecycleSpy(runtime);
-		await expect(runtime.expire()).rejects.toThrow(TypeError);
+		await sweep();
 		expect(facts.map((f) => `${f.state}:${f.runId}`)).toEqual(["expired:run:1", "expired:run:9"]);
 		expect(issues.map((i) => i.code)).toEqual(["managed-cloud-expiry-evidence-invalid"]);
 		await runtime.dispose();
@@ -609,7 +626,7 @@ describe("D199: managed-cloud expiry facts, late authorization and pending cance
 		expect(first.transport.sent.filter((m) => m.kind === "cancel")).toEqual([]);
 		// The next start: a new runtime on the same store, holding no lease or cancellation in memory.
 		const next = await started(store);
-		await next.runtime.redeliverPendingCancellations();
+		await next.redeliver();
 		expect(next.transport.sent).toEqual([
 			expect.objectContaining({
 				kind: "cancel",
@@ -624,7 +641,7 @@ describe("D199: managed-cloud expiry facts, late authorization and pending cance
 
 	it("a cancellation the worker acknowledged is not redelivered (D199 (4))", async () => {
 		const store = new HeldStore();
-		const { runtime, transport, cancels } = await claimed(store);
+		const { runtime, transport, cancels, redeliver } = await claimed(store);
 		cancels.set(cancellation);
 		await settle();
 		transport.onMessage?.({
@@ -635,7 +652,7 @@ describe("D199: managed-cloud expiry facts, late authorization and pending cance
 		});
 		await settle();
 		const sent = transport.sent.length;
-		await runtime.redeliverPendingCancellations();
+		await redeliver();
 		expect(transport.sent.slice(sent)).toEqual([]);
 		await runtime.dispose();
 	});
@@ -716,10 +733,10 @@ describe("D199: two runtimes on one table, and the next start", () => {
 			cancellation as unknown as ManagedCloudPostgresqlCancellationRequested,
 		);
 		const transport = new Sessions(new Set(["worker:1:epoch:worker:1"]));
-		const { runtime } = await started(store, { transport });
+		const { runtime, redeliver } = await started(store, { transport });
 		const issues: { code: string }[] = [];
 		spyWrites(runtime.issues as unknown as Node<{ code: string }>, issues);
-		await expect(runtime.redeliverPendingCancellations()).resolves.toBeUndefined();
+		await redeliver();
 		expect(transport.sent).toEqual([
 			expect.objectContaining({ kind: "cancel", cancellationId: "cancel:1" }),
 		]);
@@ -743,14 +760,14 @@ describe("D199: two runtimes on one table, and the next start", () => {
 			}>,
 			facts,
 		);
-		await expect(next.runtime.expire()).resolves.toBeUndefined();
+		await next.sweep();
 		expect(facts).toEqual([
 			expect.objectContaining({ state: "expired", runId: "run:1", leaseId: "lease:1" }),
 		]);
 		await next.runtime.dispose();
 	});
 
-	it("two runtimes on one table: the one whose expire() the store answered records the other's lease expiry", async () => {
+	it("two runtimes on one table: the one whose expiry sweep the store answered records the other's lease expiry", async () => {
 		const store = new Answering();
 		const holder = await claimed(store);
 		const other = await started(store);
@@ -758,7 +775,7 @@ describe("D199: two runtimes on one table, and the next start", () => {
 		spyWrites(other.runtime.lifecycle as unknown as Node<{ state: string; runId?: string }>, facts);
 		const issues: { code: string }[] = [];
 		spyWrites(other.runtime.issues as unknown as Node<{ code: string }>, issues);
-		await expect(other.runtime.expire()).resolves.toBeUndefined();
+		await other.sweep();
 		expect(facts).toEqual([expect.objectContaining({ state: "expired", runId: "run:1" })]);
 		expect(issues).toEqual([]);
 		await other.runtime.dispose();

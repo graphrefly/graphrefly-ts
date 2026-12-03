@@ -24,6 +24,7 @@ import {
 	ModuleCloseState,
 	ReleaseRefusedError,
 } from "../graph/module-closing.js";
+import type { Node } from "../node/node.js";
 
 /** The default bound of each step of a close, in milliseconds (graphrefly-ts:D195 (1)). */
 export const DEFAULT_CLOSE_STEP_BOUND_MS = 5_000;
@@ -242,4 +243,46 @@ export function moduleClosing(opts: ModuleClosingOptions): ModuleClosing {
 			return close;
 		},
 	};
+}
+
+/**
+ * Runs a module's sweep for the DATA of its sweep inputs (graphrefly-ts:D207), as managed-cloud's
+ * expiry sweep and cancellation redelivery and customer-hosted's expiry sweep are driven: each DATA
+ * on one of `inputs` (a value an input holds when it is subscribed included) asks for one run of
+ * `work`. At most one runs at a time: DATA while it runs ask for one more run once it ends, however
+ * many arrive. Each run starts through the closing, so none starts once closing has begun, the close
+ * waits for the one running, and a failure goes to `onFailure`; a failed run still runs the one
+ * asked for during it. The inputs are the closing's, stopped with its others. @internal
+ */
+export function sweepOnInputs(
+	closing: ModuleClosing,
+	inputs: readonly Node<unknown>[],
+	work: () => Promise<void>,
+	onFailure: (error: unknown) => void,
+): void {
+	let running = false;
+	let again = false;
+	const run = (): void => {
+		if (closing.closing) return;
+		if (running) {
+			again = true;
+			return;
+		}
+		running = true;
+		again = false;
+		closing.start(async () => {
+			try {
+				await work();
+			} finally {
+				running = false;
+				if (again) run();
+			}
+		}, onFailure);
+	};
+	for (const node of inputs)
+		closing.input(
+			node.subscribe((incoming) => {
+				for (const m of incoming) if (m[0] === "DATA") run();
+			}),
+		);
 }

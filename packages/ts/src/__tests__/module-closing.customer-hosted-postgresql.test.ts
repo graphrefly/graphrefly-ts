@@ -84,9 +84,15 @@ function fixture(opts: BuildOptions = {}) {
 		name: "enrollments",
 	});
 	const postures = g.node<CustomerHostedPostgresqlReadiness>([], null, { name: "postures" });
+	const sweeps = g.node<number>([], null, { name: "sweeps" });
 	let admitted: CustomerHostedPostgresqlAdmittedEnvelope | undefined;
-	// What the next store.expire returns, and whether the worker's stop fails.
-	const expiry: { facts: unknown[]; failStop: boolean } = { facts: [], failStop: false };
+	// What the next store.expire returns, whether it is held, and whether the worker's stop fails.
+	const expiry: { facts: unknown[]; failStop: boolean; hold: boolean; held: (() => void)[] } = {
+		facts: [],
+		failStop: false,
+		hold: false,
+		held: [],
+	};
 	const logged =
 		<A extends unknown[]>(
 			method: string,
@@ -149,6 +155,10 @@ function fixture(opts: BuildOptions = {}) {
 		},
 		expire: async () => {
 			calls.push("store.expire");
+			if (expiry.hold)
+				await new Promise<void>((resolve) => {
+					expiry.held.push(resolve);
+				});
 			return expiry.facts as CustomerHostedPostgresqlLifecycleFact[];
 		},
 		close: () => {
@@ -199,6 +209,7 @@ function fixture(opts: BuildOptions = {}) {
 		releaseNodes: opts.firstInput === undefined ? [releases] : [opts.firstInput as never, releases],
 		enrollmentNodes: [enrollments],
 		readinessNodes: [postures],
+		expirySweepNodes: [sweeps],
 		store,
 		transport,
 		trust: { verifyServer: () => true, verifyEnrollment: () => true },
@@ -210,6 +221,7 @@ function fixture(opts: BuildOptions = {}) {
 	const lifecycle: CustomerHostedPostgresqlLifecycleFact[] = [];
 	spyWrites(runtime.lifecycle, lifecycle);
 	let runs = 0;
+	let ticks = 0;
 	return {
 		g,
 		runtime,
@@ -223,6 +235,11 @@ function fixture(opts: BuildOptions = {}) {
 		currentLease: () => lease(admitted),
 		claim: () => onMessage?.(claimMessage),
 		message: (value: unknown) => onMessage?.(value),
+		/** One DATA on the expiry sweep input. */
+		sweep: () => {
+			ticks += 1;
+			sweeps.set(ticks);
+		},
 		admitRun: () => {
 			runs += 1;
 			approvedRuns.set({ ...approved, runId: `run-${runs}` });
@@ -351,7 +368,7 @@ describe("customer-hosted-postgresql: its own closing cases", () => {
 describe("customer-hosted-postgresql: expiry facts (graphrefly-ts:D199 (2), (3))", () => {
 	const INVALID = "customer-hosted-expiry-evidence-invalid";
 
-	it("expire() records each valid fact, held or foreign, names each invalid one, then rejects", async () => {
+	it("an expiry sweep records each valid fact, held or foreign, and names each invalid one", async () => {
 		const f = fixture();
 		await f.ready();
 		f.holds.execute = true;
@@ -370,7 +387,8 @@ describe("customer-hosted-postgresql: expiry facts (graphrefly-ts:D199 (2), (3))
 			life("expired", { ...held, runId: "run-9", leaseId: "lease-9", fencingToken: 3 }),
 		];
 		const mark = f.calls.length;
-		await expect(f.runtime.expire()).rejects.toThrow(TypeError);
+		f.sweep();
+		await settle();
 		expect(
 			f.lifecycle.filter((fact) => fact.state === "expired").map((fact) => fact.runId),
 		).toEqual(["run-1", "run-9"]);
@@ -381,35 +399,15 @@ describe("customer-hosted-postgresql: expiry facts (graphrefly-ts:D199 (2), (3))
 		await f.runtime.dispose().catch(() => undefined);
 	});
 
-	it("a worker stop that fails after an expiry loses none of the batch's facts", async () => {
-		const f = fixture();
-		await f.ready();
-		f.holds.execute = true;
-		f.claim();
-		await settle();
-		const held = f.currentLease();
-		f.expiry.failStop = true;
-		f.expiry.facts = [
-			life("expired", { ...held, fencingToken: 2 }),
-			life("expired", { ...held, runId: "run-9", leaseId: "lease-9", fencingToken: 3 }),
-		];
-		await expect(f.runtime.expire()).rejects.toThrow("worker stop failed");
-		expect(
-			f.lifecycle.filter((fact) => fact.state === "expired").map((fact) => fact.runId),
-		).toEqual(["run-1", "run-9"]);
-		f.expiry.failStop = false;
-		f.held.execute?.();
-		await f.runtime.dispose().catch(() => undefined);
-	});
-
-	it("an expiry for a lease this runtime never granted (an earlier process's after a restart, or another runtime's on the same table) is recorded; the caller is not rejected and no worker is stopped", async () => {
+	it("an expiry for a lease this runtime never granted (an earlier process's after a restart, or another runtime's on the same table) is recorded, with no issue, and no worker is stopped", async () => {
 		const f = fixture();
 		await f.ready();
 		f.expiry.facts = [
 			life("expired", { ...f.currentLease(), runId: "run-9", leaseId: "lease-9", fencingToken: 3 }),
 		];
 		const mark = f.calls.length;
-		await expect(f.runtime.expire()).resolves.toBeUndefined();
+		f.sweep();
+		await settle();
 		expect(f.lifecycle.at(-1)).toMatchObject({
 			state: "expired",
 			runId: "run-9",
@@ -417,6 +415,94 @@ describe("customer-hosted-postgresql: expiry facts (graphrefly-ts:D199 (2), (3))
 		});
 		expect(f.issues).toEqual([]);
 		expect(f.calls.slice(mark)).toEqual(["store.expire"]);
+		await f.runtime.dispose();
+	});
+});
+
+describe("customer-hosted-postgresql: the expiry sweep input (graphrefly-ts:D207)", () => {
+	const expiredRuns = (f: ReturnType<typeof fixture>) =>
+		f.lifecycle.filter((fact) => fact.state === "expired").map((fact) => fact.runId);
+	const foreign = (f: ReturnType<typeof fixture>, n: number) =>
+		life("expired", {
+			...f.currentLease(),
+			runId: `run-${n}`,
+			leaseId: `lease-${n}`,
+			fencingToken: 3,
+		});
+
+	it("each DATA on the input asks the store to expire and records the facts it returns", async () => {
+		const f = fixture();
+		await f.ready();
+		expect(f.calls).not.toContain("store.expire");
+		f.expiry.facts = [foreign(f, 9)];
+		f.sweep();
+		await settle();
+		expect(f.calls.filter((call) => call === "store.expire")).toHaveLength(1);
+		expect(expiredRuns(f)).toEqual(["run-9"]);
+		f.expiry.facts = [foreign(f, 10)];
+		f.sweep();
+		await settle();
+		expect(expiredRuns(f)).toEqual(["run-9", "run-10"]);
+		expect(f.issues).toEqual([]);
+		await f.runtime.dispose();
+	});
+
+	it("DATA while a sweep runs ask for one more sweep after it, however many arrive", async () => {
+		const f = fixture();
+		await f.ready();
+		f.expiry.hold = true;
+		f.sweep();
+		await settle();
+		f.sweep();
+		f.sweep();
+		await settle();
+		const expires = () => f.calls.filter((call) => call === "store.expire").length;
+		expect(expires()).toBe(1);
+		f.expiry.held.shift()?.();
+		await settle();
+		expect(expires()).toBe(2);
+		f.expiry.held.shift()?.();
+		await settle();
+		expect(expires()).toBe(2);
+		await f.runtime.dispose();
+	});
+
+	it("a worker stop that fails after an expiry writes an issue and loses none of the facts", async () => {
+		const f = fixture();
+		await f.ready();
+		f.holds.execute = true;
+		f.claim();
+		await settle();
+		f.expiry.failStop = true;
+		f.expiry.facts = [life("expired", { ...f.currentLease(), fencingToken: 2 }), foreign(f, 9)];
+		f.sweep();
+		await settle();
+		expect(expiredRuns(f)).toEqual(["run-1", "run-9"]);
+		expect(f.issues.map((issue) => issue.code)).toEqual(["customer-hosted-expiry-driver-failed"]);
+		f.expiry.failStop = false;
+		f.held.execute?.();
+		await f.runtime.dispose().catch(() => undefined);
+	});
+
+	it("the close waits for the sweep running, and a DATA once closing has begun starts none", async () => {
+		const f = fixture();
+		await f.ready();
+		f.expiry.hold = true;
+		f.sweep();
+		await settle();
+		const disposing = f.runtime.dispose();
+		f.sweep();
+		await settle();
+		expect(f.calls).not.toContain("store.close");
+		f.expiry.held.shift()?.();
+		await disposing;
+		expect(f.calls.filter((call) => call === "store.expire")).toHaveLength(1);
+		expect(f.calls).toContain("store.close");
+	});
+
+	it("the runtime has no expire() method", async () => {
+		const f = fixture();
+		expect("expire" in f.runtime).toBe(false);
 		await f.runtime.dispose();
 	});
 });

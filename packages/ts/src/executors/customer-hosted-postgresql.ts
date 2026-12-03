@@ -12,7 +12,7 @@ import type {
 	ToolProviderAdapterInput,
 	ToolProviderAdapterRunRequested,
 } from "../orchestration/index.js";
-import { moduleClosing } from "./module-closing.js";
+import { moduleClosing, sweepOnInputs } from "./module-closing.js";
 
 export const CUSTOMER_HOSTED_POSTGRESQL_COMPATIBILITY = "customer-hosted-postgresql-v1" as const;
 export const CUSTOMER_HOSTED_POSTGRESQL_PROTOCOL =
@@ -708,6 +708,18 @@ export interface CustomerHostedPostgresqlRuntimeOptions {
 	readonly enrollmentNodes: readonly Node<CustomerHostedPostgresqlEnrollment>[];
 	readonly readinessNodes: readonly Node<CustomerHostedPostgresqlReadiness>[];
 	readonly cancellationNodes?: readonly Node<CustomerHostedPostgresqlCancellationRequested>[];
+	/**
+	 * Each DATA on one of these starts an expiry sweep (graphrefly-ts:D207): the store expires every
+	 * lease past its time, in the whole table, and the runtime records each fact it returns, each
+	 * checked on its own (graphrefly-ts:D199 (2), (3)), and stops the worker when a lease it holds
+	 * expired. An invalid fact writes a `customer-hosted-expiry-evidence-invalid` issue, and a store
+	 * call or worker stop that fails a `customer-hosted-expiry-driver-failed` one. The caller picks
+	 * the cadence, e.g. an `interval(ms)` node on the graph's timers or a store event. At most one
+	 * sweep runs at a time: DATA while it runs ask for one more once it ends, however many arrive.
+	 * An input that holds a value when the runtime subscribes starts one sweep then. With none, the
+	 * runtime sweeps nothing.
+	 */
+	readonly expirySweepNodes?: readonly Node<unknown>[];
 	readonly store: CustomerHostedPostgresqlControlStoreDriver;
 	readonly transport: CustomerHostedPostgresqlTransportDriver;
 	readonly trust: CustomerHostedPostgresqlTrustVerifier;
@@ -726,7 +738,6 @@ export interface CustomerHostedPostgresqlRuntimeBundle {
 	readonly outcomes: Node<ExecutorOutcome>;
 	readonly issues: Node<DataIssue>;
 	readonly audit: Node<AgentRuntimeAuditRecord>;
-	expire(): Promise<void>;
 	/**
 	 * Closes the runtime through the shared closing flow (graphrefly-ts:D195): stops its inputs and
 	 * aborts the running workloads' signal, waits for in-flight message handling and workloads,
@@ -859,8 +870,9 @@ export function customerHostedPostgresqlRuntime(
 	};
 	// Once closing has begun no new work starts (graphrefly-ts:D195); work that finds it begun after
 	// an await stops there (stopIfClosing) and makes no further store, transport or driver call.
-	const runAsync = (work: () => Promise<void>, code: string) =>
-		closing.start(work, () => issue(code, "Customer-hosted runtime-private operation failed."));
+	const failed = (code: string) => () =>
+		issue(code, "Customer-hosted runtime-private operation failed.");
+	const runAsync = (work: () => Promise<void>, code: string) => closing.start(work, failed(code));
 	const stopIfClosing = () => closing.signal.throwIfAborted();
 	for (const n of opts.releaseNodes)
 		closing.input(
@@ -1268,6 +1280,14 @@ export function customerHostedPostgresqlRuntime(
 	runAsync(async () => {
 		await opts.transport.start(onMessage, onDisconnect);
 	}, "customer-hosted-transport-failed");
+	// The expiry sweep is driven by its inputs, not called (graphrefly-ts:D207): work the close waits
+	// for, none started once closing has begun.
+	sweepOnInputs(
+		closing,
+		opts.expirySweepNodes ?? [],
+		expire,
+		failed("customer-hosted-expiry-driver-failed"),
+	);
 	return {
 		admittedEnvelopes,
 		lifecycle: lifecycleNode,
@@ -1275,53 +1295,45 @@ export function customerHostedPostgresqlRuntime(
 		outcomes,
 		issues,
 		audit,
-		// Once closing has begun it makes no store or driver call; while it runs, the close waits
-		// for it as in-flight work. Each fact the store returned is checked on its own
-		// (graphrefly-ts:D199 (2), (3)): it may only carry the state expired; for a lease this runtime
-		// holds it must fence that lease, and for any other lease (an earlier process's, another
-		// runtime's on the same table, a claim abandoned on close) it is recorded as the store
-		// returned it. Each valid fact is recorded, each invalid one writes an issue, and the caller
-		// is then rejected. The worker is stopped only when a lease this runtime holds expired.
-		expire() {
-			if (closing.closing) return Promise.resolve();
-			const work = (async () => {
-				const raw = await opts.store.expire(now());
-				if (!Array.isArray(raw))
-					throw new TypeError("Customer-hosted store expiry evidence must be an array.");
-				const valid: CustomerHostedPostgresqlLifecycleFact[] = [];
-				let held = false;
-				let invalid: unknown;
-				for (const value of raw) {
-					try {
-						const fact = storeLifecycle(value);
-						if (fact.state !== "expired")
-							throw new TypeError("Store expiry evidence must carry the state expired.");
-						if (!fact.runId || !fact.attempt)
-							throw new TypeError("Terminal lifecycle lacks run coordinates.");
-						if (active.has(`${fact.runId}:${fact.attempt}`)) {
-							assertCurrentTerminal(fact, active);
-							held = true;
-						}
-						valid.push(fact);
-					} catch (error) {
-						invalid ??= error;
-						issue(
-							"customer-hosted-expiry-evidence-invalid",
-							"Customer-hosted store expiry evidence was invalid, not expired, or did not fence the lease it names.",
-						);
-					}
-				}
-				// The facts are recorded before the worker is stopped: the store committed them and will
-				// not return them again, so a failing stop must not lose them.
-				for (const f of valid) emitLife(f);
-				if (held && !closing.closing) await stopCustomerHostedWorkerOnDisconnect(opts.workerDriver);
-				if (invalid !== undefined) throw invalid;
-			})();
-			closing.track(work);
-			return work;
-		},
 		dispose: () => closing.dispose(),
 	};
+	// One expiry sweep. Once closing has begun none starts; while it runs, the close waits for it as
+	// in-flight work. Each fact the store returned is checked on its own (graphrefly-ts:D199 (2),
+	// (3)): it may only carry the state expired; for a lease this runtime holds it must fence that
+	// lease, and for any other lease (an earlier process's, another runtime's on the same table, a
+	// claim abandoned on close) it is recorded as the store returned it. Each valid fact is recorded
+	// and each invalid one writes an issue. The worker is stopped only when a lease this runtime
+	// holds expired.
+	async function expire() {
+		const raw = await opts.store.expire(now());
+		if (!Array.isArray(raw))
+			throw new TypeError("Customer-hosted store expiry evidence must be an array.");
+		const valid: CustomerHostedPostgresqlLifecycleFact[] = [];
+		let held = false;
+		for (const value of raw) {
+			try {
+				const fact = storeLifecycle(value);
+				if (fact.state !== "expired")
+					throw new TypeError("Store expiry evidence must carry the state expired.");
+				if (!fact.runId || !fact.attempt)
+					throw new TypeError("Terminal lifecycle lacks run coordinates.");
+				if (active.has(`${fact.runId}:${fact.attempt}`)) {
+					assertCurrentTerminal(fact, active);
+					held = true;
+				}
+				valid.push(fact);
+			} catch {
+				issue(
+					"customer-hosted-expiry-evidence-invalid",
+					"Customer-hosted store expiry evidence was invalid, not expired, or did not fence the lease it names.",
+				);
+			}
+		}
+		// The facts are recorded before the worker is stopped: the store committed them and will not
+		// return them again, so a failing stop must not lose them.
+		for (const f of valid) emitLife(f);
+		if (held && !closing.closing) await stopCustomerHostedWorkerOnDisconnect(opts.workerDriver);
+	}
 }
 
 export function customerHostedPostgresqlRelease(v: CustomerHostedPostgresqlRelease) {
