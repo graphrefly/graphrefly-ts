@@ -215,7 +215,7 @@ describe("D161 persistReactiveCollection and openPersistentReactive*", () => {
 		await waitControl((done) => persistence.dispose(done));
 	});
 
-	it("dispose cancels queued snapshots after the running write settles", async () => {
+	it("dispose waits for a snapshot queued before it, then ends disposed (graphrefly-ts:D205 (1))", async () => {
 		const g = graph();
 		const snapshots = memoryKv<unknown>();
 		const releases: Array<() => void> = [];
@@ -254,15 +254,17 @@ describe("D161 persistReactiveCollection and openPersistentReactive*", () => {
 			snapshotDone = true;
 		});
 		const disposed = waitControl((done) => persistence.dispose(done));
-		expect(snapshotDone).toBe(true);
+		// The snapshot waits behind the running write and is not dropped.
+		expect(snapshotDone).toBe(false);
 		releases.shift()?.();
 		await disposed;
 
-		expect(await snapshots.get("dispose/snapshot")).toBeUndefined();
+		expect(snapshotDone).toBe(true);
+		expect(await snapshots.get("dispose/snapshot")).toBeDefined();
 		expect(persistence.status.cache?.state).toBe("disposed");
 	});
 
-	it("dispose from flush's done loses none of the writes queued before the flush (graphrefly-ts:D201 (3))", async () => {
+	it("dispose from flush's done loses none of the writes queued before the flush (graphrefly-ts:D205 (1))", async () => {
 		const g = graph();
 		const snapshots = memoryKv<unknown>();
 		const releases: Array<() => void> = [];
@@ -319,7 +321,7 @@ describe("D161 persistReactiveCollection and openPersistentReactive*", () => {
 		expect(persistence.status.cache?.state).toBe("disposed");
 	});
 
-	it("dispose straight after flush drops the writes still queued and calls flush's done early (graphrefly-ts:D201 (3))", async () => {
+	it("dispose straight after flush loses none of the queued writes either, and the flush is done when they are (graphrefly-ts:D205 (1))", async () => {
 		const g = graph();
 		const snapshots = memoryKv<unknown>();
 		const releases: Array<() => void> = [];
@@ -364,15 +366,17 @@ describe("D161 persistReactiveCollection and openPersistentReactive*", () => {
 			flushed = true;
 		});
 		const disposed = waitControl((done) => persistence.dispose(done));
-		// The flush was queued behind the writes and is cleared with them: its done runs at once.
-		expect(flushed).toBe(true);
-		for (let turn = 0; turn < 20 && releases.length === 0; turn += 1)
-			await new Promise<void>((resolve) => setImmediate(resolve));
-		releases.shift()?.();
+		// The flush stays queued behind the writes; dispose does not clear it.
+		expect(flushed).toBe(false);
+		for (let k = 0; k < 3; k += 1) {
+			for (let turn = 0; turn < 20 && releases.length === 0; turn += 1)
+				await new Promise<void>((resolve) => setImmediate(resolve));
+			releases.shift()?.();
+		}
 		await disposed;
 
-		// Only the write already running when dispose came was written.
-		expect(appended).toEqual([0]);
+		expect(flushed).toBe(true);
+		expect(appended).toEqual([0, 1, 2]);
 		expect(persistence.status.cache?.state).toBe("disposed");
 	});
 

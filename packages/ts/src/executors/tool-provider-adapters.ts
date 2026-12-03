@@ -932,7 +932,7 @@ export function httpToolProviderRuntime(
 						? settle(timedOutResult)
 						: closing.closing && controller.signal.aborted
 							? stoppedByClose(run, { error })
-							: settle(() => httpErrorResult(error, config)),
+							: settle(() => httpErrorResult(error)),
 			),
 		);
 	}
@@ -1669,10 +1669,7 @@ function httpBodyArtifact(
 	} satisfies ExecutorArtifactMaterial<string>);
 }
 
-function httpErrorResult(
-	error: unknown,
-	config: HttpRuntimeConfig,
-): ToolProviderAdapterRunResult<HttpToolResult> {
+function httpErrorResult(error: unknown): ToolProviderAdapterRunResult<HttpToolResult> {
 	// The error's kind is read without ever throwing, so a run never loses its record to its
 	// fetch's error (graphrefly-ts:D201 (2)). The run's own timeout is decided before this, from
 	// its timer; an AbortError its timer did not cause is the driver's failure like any other

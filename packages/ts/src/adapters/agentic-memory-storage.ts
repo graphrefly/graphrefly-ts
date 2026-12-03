@@ -18,6 +18,11 @@ import {
 	type KvStorageTier,
 	memoryAppendLog,
 } from "../storage/index.js";
+import {
+	startStorageDisposeBound,
+	storageDisposeBoundMs,
+	storageDisposeExpiredMessage,
+} from "./storage-dispose.js";
 
 export const AGENTIC_MEMORY_RECORD_SNAPSHOT_FORMAT =
 	"graphrefly.agenticMemory.records.snapshot" as const;
@@ -129,7 +134,9 @@ export interface AgenticMemoryRecordsPersistenceStatus {
 }
 
 export interface AgenticMemoryRecordsPersistenceError {
-	readonly phase: "snapshot" | "change";
+	readonly phase: "snapshot" | "change" | "dispose";
+	/** With phase dispose: how many queued writes an expired dispose bound abandoned (D205). */
+	readonly abandonedWrites?: number;
 	readonly message: string;
 	readonly cursor: AgenticMemoryRecordsPersistenceCursor;
 }
@@ -143,6 +150,8 @@ export interface PersistAgenticMemoryRecordsOptions {
 	readonly initialChangeCursor?: number;
 	readonly snapshotOnAttach?: boolean;
 	readonly snapshotEveryChanges?: number;
+	/** How long dispose waits for the writes queued before it; 5 s by default (graphrefly-ts:D205). */
+	readonly disposeBoundMs?: number;
 }
 
 export interface AgenticMemoryRecordsPersistenceHandle {
@@ -153,14 +162,12 @@ export interface AgenticMemoryRecordsPersistenceHandle {
 	flush(done?: (status: AgenticMemoryRecordsPersistenceStatus) => void): void;
 	snapshot(done?: (status: AgenticMemoryRecordsPersistenceStatus) => void): void;
 	/**
-	 * Stops observing, drops the writes still queued (calling each one's done without running it),
-	 * waits for the one write already running, then calls done with the disposed status. It has no
-	 * time bound (graphrefly-ts:D201 (3)): a running write that never settles leaves it pending and
-	 * done uncalled. A caller that needs a limit puts its own timer around it. To keep the writes
-	 * queued before a flush, call dispose from that flush's done: a dispose called straight after flush() drops the
-	 * queued flush with the writes and calls its done at once. A dispose called again before the
-	 * first has ended drops the first one's queued dispose as well, calling its done at once with
-	 * the status of that moment.
+	 * Stops observing, then waits for every write queued before it, and calls done with the
+	 * disposed status (graphrefly-ts:D205). It waits at most disposeBoundMs (5 s by default): when
+	 * that bound expires it stops waiting, sets the error fact (phase dispose, naming how many writes
+	 * it abandoned), ends disposed and calls every done still waiting. A second dispose joins the
+	 * first, and a control called once dispose was requested runs nothing and is done when the
+	 * dispose ends.
 	 */
 	dispose(done?: (status: AgenticMemoryRecordsPersistenceStatus) => void): void;
 }
@@ -567,6 +574,7 @@ export function persistAgenticMemoryRecords<
 			opts.storagePrefix ?? opts.name ?? "agenticMemoryRecords.persistence",
 		);
 	const snapshotEveryChanges = validateSnapshotEveryChanges(opts.snapshotEveryChanges);
+	const disposeBoundMs = storageDisposeBoundMs(opts.disposeBoundMs, name);
 	assertGraphLocalNode(graph, records as Node<unknown>, `${name}.records`);
 	let cursorValue: AgenticMemoryRecordsPersistenceCursor = {
 		kind: "persistence.cursor",
@@ -580,6 +588,11 @@ export function persistAgenticMemoryRecords<
 	let running = false;
 	let disposed = false;
 	let disposeRequested = false;
+	// The item running now, every caller waiting on the dispose (dispose() callers, and controls
+	// called once it was requested), and the dispose bound's timer (graphrefly-ts:D205).
+	let current: QueueItem | undefined;
+	const disposeDones: Array<(status: AgenticMemoryRecordsPersistenceStatus) => void> = [];
+	let clearDisposeBound: (() => void) | undefined;
 	let subscribing = true;
 	let observedChangesSinceSnapshot = 0;
 	let latestRecords: readonly AgenticMemoryRecord<TJson>[] = records.cache ?? [];
@@ -597,6 +610,8 @@ export function persistAgenticMemoryRecords<
 	});
 
 	function publish(state: AgenticMemoryRecordsPersistenceStatus["state"]): void {
+		// Work that settles after an expired dispose bound changes nothing (graphrefly-ts:D205 (2)).
+		if (disposed && state !== "disposed") return;
 		const nextState = statusValue.state === "errored" && state !== "disposed" ? "errored" : state;
 		statusValue = statusOf(
 			nextState,
@@ -625,10 +640,14 @@ export function persistAgenticMemoryRecords<
 	}
 
 	function finish(item: QueueItem): void {
+		if (disposed) return;
+		current = undefined;
 		if (item.phase === "dispose") {
 			disposed = true;
 			running = false;
+			clearDisposeBound?.();
 			publish("disposed");
+			for (const done of disposeDones.splice(0)) callDone(done);
 		} else if (statusValue.state !== "errored") {
 			running = false;
 			publish("ready");
@@ -640,7 +659,34 @@ export function persistAgenticMemoryRecords<
 		drain();
 	}
 
+	/**
+	 * The dispose bound expired (graphrefly-ts:D205 (2)): stop waiting, set the error fact naming the
+	 * writes abandoned, end disposed, and call every done still waiting.
+	 */
+	function expireDispose(): void {
+		if (disposed) return;
+		const pending = current === undefined ? queue.splice(0) : [current, ...queue.splice(0)];
+		const abandonedWrites = pending.filter(
+			(item) => item.phase === "snapshot" || item.phase === "change",
+		).length;
+		disposed = true;
+		running = false;
+		current = undefined;
+		errorCount += 1;
+		error.set({
+			phase: "dispose",
+			message: storageDisposeExpiredMessage(name, disposeBoundMs, abandonedWrites),
+			cursor: cursorValue,
+			abandonedWrites,
+		});
+		publish("disposed");
+		for (const item of pending) callDone(item.done);
+		for (const done of disposeDones.splice(0)) callDone(done);
+	}
+
 	function fail(item: QueueItem, caught: unknown): void {
+		if (disposed) return;
+		current = undefined;
 		if (item.phase === "snapshot" || item.phase === "change") report(item.phase, caught);
 		running = false;
 		if (item.phase === "snapshot" || item.phase === "change") publish("errored");
@@ -671,8 +717,14 @@ export function persistAgenticMemoryRecords<
 	}
 
 	function enqueue(item: QueueItem): void {
-		if (disposed || (disposeRequested && item.phase !== "dispose" && item.phase !== "flush")) {
+		if (disposed) {
 			callDone(item.done);
+			return;
+		}
+		// A control called once dispose was requested runs nothing and is done when the dispose ends
+		// (graphrefly-ts:D205 (3)).
+		if (disposeRequested && item.phase !== "dispose") {
+			if (item.done !== undefined) disposeDones.push(item.done);
 			return;
 		}
 		queue.push(item);
@@ -680,10 +732,11 @@ export function persistAgenticMemoryRecords<
 	}
 
 	function drain(): void {
-		if (running) return;
+		if (running || disposed) return;
 		const item = queue.shift();
 		if (item === undefined) return;
 		running = true;
+		current = item;
 		publish(
 			item.phase === "flush" ? "flushing" : statusValue.state === "starting" ? "starting" : "ready",
 		);
@@ -744,11 +797,6 @@ export function persistAgenticMemoryRecords<
 		});
 	}
 
-	function cancelQueuedForDispose(): void {
-		const pending = queue.splice(0);
-		for (const item of pending) callDone(item.done);
-	}
-
 	stop = records.subscribe((msgs) => {
 		// The START array carries the snapshot; it is not a change (R-subscription).
 		const snapshot = msgs[0]?.[0] === "START";
@@ -796,10 +844,14 @@ export function persistAgenticMemoryRecords<
 				callDone(done);
 				return;
 			}
+			if (done !== undefined) disposeDones.push(done);
+			// A second dispose joins the first (graphrefly-ts:D205 (3)).
+			if (disposeRequested) return;
 			disposeRequested = true;
 			stop?.();
-			cancelQueuedForDispose();
-			enqueue({ phase: "dispose", done, run: () => undefined });
+			// The writes queued before it still run (graphrefly-ts:D205 (1)), within the bound.
+			clearDisposeBound = startStorageDisposeBound(graph, disposeBoundMs, expireDispose);
+			enqueue({ phase: "dispose", run: () => undefined });
 		},
 	};
 }

@@ -15,6 +15,11 @@ import {
 	type ObserveEventLogPage,
 	observeEventFrame,
 } from "../storage/observe-event-log.js";
+import {
+	startStorageDisposeBound,
+	storageDisposeBoundMs,
+	storageDisposeExpiredMessage,
+} from "./storage-dispose.js";
 
 /** Adapter-owned sink for observed graph events (D57/D74/D125). */
 export interface ObserveSink<T = ObserveEvent> {
@@ -46,6 +51,8 @@ export interface AttachObserveSinkOptions<T = ObserveEvent> {
 	map?: (event: ObserveEvent) => T | undefined;
 	/** Optional error hook for mapper, write, and lifecycle failures. */
 	onError?: (error: unknown, ctx: ObserveSinkErrorContext<T>) => void;
+	/** How long dispose waits for the queued writes and the sink's dispose; 5 s by default (D205). */
+	disposeBoundMs?: number;
 }
 
 /** Done-only callback control handle for an attached observe sink (D75). */
@@ -75,6 +82,8 @@ export interface AttachObserveEventLogOptions<T = ObserveEvent> {
 	/** Required bounded projection/filter into durable strict DATA (D641). */
 	map: (event: ObserveEvent) => T | undefined;
 	onError?: (error: unknown, ctx: ObserveSinkErrorContext<ObserveEventFrame<T>>) => void;
+	/** How long dispose waits for the queued writes and the log; 5 s by default (D205). */
+	disposeBoundMs?: number;
 }
 
 /** Done-callback lifecycle handle for an attached observe-event log. */
@@ -111,12 +120,17 @@ export function attachObserveSink<T = ObserveEvent>(
 	opts: AttachObserveSinkOptions<T> = {},
 ): ObserveSinkHandle {
 	const { map, onError } = opts;
+	const disposeBoundMs = storageDisposeBoundMs(opts.disposeBoundMs, "attachObserveSink");
 	const ids = opts.ids ?? graph.describe().map((node) => node.id);
 	const queue: QueueItem<T>[] = [];
+	// Every caller waiting on the dispose: dispose() callers, and controls called once it was
+	// requested (graphrefly-ts:D205 (3)).
 	const disposeDone: ObserveSinkDone[] = [];
 	let draining = false;
+	let current: QueueItem<T> | undefined;
 	let disposeRequested = false;
 	let disposed = false;
+	let clearDisposeBound: (() => void) | undefined;
 
 	function report(error: unknown, ctx: ObserveSinkErrorContext<T>): void {
 		if (!onError) return;
@@ -149,8 +163,12 @@ export function attachObserveSink<T = ObserveEvent>(
 	}
 
 	function finish(item: QueueItem<T>): void {
+		// Work that settles after an expired dispose bound changes nothing (graphrefly-ts:D205 (2)).
+		if (disposed) return;
+		current = undefined;
 		if (item.kind === "dispose") {
 			disposed = true;
+			clearDisposeBound?.();
 			for (const done of disposeDone.splice(0)) callDone(done);
 		} else if (item.kind !== "write") {
 			callDone(item.done);
@@ -159,7 +177,33 @@ export function attachObserveSink<T = ObserveEvent>(
 		drain();
 	}
 
+	/**
+	 * The dispose bound expired (graphrefly-ts:D205 (2)): stop waiting, report the expiry with the
+	 * number of writes abandoned, and call every done still waiting.
+	 */
+	function expireDispose(): void {
+		if (disposed) return;
+		const pending = current === undefined ? queue.splice(0) : [current, ...queue.splice(0)];
+		const abandonedWrites = pending.filter((item) => item.kind === "write").length;
+		disposed = true;
+		draining = false;
+		current = undefined;
+		report(
+			Object.assign(
+				new Error(
+					storageDisposeExpiredMessage("attachObserveSink", disposeBoundMs, abandonedWrites),
+				),
+				{ name: "DisposeTimedOutError", abandonedWrites },
+			),
+			{ phase: "dispose" },
+		);
+		for (const item of pending)
+			if (item.kind === "flush" || item.kind === "rollback") callDone(item.done);
+		for (const done of disposeDone.splice(0)) callDone(done);
+	}
+
 	function fail(item: QueueItem<T>, error: unknown): void {
+		if (disposed) return;
 		if (item.kind === "write")
 			report(error, { phase: "write", event: item.event, value: item.value });
 		else report(error, { phase: item.kind });
@@ -197,10 +241,11 @@ export function attachObserveSink<T = ObserveEvent>(
 	}
 
 	function drain(): void {
-		if (draining) return;
+		if (draining || disposed) return;
 		const item = queue.shift();
 		if (!item) return;
 		draining = true;
+		current = item;
 		let result: void | PromiseLike<void>;
 		try {
 			result = run(item);
@@ -213,8 +258,14 @@ export function attachObserveSink<T = ObserveEvent>(
 	}
 
 	function enqueueBarrier(kind: "flush" | "rollback", done?: ObserveSinkDone): void {
-		if (disposeRequested) {
+		if (disposed) {
 			callDone(done);
+			return;
+		}
+		// A control called once dispose was requested runs nothing and is done when the dispose ends
+		// (graphrefly-ts:D205 (3)).
+		if (disposeRequested) {
+			if (done) disposeDone.push(done);
 			return;
 		}
 		queue.push({ kind, done });
@@ -253,6 +304,7 @@ export function attachObserveSink<T = ObserveEvent>(
 			}
 			disposeRequested = true;
 			stop();
+			clearDisposeBound = startStorageDisposeBound(graph, disposeBoundMs, expireDispose);
 			queue.push({ kind: "dispose" });
 			drain();
 		},
@@ -304,6 +356,7 @@ export function attachObserveEventLog<T = ObserveEvent>(
 				return frame;
 			},
 			onError: opts.onError,
+			...(opts.disposeBoundMs === undefined ? {} : { disposeBoundMs: opts.disposeBoundMs }),
 		},
 	);
 }
