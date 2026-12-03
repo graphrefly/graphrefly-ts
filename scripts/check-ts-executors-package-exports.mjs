@@ -39,6 +39,57 @@ function assert(condition, message) {
 }
 
 const expectedSubpaths = {
+	"./local-container-postgresql-docker-engine-api-v0": {
+		present: [
+			"certifyDockerEngineApiV0LocalContainerPostgresql",
+			"dockerEngineApiV0CertifiedHostMatrixEntry",
+			"dockerEngineApiV0LocalContainerPostgresqlDriver",
+		],
+		absent: [],
+	},
+	"./local-container-postgresql-docker-engine-api-v0/node": {
+		present: ["certifyDockerEngineApiV0LocalContainerPostgresqlWithNodeLocalDocker"],
+		absent: [],
+	},
+	"./local-container-postgresql-podman-libpod-api-v0-rootless": {
+		present: ["podmanLibpodApiV0RootlessLocalContainerPostgresqlDriver"],
+		absent: [],
+	},
+	"./local-container-postgresql-podman-libpod-api-v0-rootless/node": {
+		present: ["certifyPodmanLibpodApiV0RootlessLocalContainerPostgresqlWithNode"],
+		absent: [],
+	},
+	"./local-untrusted-js-compute": {
+		present: [
+			"localUntrustedJsComputeManifest",
+			"localUntrustedJsComputeReadiness",
+			"localUntrustedJsComputeArguments",
+			"localUntrustedJsComputeDriverOutcome",
+			"localUntrustedJsComputeRuntime",
+		],
+		absent: [],
+	},
+	"./local-untrusted-js-compute/node": {
+		present: [
+			"nodeLocalUntrustedJsComputeDriver",
+			"nodeLocalUntrustedJsComputeHostBindingAttestation",
+			"certifyNodeLocalUntrustedJsCompute",
+		],
+		absent: [],
+	},
+	"./managed-untrusted-js-compute": {
+		present: ["managedUntrustedJsComputeRuntime"],
+		absent: ["toolProviderRunAdmissionProjector"],
+	},
+	"./solutions/clickhouse-trusted-query-evaluation": {
+		present: [
+			"createClickHouseTrustedQueryCampaignRevision",
+			"createClickHouseTrustedQueryAdapterInput",
+			"clickHouseTrustedQueryRuntime",
+			"createClickHouseTrustedQueryScenarioResultFromOutcome",
+		],
+		absent: [],
+	},
 	"./execution-environment": {
 		present: [
 			"executionEnvironmentTarget",
@@ -202,10 +253,11 @@ const corePublic = new Set(
 		subpath === "." ? "@graphrefly/ts" : `@graphrefly/ts${subpath.slice(1)}`,
 	),
 );
-// Module specifiers only: `... } from "x"`, `import * as y from "x"`, `import "x"`, `import("x")`,
+// Module specifiers only: `... } from "x"`, `import * as y from "x"`, `export * from "x"`,
+// `import "x"`, `import("x")`,
 // `require("x")`; a string such as ["from", "to"] in the code is not one.
 const specifierPattern =
-	/(?:(?:\}|\*\s+as\s+[\w$]+|\b[\w$]+)\s+from\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)["']([@\w][\w@./:-]*)["']/g;
+	/(?:(?:\}|\*(?:\s+as\s+[\w$]+)?|\b[\w$]+)\s+from\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)["']([@\w][\w@./:-]*)["']/g;
 function builtFiles(dir, out) {
 	for (const entry of readdirSync(dir, { withFileTypes: true })) {
 		const path = join(dir, entry.name);
@@ -229,7 +281,10 @@ for (const file of distFiles) {
 		coreImports += 1;
 	}
 	// Core's graph classes are defined only in core's build: a copy here would split its batch state.
-	assert(!/\bclass StateNode\b/.test(text), `${rel} bundles @graphrefly/ts`);
+	assert(
+		!/\bclass StateNode\b|\bStateNode\s*=\s*class\b/.test(text),
+		`${rel} bundles @graphrefly/ts`,
+	);
 }
 assert(coreImports > 0, "no built file imports @graphrefly/ts; the bindings must use core from it");
 
@@ -271,8 +326,9 @@ try {
 			].join("\n");
 		})
 		.join("\n");
-	// A binding from @graphrefly/ts-executors builds its nodes in a graph made by @graphrefly/ts:
-	// both resolve to one graph core (ESM and CJS alike).
+	// Integration smoke: a binding from @graphrefly/ts-executors builds its nodes in a graph made by
+	// @graphrefly/ts, in ESM and CJS. It does not by itself prove one graph core; the specifier and
+	// bundling checks above do (only public @graphrefly/ts imports, no copy of its classes).
 	const shared = (load) =>
 		[
 			"{",

@@ -15,6 +15,11 @@ longer contains or releases them. Their behaviour is unchanged; only the import 
 (including `@graphrefly/ts/module-authoring`), so they share the application's graph core and its
 batch and wave state. The package has no root entry; import each binding from its own subpath.
 
+Not published yet: the package is marked `private` so a release run does not publish it before its
+first release is decided. That release needs a `@graphrefly/ts` release that has
+`@graphrefly/ts/module-authoring` (core 0.10.0 on npm does not), a peer range naming it, and the
+first publish done by hand as the release workflow requires for a new package.
+
 ## Subpaths
 
 - `@graphrefly/ts-executors/customer-hosted-postgresql`

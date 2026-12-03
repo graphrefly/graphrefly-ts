@@ -868,7 +868,6 @@ describe("package subpath barrels (D40/D41 intent parity)", () => {
 			"sweepOnInputs",
 			"driverErrorType",
 			"moduleWrite",
-			"endModuleWrites",
 			"syncModuleClose",
 			"moduleName",
 			"canonicalTupleKey",

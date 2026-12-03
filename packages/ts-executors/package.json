@@ -1,6 +1,7 @@
 {
 	"name": "@graphrefly/ts-executors",
 	"version": "0.1.0",
+	"private": true,
 	"description": "GraphReFly TypeScript executor and solution bindings for concrete hosts (PostgreSQL tool provider, local-container, managed-cloud and customer-hosted PostgreSQL, run operations, untrusted JavaScript compute, shared control panel, production evaluation, ClickHouse), built on @graphrefly/ts.",
 	"repository": {
 		"type": "git",

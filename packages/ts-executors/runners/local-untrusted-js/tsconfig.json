@@ -3,8 +3,93 @@
 	"compilerOptions": {
 		"declaration": false,
 		"noEmit": true,
-		"rootDir": "../..",
-		"types": ["node"]
+		"rootDir": "../../..",
+		"types": ["node"],
+		"paths": {
+			"@graphrefly/ts": ["../../../ts/src/index.ts"],
+			"@graphrefly/ts/adapters": ["../../../ts/src/adapters/index.ts"],
+			"@graphrefly/ts/adapters/observe-storage": ["../../../ts/src/adapters/observe-storage.ts"],
+			"@graphrefly/ts/committed-facts": ["../../../ts/src/committed-facts/index.ts"],
+			"@graphrefly/ts/cqrs": ["../../../ts/src/cqrs/index.ts"],
+			"@graphrefly/ts/cqrs/messaging": ["../../../ts/src/cqrs/messaging.ts"],
+			"@graphrefly/ts/cqrs/work-queue": ["../../../ts/src/cqrs/work-queue.ts"],
+			"@graphrefly/ts/data": ["../../../ts/src/data/index.ts"],
+			"@graphrefly/ts/data-structures": ["../../../ts/src/data-structures/index.ts"],
+			"@graphrefly/ts/graph": ["../../../ts/src/graph/index.ts"],
+			"@graphrefly/ts/module-authoring": ["../../../ts/src/module-authoring/index.ts"],
+			"@graphrefly/ts/executors/work-queue": ["../../../ts/src/executors/work-queue.ts"],
+			"@graphrefly/ts/executors/tool-provider-runtime": [
+				"../../../ts/src/executors/tool-provider-runtime.ts"
+			],
+			"@graphrefly/ts/executors/tool-provider": ["../../../ts/src/executors/tool-provider.ts"],
+			"@graphrefly/ts/executors/tool-provider-adapters": [
+				"../../../ts/src/executors/tool-provider-adapters.ts"
+			],
+			"@graphrefly/ts/inspection/boundary": ["../../../ts/src/inspection/boundary.ts"],
+			"@graphrefly/ts/messaging": ["../../../ts/src/messaging/index.ts"],
+			"@graphrefly/ts/memory": ["../../../ts/src/memory/index.ts"],
+			"@graphrefly/ts/memory/semantic": ["../../../ts/src/memory/semantic/index.ts"],
+			"@graphrefly/ts/work-queue": ["../../../ts/src/work-queue/index.ts"],
+			"@graphrefly/ts/operators": ["../../../ts/src/operators/index.ts"],
+			"@graphrefly/ts/orchestration": ["../../../ts/src/orchestration/index.ts"],
+			"@graphrefly/ts/orchestration/messaging": ["../../../ts/src/orchestration/messaging.ts"],
+			"@graphrefly/ts/orchestration/work-queue": ["../../../ts/src/orchestration/work-queue.ts"],
+			"@graphrefly/ts/rate-limit": ["../../../ts/src/rate-limit/index.ts"],
+			"@graphrefly/ts/patterns": ["../../../ts/src/patterns/index.ts"],
+			"@graphrefly/ts/patterns/event-flow": ["../../../ts/src/patterns/event-flow.ts"],
+			"@graphrefly/ts/scoring": ["../../../ts/src/scoring/index.ts"],
+			"@graphrefly/ts/sources": ["../../../ts/src/sources/index.ts"],
+			"@graphrefly/ts/sources/browser": ["../../../ts/src/sources/browser.ts"],
+			"@graphrefly/ts/sources/node": ["../../../ts/src/sources/node.ts"],
+			"@graphrefly/ts/storage": ["../../../ts/src/storage/index.ts"],
+			"@graphrefly/ts/storage/node": ["../../../ts/src/storage/node.ts"],
+			"@graphrefly/ts/storage/browser": ["../../../ts/src/storage/browser.ts"],
+			"@graphrefly/ts/solutions": ["../../../ts/src/solutions/index.ts"],
+			"@graphrefly/ts/solutions/agentic-memory": [
+				"../../../ts/src/solutions/agentic-memory/index.ts"
+			],
+			"@graphrefly/ts/solutions/agentic-memory/browser": [
+				"../../../ts/src/solutions/agentic-memory/browser.ts"
+			],
+			"@graphrefly/ts/solutions/agentic-memory/node": [
+				"../../../ts/src/solutions/agentic-memory/node.ts"
+			],
+			"@graphrefly/ts/solutions/agentic-work-item-memory": [
+				"../../../ts/src/solutions/agentic-work-item-memory/index.ts"
+			],
+			"@graphrefly/ts/solutions/agentic-work-item-memory-application": [
+				"../../../ts/src/solutions/agentic-work-item-memory-application/index.ts"
+			],
+			"@graphrefly/ts/solutions/work-item": ["../../../ts/src/solutions/work-item/index.ts"],
+			"@graphrefly/ts/solutions/work-item/work-queue": [
+				"../../../ts/src/solutions/work-item/work-queue.ts"
+			],
+			"@graphrefly/ts/solutions/work-item/actions": [
+				"../../../ts/src/solutions/work-item/actions.ts"
+			],
+			"@graphrefly/ts/solutions/work-item/execution": [
+				"../../../ts/src/solutions/work-item/execution.ts"
+			],
+			"@graphrefly/ts/solutions/work-item/scheduling": [
+				"../../../ts/src/solutions/work-item/scheduling.ts"
+			],
+			"@graphrefly/ts/solutions/reactive-layout": [
+				"../../../ts/src/solutions/reactive-layout/index.ts"
+			],
+			"@graphrefly/ts/solutions/reactive-layout/browser": [
+				"../../../ts/src/solutions/reactive-layout/browser/index.ts"
+			],
+			"@graphrefly/ts/solutions/reactive-layout/node-canvas": [
+				"../../../ts/src/solutions/reactive-layout/node-canvas/index.ts"
+			],
+			"@graphrefly/ts/solutions/reactive-layout/react-native": [
+				"../../../ts/src/solutions/reactive-layout/react-native/index.ts"
+			],
+			"@graphrefly/ts/solutions/reactive-layout/skia": [
+				"../../../ts/src/solutions/reactive-layout/skia/index.ts"
+			],
+			"@graphrefly/ts/testing": ["../../../ts/src/testing/index.ts"]
+		}
 	},
 	"include": ["runner.ts"]
 }

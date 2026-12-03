@@ -21,7 +21,6 @@ export {
 } from "../executors/module-closing.js";
 export { topologyFromRender } from "../graph/describe.js";
 export {
-	endModuleWrites,
 	ModuleCloseState,
 	moduleWrite,
 	syncModuleClose,

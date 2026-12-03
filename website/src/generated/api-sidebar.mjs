@@ -2457,10 +2457,6 @@ export const apiSidebar = [
 				"link": "/api/modulewrite"
 			},
 			{
-				"label": "endModuleWrites()",
-				"link": "/api/endmodulewrites"
-			},
-			{
 				"label": "ModuleCloseState",
 				"link": "/api/moduleclosestate"
 			},

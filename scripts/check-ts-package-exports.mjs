@@ -118,7 +118,6 @@ const expectedSubpaths = {
 			"sweepOnInputs",
 			"driverErrorType",
 			"moduleWrite",
-			"endModuleWrites",
 			"ModuleCloseState",
 			"syncModuleClose",
 			"moduleName",
@@ -127,7 +126,12 @@ const expectedSubpaths = {
 			"parseCanonicalTupleKey",
 			"topologyFromRender",
 		],
-		absent: ["graph", "managedCloudPostgresqlRuntime", "postgresqlToolProviderRuntime"],
+		absent: [
+			"graph",
+			"endModuleWrites",
+			"managedCloudPostgresqlRuntime",
+			"postgresqlToolProviderRuntime",
+		],
 	},
 	"./executors/tool-provider": {
 		present: ["toolProviderExecutionRecipe"],

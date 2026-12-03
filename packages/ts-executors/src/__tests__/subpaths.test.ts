@@ -106,6 +106,30 @@ describe("@graphrefly/ts-executors subpaths", () => {
 			expect(documented, subpath).toContain(subpath);
 	});
 
+	it("maps exactly @graphrefly/ts's public subpaths to core source for its typecheck and runner", () => {
+		// The test typecheck and the runner bundle resolve core from source, so neither needs a built
+		// core (CI lints before it builds); only public subpaths resolve (graphrefly:D833).
+		const expected = (prefix: string) =>
+			Object.fromEntries(
+				Object.entries(corePackageJson.exports ?? {}).flatMap(([subpath, target]) => {
+					const types = (target as { import?: { types?: string } }).import?.types;
+					if (typeof types !== "string") return [];
+					const name = subpath === "." ? "@graphrefly/ts" : `@graphrefly/ts${subpath.slice(1)}`;
+					const source = types.replace(/^\.\/dist\//, "src/").replace(/\.d\.ts$/, ".ts");
+					return [[name, [`${prefix}${source}`]]];
+				}),
+			);
+		const paths = (file: string) =>
+			(JSON.parse(readFileSync(file, "utf8")) as { compilerOptions: { paths: unknown } })
+				.compilerOptions.paths;
+		expect(paths(join(dirname(packageJsonPath), "tsconfig.tests.json"))).toEqual(
+			expected("../ts/"),
+		);
+		expect(
+			paths(join(dirname(packageJsonPath), "runners", "local-untrusted-js", "tsconfig.json")),
+		).toEqual(expected("../../../ts/"));
+	});
+
 	it("exposes each binding's surface from its source barrel", () => {
 		expect(typeof executorExecutionEnvironment.executionEnvironmentTarget).toBe("function");
 		expect(typeof executorExecutionEnvironment.environmentPinnedExecutorProfile).toBe("function");
