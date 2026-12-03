@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 await import("./build-local-untrusted-js-runner.mjs");
 
 const root = resolve(import.meta.dirname, "..");
-const runnerDirectory = resolve(root, "packages/ts/runners/local-untrusted-js");
+const runnerDirectory = resolve(root, "packages/ts-executors/runners/local-untrusted-js");
 const imageTag = "localhost/graphrefly/local-untrusted-js-runner:d667-v0";
 const built = spawnSync(
 	"podman",

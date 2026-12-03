@@ -10,7 +10,7 @@ Host-owned, identity-preserving lowering into the existing Layer C adapter input
 ## Import
 
 ```ts
-import { postgresqlToolProviderInputFromIntent } from "@graphrefly/ts/executors/postgresql-tool-provider";
+import { postgresqlToolProviderInputFromIntent } from "@graphrefly/ts-executors/postgresql-tool-provider";
 ```
 
 ## Signature
@@ -45,4 +45,4 @@ This page was generated from source JSDoc, but the structured API tags are incom
 
 ## Source
 
-`packages/ts/src/executors/postgresql-tool-provider.ts`
+`packages/ts-executors/src/postgresql-tool-provider.ts`

@@ -116,6 +116,16 @@
 				"default": "./dist/graph/index.cjs"
 			}
 		},
+		"./module-authoring": {
+			"import": {
+				"types": "./dist/module-authoring/index.d.ts",
+				"default": "./dist/module-authoring/index.js"
+			},
+			"require": {
+				"types": "./dist/module-authoring/index.d.cts",
+				"default": "./dist/module-authoring/index.cjs"
+			}
+		},
 		"./executors/work-queue": {
 			"import": {
 				"types": "./dist/executors/work-queue.d.ts",
@@ -124,158 +134,6 @@
 			"require": {
 				"types": "./dist/executors/work-queue.d.cts",
 				"default": "./dist/executors/work-queue.cjs"
-			}
-		},
-		"./executors/execution-environment": {
-			"import": {
-				"types": "./dist/executors/execution-environment.d.ts",
-				"default": "./dist/executors/execution-environment.js"
-			},
-			"require": {
-				"types": "./dist/executors/execution-environment.d.cts",
-				"default": "./dist/executors/execution-environment.cjs"
-			}
-		},
-		"./executors/local-container-postgresql": {
-			"import": {
-				"types": "./dist/executors/local-container-postgresql.d.ts",
-				"default": "./dist/executors/local-container-postgresql.js"
-			},
-			"require": {
-				"types": "./dist/executors/local-container-postgresql.d.cts",
-				"default": "./dist/executors/local-container-postgresql.cjs"
-			}
-		},
-		"./executors/local-container-postgresql-docker-engine-api-v0": {
-			"import": {
-				"types": "./dist/executors/local-container-postgresql-docker-engine-api-v0.d.ts",
-				"default": "./dist/executors/local-container-postgresql-docker-engine-api-v0.js"
-			},
-			"require": {
-				"types": "./dist/executors/local-container-postgresql-docker-engine-api-v0.d.cts",
-				"default": "./dist/executors/local-container-postgresql-docker-engine-api-v0.cjs"
-			}
-		},
-		"./executors/local-container-postgresql-docker-engine-api-v0/node": {
-			"node": {
-				"import": {
-					"types": "./dist/executors/local-container-postgresql-docker-engine-api-v0/node.d.ts",
-					"default": "./dist/executors/local-container-postgresql-docker-engine-api-v0/node.js"
-				},
-				"require": {
-					"types": "./dist/executors/local-container-postgresql-docker-engine-api-v0/node.d.cts",
-					"default": "./dist/executors/local-container-postgresql-docker-engine-api-v0/node.cjs"
-				}
-			},
-			"import": {
-				"types": "./dist/executors/local-container-postgresql-docker-engine-api-v0/node.d.ts",
-				"default": "./dist/executors/local-container-postgresql-docker-engine-api-v0/node.js"
-			},
-			"require": {
-				"types": "./dist/executors/local-container-postgresql-docker-engine-api-v0/node.d.cts",
-				"default": "./dist/executors/local-container-postgresql-docker-engine-api-v0/node.cjs"
-			}
-		},
-		"./executors/local-container-postgresql-podman-libpod-api-v0-rootless": {
-			"import": {
-				"types": "./dist/executors/local-container-postgresql-podman-libpod-api-v0-rootless.d.ts",
-				"default": "./dist/executors/local-container-postgresql-podman-libpod-api-v0-rootless.js"
-			},
-			"require": {
-				"types": "./dist/executors/local-container-postgresql-podman-libpod-api-v0-rootless.d.cts",
-				"default": "./dist/executors/local-container-postgresql-podman-libpod-api-v0-rootless.cjs"
-			}
-		},
-		"./executors/local-container-postgresql-podman-libpod-api-v0-rootless/node": {
-			"node": {
-				"import": {
-					"types": "./dist/executors/local-container-postgresql-podman-libpod-api-v0-rootless/node.d.ts",
-					"default": "./dist/executors/local-container-postgresql-podman-libpod-api-v0-rootless/node.js"
-				},
-				"require": {
-					"types": "./dist/executors/local-container-postgresql-podman-libpod-api-v0-rootless/node.d.cts",
-					"default": "./dist/executors/local-container-postgresql-podman-libpod-api-v0-rootless/node.cjs"
-				}
-			},
-			"import": {
-				"types": "./dist/executors/local-container-postgresql-podman-libpod-api-v0-rootless/node.d.ts",
-				"default": "./dist/executors/local-container-postgresql-podman-libpod-api-v0-rootless/node.js"
-			},
-			"require": {
-				"types": "./dist/executors/local-container-postgresql-podman-libpod-api-v0-rootless/node.d.cts",
-				"default": "./dist/executors/local-container-postgresql-podman-libpod-api-v0-rootless/node.cjs"
-			}
-		},
-		"./executors/local-untrusted-js-compute": {
-			"import": {
-				"types": "./dist/executors/local-untrusted-js-compute.d.ts",
-				"default": "./dist/executors/local-untrusted-js-compute.js"
-			},
-			"require": {
-				"types": "./dist/executors/local-untrusted-js-compute.d.cts",
-				"default": "./dist/executors/local-untrusted-js-compute.cjs"
-			}
-		},
-		"./executors/local-untrusted-js-compute/node": {
-			"node": {
-				"import": {
-					"types": "./dist/executors/local-untrusted-js-compute/node.d.ts",
-					"default": "./dist/executors/local-untrusted-js-compute/node.js"
-				},
-				"require": {
-					"types": "./dist/executors/local-untrusted-js-compute/node.d.cts",
-					"default": "./dist/executors/local-untrusted-js-compute/node.cjs"
-				}
-			},
-			"import": {
-				"types": "./dist/executors/local-untrusted-js-compute/node.d.ts",
-				"default": "./dist/executors/local-untrusted-js-compute/node.js"
-			},
-			"require": {
-				"types": "./dist/executors/local-untrusted-js-compute/node.d.cts",
-				"default": "./dist/executors/local-untrusted-js-compute/node.cjs"
-			}
-		},
-		"./executors/local-untrusted-js-compute/runner/Containerfile": "./runners/local-untrusted-js/Containerfile",
-		"./executors/local-untrusted-js-compute/runner/local-untrusted-js-runner.mjs": "./runners/local-untrusted-js/local-untrusted-js-runner.mjs",
-		"./executors/managed-cloud-postgresql": {
-			"import": {
-				"types": "./dist/executors/managed-cloud-postgresql.d.ts",
-				"default": "./dist/executors/managed-cloud-postgresql.js"
-			},
-			"require": {
-				"types": "./dist/executors/managed-cloud-postgresql.d.cts",
-				"default": "./dist/executors/managed-cloud-postgresql.cjs"
-			}
-		},
-		"./executors/managed-untrusted-js-compute": {
-			"import": {
-				"types": "./dist/executors/managed-untrusted-js-compute.d.ts",
-				"default": "./dist/executors/managed-untrusted-js-compute.js"
-			},
-			"require": {
-				"types": "./dist/executors/managed-untrusted-js-compute.d.cts",
-				"default": "./dist/executors/managed-untrusted-js-compute.cjs"
-			}
-		},
-		"./executors/customer-hosted-postgresql": {
-			"import": {
-				"types": "./dist/executors/customer-hosted-postgresql.d.ts",
-				"default": "./dist/executors/customer-hosted-postgresql.js"
-			},
-			"require": {
-				"types": "./dist/executors/customer-hosted-postgresql.d.cts",
-				"default": "./dist/executors/customer-hosted-postgresql.cjs"
-			}
-		},
-		"./executors/postgresql-run-operations": {
-			"import": {
-				"types": "./dist/executors/postgresql-run-operations.d.ts",
-				"default": "./dist/executors/postgresql-run-operations.js"
-			},
-			"require": {
-				"types": "./dist/executors/postgresql-run-operations.d.cts",
-				"default": "./dist/executors/postgresql-run-operations.cjs"
 			}
 		},
 		"./executors/tool-provider-runtime": {
@@ -306,16 +164,6 @@
 			"require": {
 				"types": "./dist/executors/tool-provider-adapters.d.cts",
 				"default": "./dist/executors/tool-provider-adapters.cjs"
-			}
-		},
-		"./executors/postgresql-tool-provider": {
-			"import": {
-				"types": "./dist/executors/postgresql-tool-provider.d.ts",
-				"default": "./dist/executors/postgresql-tool-provider.js"
-			},
-			"require": {
-				"types": "./dist/executors/postgresql-tool-provider.d.cts",
-				"default": "./dist/executors/postgresql-tool-provider.cjs"
 			}
 		},
 		"./inspection/boundary": {
@@ -538,36 +386,6 @@
 				"default": "./dist/solutions/agentic-memory/index.cjs"
 			}
 		},
-		"./solutions/shared-control-panel-authority": {
-			"import": {
-				"types": "./dist/solutions/shared-control-panel-authority.d.ts",
-				"default": "./dist/solutions/shared-control-panel-authority.js"
-			},
-			"require": {
-				"types": "./dist/solutions/shared-control-panel-authority.d.cts",
-				"default": "./dist/solutions/shared-control-panel-authority.cjs"
-			}
-		},
-		"./solutions/production-evaluation-authority": {
-			"import": {
-				"types": "./dist/solutions/production-evaluation-authority.d.ts",
-				"default": "./dist/solutions/production-evaluation-authority.js"
-			},
-			"require": {
-				"types": "./dist/solutions/production-evaluation-authority.d.cts",
-				"default": "./dist/solutions/production-evaluation-authority.cjs"
-			}
-		},
-		"./solutions/clickhouse-trusted-query-evaluation": {
-			"import": {
-				"types": "./dist/solutions/clickhouse-trusted-query-evaluation.d.ts",
-				"default": "./dist/solutions/clickhouse-trusted-query-evaluation.js"
-			},
-			"require": {
-				"types": "./dist/solutions/clickhouse-trusted-query-evaluation.d.cts",
-				"default": "./dist/solutions/clickhouse-trusted-query-evaluation.cjs"
-			}
-		},
 		"./solutions/agentic-memory/browser": {
 			"browser": {
 				"import": {
@@ -767,39 +585,17 @@
 				"types": "./dist/testing/index.d.cts",
 				"default": "./dist/testing/index.cjs"
 			}
-		},
-		"./testing/shared-control-panel-memory-persistence": {
-			"import": {
-				"types": "./dist/testing/shared-control-panel-memory-persistence.d.ts",
-				"default": "./dist/testing/shared-control-panel-memory-persistence.js"
-			},
-			"require": {
-				"types": "./dist/testing/shared-control-panel-memory-persistence.d.cts",
-				"default": "./dist/testing/shared-control-panel-memory-persistence.cjs"
-			}
-		},
-		"./testing/production-evaluation-memory-persistence": {
-			"import": {
-				"types": "./dist/testing/production-evaluation-memory-persistence.d.ts",
-				"default": "./dist/testing/production-evaluation-memory-persistence.js"
-			},
-			"require": {
-				"types": "./dist/testing/production-evaluation-memory-persistence.d.cts",
-				"default": "./dist/testing/production-evaluation-memory-persistence.cjs"
-			}
 		}
 	},
 	"files": [
 		"dist",
-		"runners/local-untrusted-js/Containerfile",
-		"runners/local-untrusted-js/local-untrusted-js-runner.mjs",
 		"LICENSE"
 	],
 	"publishConfig": {
 		"access": "public"
 	},
 	"scripts": {
-		"build": "node ../../scripts/build-local-untrusted-js-runner.mjs && node --max-old-space-size=6144 ../../node_modules/tsup/dist/cli-default.js && node ../../scripts/check-ts-package-exports.mjs",
+		"build": "node --max-old-space-size=6144 ../../node_modules/tsup/dist/cli-default.js && node ../../scripts/check-ts-package-exports.mjs",
 		"test": "vitest run",
 		"test:typecheck": "tsc --noEmit -p tsconfig.tests.json",
 		"traces:report": "vitest run --config vitest.traces.config.ts",

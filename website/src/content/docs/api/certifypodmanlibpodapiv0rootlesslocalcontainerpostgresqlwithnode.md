@@ -11,7 +11,7 @@ live effect probe succeeds. No caller can expand or override that profile.
 ## Import
 
 ```ts
-import { certifyPodmanLibpodApiV0RootlessLocalContainerPostgresqlWithNode } from "@graphrefly/ts/executors/local-container-postgresql-podman-libpod-api-v0-rootless/node";
+import { certifyPodmanLibpodApiV0RootlessLocalContainerPostgresqlWithNode } from "@graphrefly/ts-executors/local-container-postgresql-podman-libpod-api-v0-rootless/node";
 ```
 
 ## Signature
@@ -41,4 +41,4 @@ This page was generated from source JSDoc, but the structured API tags are incom
 
 ## Source
 
-`packages/ts/src/executors/local-container-postgresql-podman-libpod-api-v0-rootless/node.ts`
+`packages/ts-executors/src/local-container-postgresql-podman-libpod-api-v0-rootless/node.ts`

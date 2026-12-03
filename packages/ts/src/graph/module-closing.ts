@@ -97,7 +97,7 @@ export function nodeEnded(node: Node<unknown>): boolean {
  * that state: a module's late internal write ends nowhere rather than throwing
  * into work no one awaits. A holder's write to the state is not routed here and is still refused
  * by R-terminals.
- * @internal
+ * For module authors: exported from `@graphrefly/ts/module-authoring` (graphrefly-ts:D209).
  */
 export function moduleWrite(group: { readonly released: boolean }) {
 	return <T>(node: StateNode<T>, value: NoInfer<T>): void => {
@@ -113,13 +113,16 @@ const writesEnded = new WeakSet<object>();
  * Ends a module's own writes: from now on `moduleWrite(group)` drops every write, also while a
  * refused release keeps the group's states open. A close calls it when it reaches the release, so
  * work that outlives the close (a reply past its bound) writes nothing after `dispose()` settled.
- * @internal
+ * For module authors: exported from `@graphrefly/ts/module-authoring` (graphrefly-ts:D209).
  */
 export function endModuleWrites(group: object): void {
 	writesEnded.add(group);
 }
 
-/** The steps every close shares: mark closing, stop each input on its own, release. @internal */
+/**
+ * The steps every close shares: mark closing, stop each input on its own, release.
+ * For module authors: exported from `@graphrefly/ts/module-authoring` (graphrefly-ts:D209).
+ */
 export class ModuleCloseState {
 	readonly module: string;
 	private readonly _controller = new AbortController();
@@ -190,7 +193,7 @@ export class ModuleCloseState {
  * {@link ReleaseRefusedError} when the release is refused. The inputs stay stopped after a refusal
  * (graphrefly-ts:D195 (3)): a later call retries only the release, so a bridge never re-attaches
  * and never replays a cached value.
- * @internal
+ * For module authors: exported from `@graphrefly/ts/module-authoring` (graphrefly-ts:D209).
  */
 export function syncModuleClose(state: ModuleCloseState, onClosing?: () => void): void {
 	if (state.begin()) onClosing?.();

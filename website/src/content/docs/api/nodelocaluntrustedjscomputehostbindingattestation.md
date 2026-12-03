@@ -11,7 +11,7 @@ remain private; the broker rechecks the same digest before every allocation.
 ## Import
 
 ```ts
-import { nodeLocalUntrustedJsComputeHostBindingAttestation } from "@graphrefly/ts/executors/local-untrusted-js-compute/node";
+import { nodeLocalUntrustedJsComputeHostBindingAttestation } from "@graphrefly/ts-executors/local-untrusted-js-compute/node";
 ```
 
 ## Signature
@@ -41,4 +41,4 @@ This page was generated from source JSDoc, but the structured API tags are incom
 
 ## Source
 
-`packages/ts/src/executors/local-untrusted-js-compute/node.ts`
+`packages/ts-executors/src/local-untrusted-js-compute/node.ts`

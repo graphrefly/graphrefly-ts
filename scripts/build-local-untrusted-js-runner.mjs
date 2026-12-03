@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { build } from "esbuild";
 
 const root = resolve(import.meta.dirname, "..");
-const runnerDirectory = resolve(root, "packages/ts/runners/local-untrusted-js");
+const runnerDirectory = resolve(root, "packages/ts-executors/runners/local-untrusted-js");
 const packageMetadata = JSON.parse(readFileSync(resolve(root, "packages/ts/package.json"), "utf8"));
 const packageRevision = `graphrefly-ts:${packageMetadata.version}`;
 const checked = spawnSync(

@@ -10,7 +10,7 @@ Concrete PostgreSQL-16 CAS store. Every mutation includes the full cross-domain 
 ## Import
 
 ```ts
-import { postgresql16CustomerHostedControlStore } from "@graphrefly/ts/executors/customer-hosted-postgresql";
+import { postgresql16CustomerHostedControlStore } from "@graphrefly/ts-executors/customer-hosted-postgresql";
 ```
 
 ## Signature
@@ -40,4 +40,4 @@ This page was generated from source JSDoc, but the structured API tags are incom
 
 ## Source
 
-`packages/ts/src/executors/customer-hosted-postgresql.ts`
+`packages/ts-executors/src/customer-hosted-postgresql.ts`

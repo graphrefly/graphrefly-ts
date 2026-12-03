@@ -33,13 +33,6 @@ import {
 	cqrsMessagingRecipe,
 } from "../cqrs/messaging.js";
 import { cqrsWorkQueueRecipe } from "../cqrs/work-queue.js";
-import { customerHostedPostgresqlRuntime } from "../executors/customer-hosted-postgresql.js";
-import { localHostExecutionGate } from "../executors/execution-environment.js";
-import { localContainerPostgresqlRuntime } from "../executors/local-container-postgresql.js";
-import { localUntrustedJsComputeRuntime } from "../executors/local-untrusted-js-compute.js";
-import { managedCloudPostgresqlRuntime } from "../executors/managed-cloud-postgresql.js";
-import { managedUntrustedJsComputeRuntime } from "../executors/managed-untrusted-js-compute.js";
-import { postgresqlToolProviderRuntime } from "../executors/postgresql-tool-provider.js";
 import { toolProviderExecutionRecipe } from "../executors/tool-provider.js";
 import { httpToolProviderRuntime } from "../executors/tool-provider-adapters.js";
 import { executorWorkQueueRecipe } from "../executors/work-queue.js";
@@ -116,7 +109,6 @@ import { agenticWorkItemMemoryBridgeBundle } from "../solutions/agentic-work-ite
 import { agenticWorkItemMemoryApplicationRecipeBundle } from "../solutions/agentic-work-item-memory-application/recipe.js";
 import { capabilityAdmissionProjector } from "../solutions/capability-admission.js";
 import { causalOccurrenceBundle } from "../solutions/causal-occurrence.js";
-import { clickHouseTrustedQueryRuntime } from "../solutions/clickhouse-trusted-query-evaluation.js";
 import { canvasTextMeasurements } from "../solutions/reactive-layout/browser/index.js";
 import {
 	reactiveBlockLayout,
@@ -514,16 +506,6 @@ const constructors: [string, Build][] = [
 				name: suppliedName,
 			}),
 	],
-	[
-		"clickHouseTrustedQueryRuntime",
-		(g, input, suppliedName) =>
-			clickHouseTrustedQueryRuntime(g, {
-				inputs: input("inputs"),
-				admittedRunRequests: [input("admittedRunRequests")],
-				capability: { execute: cold },
-				name: suppliedName,
-			}),
-	],
 	["cqrs", (g, _input, suppliedName) => cqrs(g, { name: suppliedName })],
 	[
 		"cqrsEventOutboxCommands",
@@ -563,49 +545,6 @@ const constructors: [string, Build][] = [
 			cqrsWorkQueueRecipe(g, {
 				records: input("records"),
 				status: input("status"),
-				name: suppliedName,
-			}),
-	],
-	[
-		"customerHostedPostgresqlRuntime",
-		(g, input, suppliedName) =>
-			customerHostedPostgresqlRuntime(g, {
-				expirySweepNodes: [],
-				inputs: input("inputs"),
-				approvedRunRequestNodes: [],
-				releaseNodes: [],
-				enrollmentNodes: [],
-				readinessNodes: [],
-				store: {
-					compatibility: "postgresql-16-customer-hosted-cas-v1",
-					schemaRevision: "customer-hosted-postgresql-control-v1",
-					upsertEnrollment: cold,
-					admit: cold,
-					claim: cold,
-					heartbeat: cold,
-					persistCancellation: cold,
-					acknowledgeCancellation: cold,
-					settle: cold,
-					acceptOfflineEvidence: cold,
-					revoke: cold,
-					disconnect: cold,
-					expire: cold,
-					close: cold,
-				},
-				transport: {
-					protocolRevision: "customer-hosted-postgresql-outbound-wss-v1",
-					// Construction opens the transport contract; this inert stub owns no I/O.
-					start: () => undefined,
-					send: cold,
-					close: cold,
-				},
-				trust: { verifyServer: cold, verifyEnrollment: cold },
-				workerDriver: {
-					execute: cold,
-					stop: cold,
-					kill: cold,
-					close: cold,
-				},
 				name: suppliedName,
 			}),
 	],
@@ -693,119 +632,11 @@ const constructors: [string, Build][] = [
 			knowledgeGraphReducerBundle(g, { assertions: input("assertions"), name: suppliedName }),
 	],
 	[
-		"localContainerPostgresqlRuntime",
-		(g, input, suppliedName) =>
-			localContainerPostgresqlRuntime(g, {
-				inputs: input("inputs"),
-				admittedRunRequests: [input("admittedRunRequests")],
-				manifests: [input("manifests")],
-				readiness: [input("readiness")],
-				driver: {
-					compatibility: "graphrefly-local-container-postgresql-v1",
-					prepare: cold,
-					create: cold,
-					start: cold,
-					wait: cold,
-					stop: cold,
-					kill: cold,
-					remove: cold,
-					cleanup: cold,
-				},
-				name: suppliedName,
-			}),
-	],
-	[
 		"localFixedWindowRateLimitBundle",
 		(g, input, suppliedName) =>
 			localFixedWindowRateLimitBundle(g, input("source"), {
 				max: 1,
 				windowMs: 1,
-				name: suppliedName,
-			}),
-	],
-	[
-		"localHostExecutionGate",
-		(g, input, suppliedName) =>
-			localHostExecutionGate(g, {
-				inputs: input("inputs"),
-				profiles: [input("profiles")],
-				routes: [input("routes")],
-				admittedRunRequests: [input("admittedRunRequests")],
-				name: suppliedName,
-			}),
-	],
-	[
-		"localUntrustedJsComputeRuntime",
-		(g, input, suppliedName) =>
-			localUntrustedJsComputeRuntime(g, {
-				inputs: input("inputs"),
-				admittedRunRequests: [],
-				runAdmissions: [],
-				manifests: [],
-				readiness: [],
-				driver: {
-					compatibility: "graphrefly-local-untrusted-js-compute-v1",
-					execute: cold,
-				},
-				loadMaterial: cold,
-				name: suppliedName,
-			}),
-	],
-	[
-		"managedCloudPostgresqlRuntime",
-		(g, input, suppliedName) =>
-			managedCloudPostgresqlRuntime(g, {
-				expirySweeps: [],
-				cancellationRedeliveries: [],
-				admittedRunRequests: [],
-				inputs: input("inputs"),
-				manifests: [],
-				readiness: [],
-				store: {
-					compatibility: "postgresql-16-atomic-control-store-v1",
-					schemaRevision: "managed-cloud-postgresql-control-schema-v2",
-					admit: cold,
-					claim: cold,
-					heartbeat: cold,
-					persistCancellation: cold,
-					pendingCancellations: cold,
-					acknowledgeCancellation: cold,
-					settle: cold,
-					expire: cold,
-					disconnect: cold,
-					close: cold,
-				},
-				transport: {
-					protocolRevision: "graphrefly-managed-cloud-wss-json-v2",
-					start: cold,
-					send: cold,
-					close: cold,
-				},
-				authorizationRecheck: {
-					compatibility: "graphrefly-managed-cloud-postgresql-v2",
-					authorizeClaim: cold,
-					authorizeCredentialIssuance: cold,
-				},
-				name: suppliedName,
-			}),
-	],
-	[
-		"managedUntrustedJsComputeRuntime",
-		(g, input, suppliedName) =>
-			managedUntrustedJsComputeRuntime(g, {
-				inputs: input("inputs"),
-				admittedRunRequests: [],
-				manifests: [],
-				readiness: [],
-				driver: {
-					compatibility: "graphrefly-managed-untrusted-js-compute-v2",
-					createSandbox: cold,
-					upload: cold,
-					run: cold,
-					kill: cold,
-					destroy: cold,
-					fenceAllocation: cold,
-				},
 				name: suppliedName,
 			}),
 	],
@@ -894,23 +725,6 @@ const constructors: [string, Build][] = [
 			persistReactiveCollection(g, reactiveList(g), {
 				kind: "reactiveList",
 				snapshotStore: memoryKv(),
-				name: suppliedName,
-			}),
-	],
-	[
-		"postgresqlToolProviderRuntime",
-		(g, input, suppliedName) =>
-			postgresqlToolProviderRuntime(g, {
-				inputs: input("inputs"),
-				admittedRunRequests: [input("admittedRunRequests")],
-				resolvePlan: cold,
-				driver: { compatibility: "compatibility", acquire: cold },
-				adapterVersion: "adapterVersion",
-				driverCompatibility: "driverCompatibility",
-				argumentSchemaRef: "argumentSchemaRef",
-				resultSchemaRef: "resultSchemaRef",
-				supportTier: "certified",
-				rolloutCohort: "rolloutCohort",
 				name: suppliedName,
 			}),
 	],

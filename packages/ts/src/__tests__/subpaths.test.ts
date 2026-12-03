@@ -24,19 +24,6 @@ import type {
 	ViewCachePolicy as DataStructuresViewCachePolicy,
 } from "../data-structures/index.js";
 import * as dataStructures from "../data-structures/index.js";
-import * as executorCustomerHostedPostgresql from "../executors/customer-hosted-postgresql.js";
-import * as executorExecutionEnvironment from "../executors/execution-environment.js";
-import * as executorLocalContainerPostgresql from "../executors/local-container-postgresql.js";
-import * as executorLocalContainerPostgresqlDockerEngineApiV0Node from "../executors/local-container-postgresql-docker-engine-api-v0/node.js";
-import * as executorLocalContainerPostgresqlDockerEngineApiV0 from "../executors/local-container-postgresql-docker-engine-api-v0.js";
-import * as executorLocalContainerPostgresqlPodmanLibpodApiV0RootlessNode from "../executors/local-container-postgresql-podman-libpod-api-v0-rootless/node.js";
-import * as executorLocalContainerPostgresqlPodmanLibpodApiV0Rootless from "../executors/local-container-postgresql-podman-libpod-api-v0-rootless.js";
-import * as executorLocalUntrustedJsComputeNode from "../executors/local-untrusted-js-compute/node.js";
-import * as executorLocalUntrustedJsCompute from "../executors/local-untrusted-js-compute.js";
-import * as executorManagedCloudPostgresql from "../executors/managed-cloud-postgresql.js";
-import * as executorManagedUntrustedJsCompute from "../executors/managed-untrusted-js-compute.js";
-import * as executorPostgresqlRunOperations from "../executors/postgresql-run-operations.js";
-import * as executorPostgresqlToolProvider from "../executors/postgresql-tool-provider.js";
 import * as executorToolProviderRecipe from "../executors/tool-provider.js";
 import * as executorToolProviderAdapters from "../executors/tool-provider-adapters.js";
 import * as executorToolProviderRuntime from "../executors/tool-provider-runtime.js";
@@ -141,6 +128,7 @@ import * as memory from "../memory/index.js";
 import type { MemoryFragment } from "../memory/semantic/index.js";
 import * as semanticMemory from "../memory/semantic/index.js";
 import * as messaging from "../messaging/index.js";
+import * as moduleAuthoring from "../module-authoring/index.js";
 import type { Node } from "../node/node.js";
 import * as operators from "../operators/index.js";
 import type { ToolProviderAdapterRunResult } from "../orchestration/agent-runtime.js";
@@ -189,19 +177,16 @@ import * as agenticMemory from "../solutions/agentic-memory/index.js";
 import * as agenticMemoryNode from "../solutions/agentic-memory/node.js";
 import * as agenticWorkItemMemory from "../solutions/agentic-work-item-memory/index.js";
 import * as agenticWorkItemMemoryApplication from "../solutions/agentic-work-item-memory-application/index.js";
-import * as clickHouseTrustedQueryEvaluation from "../solutions/clickhouse-trusted-query-evaluation.js";
 import type {
 	ImageSizeLookup,
 	AgenticMemoryRecordApplicationOperation as SolutionsAgenticMemoryRecordApplicationOperation,
 } from "../solutions/index.js";
 import * as solutions from "../solutions/index.js";
-import * as productionEvaluationAuthority from "../solutions/production-evaluation-authority.js";
 import * as reactiveLayoutBrowser from "../solutions/reactive-layout/browser/index.js";
 import * as reactiveLayoutCore from "../solutions/reactive-layout/index.js";
 import * as reactiveLayoutNodeCanvas from "../solutions/reactive-layout/node-canvas/index.js";
 import * as reactiveLayoutReactNative from "../solutions/reactive-layout/react-native/index.js";
 import * as reactiveLayoutSkia from "../solutions/reactive-layout/skia/index.js";
-import * as sharedControlPanelAuthority from "../solutions/shared-control-panel-authority.js";
 import * as workItemActions from "../solutions/work-item/actions.js";
 import * as workItemExecution from "../solutions/work-item/execution.js";
 import * as workItemSolution from "../solutions/work-item/index.js";
@@ -220,8 +205,6 @@ import * as storageBrowser from "../storage/browser.js";
 import * as storage from "../storage/index.js";
 import * as storageNode from "../storage/node.js";
 import * as testing from "../testing/index.js";
-import * as productionEvaluationMemoryPersistence from "../testing/production-evaluation-memory-persistence.js";
-import * as sharedControlPanelMemoryPersistence from "../testing/shared-control-panel-memory-persistence.js";
 import * as workQueueModule from "../work-queue/index.js";
 
 /** The input a solution bundle reads from its `occurrences` node. */
@@ -260,21 +243,6 @@ describe("package subpath barrels (D40/D41 intent parity)", () => {
 			"./cqrs/work-queue",
 			"./data",
 			"./data-structures",
-			"./executors/customer-hosted-postgresql",
-			"./executors/execution-environment",
-			"./executors/local-container-postgresql",
-			"./executors/local-container-postgresql-docker-engine-api-v0",
-			"./executors/local-container-postgresql-docker-engine-api-v0/node",
-			"./executors/local-container-postgresql-podman-libpod-api-v0-rootless",
-			"./executors/local-container-postgresql-podman-libpod-api-v0-rootless/node",
-			"./executors/local-untrusted-js-compute",
-			"./executors/local-untrusted-js-compute/node",
-			"./executors/local-untrusted-js-compute/runner/Containerfile",
-			"./executors/local-untrusted-js-compute/runner/local-untrusted-js-runner.mjs",
-			"./executors/managed-cloud-postgresql",
-			"./executors/managed-untrusted-js-compute",
-			"./executors/postgresql-run-operations",
-			"./executors/postgresql-tool-provider",
 			"./executors/tool-provider",
 			"./executors/tool-provider-adapters",
 			"./executors/tool-provider-runtime",
@@ -284,6 +252,7 @@ describe("package subpath barrels (D40/D41 intent parity)", () => {
 			"./memory",
 			"./memory/semantic",
 			"./messaging",
+			"./module-authoring",
 			"./operators",
 			"./orchestration",
 			"./orchestration/messaging",
@@ -298,14 +267,11 @@ describe("package subpath barrels (D40/D41 intent parity)", () => {
 			"./solutions/agentic-memory/node",
 			"./solutions/agentic-work-item-memory",
 			"./solutions/agentic-work-item-memory-application",
-			"./solutions/clickhouse-trusted-query-evaluation",
-			"./solutions/production-evaluation-authority",
 			"./solutions/reactive-layout",
 			"./solutions/reactive-layout/browser",
 			"./solutions/reactive-layout/node-canvas",
 			"./solutions/reactive-layout/react-native",
 			"./solutions/reactive-layout/skia",
-			"./solutions/shared-control-panel-authority",
 			"./solutions/work-item",
 			"./solutions/work-item/actions",
 			"./solutions/work-item/execution",
@@ -318,8 +284,6 @@ describe("package subpath barrels (D40/D41 intent parity)", () => {
 			"./storage/browser",
 			"./storage/node",
 			"./testing",
-			"./testing/production-evaluation-memory-persistence",
-			"./testing/shared-control-panel-memory-persistence",
 			"./work-queue",
 		]);
 		expect(exportsJson.exports?.["./base"]).toBeUndefined();
@@ -897,55 +861,26 @@ describe("package subpath barrels (D40/D41 intent parity)", () => {
 		expect(typeof workItemWorkQueueRecipe.workItemWorkQueueRecipe).toBe("function");
 		expect(typeof workItemWorkQueueRecipe.workItemSubmitCommand).toBe("function");
 		expect(typeof executorWorkQueueRecipe.executorWorkQueueRecipe).toBe("function");
+		// The module authoring surface a binding package such as @graphrefly/ts-executors reaches core
+		// through (graphrefly-ts:D209, graphrefly:D833).
+		for (const name of [
+			"moduleClosing",
+			"sweepOnInputs",
+			"driverErrorType",
+			"moduleWrite",
+			"endModuleWrites",
+			"syncModuleClose",
+			"moduleName",
+			"canonicalTupleKey",
+			"compoundTupleKey",
+			"parseCanonicalTupleKey",
+			"topologyFromRender",
+		])
+			expect(typeof (moduleAuthoring as Record<string, unknown>)[name], name).toBe("function");
+		expect(typeof moduleAuthoring.ModuleCloseState).toBe("function");
+		expect(moduleAuthoring.IN_FLIGHT_STEP).toBe("in-flight work");
+		expect(moduleAuthoring.DEFAULT_CLOSE_STEP_BOUND_MS).toBe(5_000);
 		expect(typeof executorWorkQueueRecipe.executorSubmitCommand).toBe("function");
-		expect(typeof executorExecutionEnvironment.executionEnvironmentTarget).toBe("function");
-		expect(typeof executorExecutionEnvironment.environmentPinnedExecutorProfile).toBe("function");
-		expect(typeof executorExecutionEnvironment.environmentPinnedExecutorRoute).toBe("function");
-		expect(typeof executorExecutionEnvironment.requestEnvironmentPinnedToolProviderRun).toBe(
-			"function",
-		);
-		expect(typeof executorExecutionEnvironment.localHostExecutionGate).toBe("function");
-		expect(typeof executorLocalContainerPostgresql.localContainerPostgresqlRuntime).toBe(
-			"function",
-		);
-		expect(
-			typeof executorLocalContainerPostgresqlDockerEngineApiV0.certifyDockerEngineApiV0LocalContainerPostgresql,
-		).toBe("function");
-		expect(
-			typeof executorLocalContainerPostgresqlDockerEngineApiV0.dockerEngineApiV0CertifiedHostMatrixEntry,
-		).toBe("function");
-		expect(
-			typeof executorLocalContainerPostgresqlDockerEngineApiV0.dockerEngineApiV0LocalContainerPostgresqlDriver,
-		).toBe("function");
-		expect(
-			typeof executorLocalContainerPostgresqlDockerEngineApiV0Node.certifyDockerEngineApiV0LocalContainerPostgresqlWithNodeLocalDocker,
-		).toBe("function");
-		expect(
-			typeof executorLocalContainerPostgresqlPodmanLibpodApiV0Rootless.podmanLibpodApiV0RootlessLocalContainerPostgresqlDriver,
-		).toBe("function");
-		expect(
-			typeof executorLocalContainerPostgresqlPodmanLibpodApiV0RootlessNode.certifyPodmanLibpodApiV0RootlessLocalContainerPostgresqlWithNode,
-		).toBe("function");
-		expect(typeof executorLocalUntrustedJsCompute.localUntrustedJsComputeManifest).toBe("function");
-		expect(typeof executorLocalUntrustedJsCompute.localUntrustedJsComputeReadiness).toBe(
-			"function",
-		);
-		expect(typeof executorLocalUntrustedJsCompute.localUntrustedJsComputeArguments).toBe(
-			"function",
-		);
-		expect(typeof executorLocalUntrustedJsCompute.localUntrustedJsComputeDriverOutcome).toBe(
-			"function",
-		);
-		expect(typeof executorLocalUntrustedJsCompute.localUntrustedJsComputeRuntime).toBe("function");
-		expect(typeof executorLocalUntrustedJsComputeNode.nodeLocalUntrustedJsComputeDriver).toBe(
-			"function",
-		);
-		expect(
-			typeof executorLocalUntrustedJsComputeNode.nodeLocalUntrustedJsComputeHostBindingAttestation,
-		).toBe("function");
-		expect(typeof executorLocalUntrustedJsComputeNode.certifyNodeLocalUntrustedJsCompute).toBe(
-			"function",
-		);
 		expect(Object.hasOwn(rootPackage, "localUntrustedJsComputeRuntime")).toBe(false);
 		expect(Object.hasOwn(rootPackage, "certifyNodeLocalUntrustedJsCompute")).toBe(false);
 		expect(Object.hasOwn(rootPackage, "certifyDockerEngineApiV0LocalContainerPostgresql")).toBe(
@@ -978,28 +913,6 @@ describe("package subpath barrels (D40/D41 intent parity)", () => {
 			false,
 		);
 		expect(Object.hasOwn(rootPackage, "LocalSandboxDriver")).toBe(false);
-		expect(typeof executorManagedCloudPostgresql.managedCloudPostgresqlRuntime).toBe("function");
-		expect(typeof executorManagedUntrustedJsCompute.managedUntrustedJsComputeRuntime).toBe(
-			"function",
-		);
-		expect(typeof executorCustomerHostedPostgresql.customerHostedPostgresqlRuntime).toBe(
-			"function",
-		);
-		expect(typeof executorPostgresqlRunOperations.postgresql16RunOperationsStore).toBe("function");
-		expect(typeof sharedControlPanelAuthority.createSharedControlPanelAuthority).toBe("function");
-		expect(typeof productionEvaluationAuthority.createProductionEvaluationAuthority).toBe(
-			"function",
-		);
-		expect(
-			typeof clickHouseTrustedQueryEvaluation.createClickHouseTrustedQueryCampaignRevision,
-		).toBe("function");
-		expect(typeof clickHouseTrustedQueryEvaluation.createClickHouseTrustedQueryAdapterInput).toBe(
-			"function",
-		);
-		expect(typeof clickHouseTrustedQueryEvaluation.clickHouseTrustedQueryRuntime).toBe("function");
-		expect(
-			typeof clickHouseTrustedQueryEvaluation.createClickHouseTrustedQueryScenarioResultFromOutcome,
-		).toBe("function");
 		expect(Object.hasOwn(rootPackage, "createClickHouseTrustedQueryCampaignRevision")).toBe(false);
 		expect(Object.hasOwn(solutions, "createClickHouseTrustedQueryCampaignRevision")).toBe(false);
 		expect(Object.hasOwn(rootPackage, "createClickHouseTrustedQueryAdapterInput")).toBe(false);
@@ -1011,27 +924,6 @@ describe("package subpath barrels (D40/D41 intent parity)", () => {
 		expect(Object.hasOwn(solutions, "createClickHouseTrustedQueryScenarioResultFromOutcome")).toBe(
 			false,
 		);
-		expect(
-			typeof sharedControlPanelMemoryPersistence.createSharedControlPanelMemoryPersistence,
-		).toBe("function");
-		expect(
-			typeof productionEvaluationMemoryPersistence.createProductionEvaluationMemoryPersistence,
-		).toBe("function");
-		expect(Object.hasOwn(executorPostgresqlRunOperations, "postgresqlToolProviderRuntime")).toBe(
-			false,
-		);
-		expect(
-			Object.hasOwn(executorCustomerHostedPostgresql, "toolProviderRunAdmissionProjector"),
-		).toBe(false);
-		expect(Object.hasOwn(executorManagedCloudPostgresql, "toolProviderRunAdmissionProjector")).toBe(
-			false,
-		);
-		expect(
-			Object.hasOwn(executorManagedUntrustedJsCompute, "toolProviderRunAdmissionProjector"),
-		).toBe(false);
-		expect(
-			Object.hasOwn(executorLocalContainerPostgresql, "toolProviderRunAdmissionProjector"),
-		).toBe(false);
 		expect(typeof executorToolProviderRecipe.toolProviderExecutionRecipe).toBe("function");
 		expect(typeof executorToolProviderAdapters.localBuiltinToolProviderBinding).toBe("function");
 		expect(typeof executorToolProviderAdapters.localBuiltinToolProviderAdapterPack).toBe(
@@ -1042,11 +934,6 @@ describe("package subpath barrels (D40/D41 intent parity)", () => {
 		expect(typeof executorToolProviderAdapters.processToolProviderCatalog).toBe("function");
 		expect(typeof executorToolProviderAdapters.httpToolProviderCatalog).toBe("function");
 		expect(typeof executorToolProviderAdapters.httpToolProviderRuntime).toBe("function");
-		expect(typeof executorPostgresqlToolProvider.postgresqlToolProviderCatalog).toBe("function");
-		expect(typeof executorPostgresqlToolProvider.postgresqlToolProviderRuntime).toBe("function");
-		expect(Object.hasOwn(executorPostgresqlToolProvider, "attachToolProviderAdapterRuntime")).toBe(
-			false,
-		);
 		expect(Object.hasOwn(executorToolProviderAdapters, "attachToolProviderAdapterRuntime")).toBe(
 			false,
 		);

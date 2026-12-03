@@ -10,7 +10,7 @@ Lowers a provider-neutral exact intent to the public coordinate-only tool argume
 ## Import
 
 ```ts
-import { postgresqlQueryToolArgumentsFromIntent } from "@graphrefly/ts/executors/postgresql-tool-provider";
+import { postgresqlQueryToolArgumentsFromIntent } from "@graphrefly/ts-executors/postgresql-tool-provider";
 ```
 
 ## Signature
@@ -40,4 +40,4 @@ This page was generated from source JSDoc, but the structured API tags are incom
 
 ## Source
 
-`packages/ts/src/executors/postgresql-tool-provider.ts`
+`packages/ts-executors/src/postgresql-tool-provider.ts`

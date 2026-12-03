@@ -93,7 +93,8 @@ export const IN_FLIGHT_STEP = "in-flight work";
  * The kind of an error a driver threw, as a canceled record's `metadata.errorType` carries it
  * (graphrefly-ts:D201 (2)): the error's name, or its typeof when it is not an Error or its name is
  * not a string it can read. The message is not carried, since it may hold host, SQL or driver
- * detail. It never throws, so a close never loses a run's record to a driver's error. @internal
+ * detail. It never throws, so a close never loses a run's record to a driver's error.
+ * For module authors: exported from `@graphrefly/ts/module-authoring` (graphrefly-ts:D209).
  */
 export function driverErrorType(error: unknown): string {
 	try {
@@ -105,7 +106,10 @@ export function driverErrorType(error: unknown): string {
 }
 const INPUT_STEP = "input unsubscribe";
 
-/** Builds a module's closing flow. @internal */
+/**
+ * Builds a module's closing flow.
+ * For module authors: exported from `@graphrefly/ts/module-authoring` (graphrefly-ts:D209).
+ */
 export function moduleClosing(opts: ModuleClosingOptions): ModuleClosing {
 	const stepBoundMs = opts.stepBoundMs ?? DEFAULT_CLOSE_STEP_BOUND_MS;
 	if (!Number.isFinite(stepBoundMs) || stepBoundMs < 0)
@@ -252,7 +256,8 @@ export function moduleClosing(opts: ModuleClosingOptions): ModuleClosing {
  * `work`. At most one runs at a time: DATA while it runs ask for one more run once it ends, however
  * many arrive. Each run starts through the closing, so none starts once closing has begun, the close
  * waits for the one running, and a failure goes to `onFailure`; a failed run still runs the one
- * asked for during it. The inputs are the closing's, stopped with its others. @internal
+ * asked for during it. The inputs are the closing's, stopped with its others.
+ * For module authors: exported from `@graphrefly/ts/module-authoring` (graphrefly-ts:D209).
  */
 export function sweepOnInputs(
 	closing: ModuleClosing,

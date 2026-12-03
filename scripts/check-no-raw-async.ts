@@ -1,5 +1,6 @@
 /**
- * R-no-raw-async enforcement for the clean-slate @graphrefly/ts package (B21 / D43).
+ * R-no-raw-async enforcement for the clean-slate @graphrefly/ts package (B21 / D43) and the
+ * @graphrefly/ts-executors bindings built on it (graphrefly-ts:D209).
  *
  * Raw async primitives must live ONLY at the sanctioned async boundary: sources,
  * environment drivers/adapters, and the pool/runner layer (R-no-raw-async /
@@ -19,7 +20,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dirname, "..");
-const SRC = join(ROOT, "packages/ts/src");
+const SRCS = [join(ROOT, "packages/ts/src"), join(ROOT, "packages/ts-executors/src")];
 
 /**
  * Files where raw async IS the sanctioned boundary (R-no-raw-async / D130). Keep this set
@@ -35,36 +36,36 @@ const ALLOW_ALL = new Set<string>([
 	"packages/ts/src/graph/environment.ts",
 	"packages/ts/src/graph/sources.ts",
 	"packages/ts/src/graph/worker.ts",
-	"packages/ts/src/executors/postgresql-tool-provider.ts",
+	"packages/ts-executors/src/postgresql-tool-provider.ts",
 	// D604 concrete injected container-driver runtime boundary; never part of the sync wave core.
-	"packages/ts/src/executors/local-container-postgresql.ts",
+	"packages/ts-executors/src/local-container-postgresql.ts",
 	// D624 concrete Docker Engine API host-runtime broker/certifier; never part of the sync wave core.
-	"packages/ts/src/executors/local-container-postgresql-docker-engine-api-v0.ts",
+	"packages/ts-executors/src/local-container-postgresql-docker-engine-api-v0.ts",
 	// D624 Node-local Docker Engine API transport entry; sockets/IDs stay implementation-private.
-	"packages/ts/src/executors/local-container-postgresql-docker-engine-api-v0/node.ts",
+	"packages/ts-executors/src/local-container-postgresql-docker-engine-api-v0/node.ts",
 	// D645 native rootless Libpod runtime contract; never part of the sync wave core.
-	"packages/ts/src/executors/local-container-postgresql-podman-libpod-api-v0-rootless.ts",
+	"packages/ts-executors/src/local-container-postgresql-podman-libpod-api-v0-rootless.ts",
 	// D645 Node-local Podman transport entry; sockets/IDs stay implementation-private.
-	"packages/ts/src/executors/local-container-postgresql-podman-libpod-api-v0-rootless/node.ts",
+	"packages/ts-executors/src/local-container-postgresql-podman-libpod-api-v0-rootless/node.ts",
 	// D667 independently certified local untrusted-JS driver/runtime boundary.
-	"packages/ts/src/executors/local-untrusted-js-compute.ts",
+	"packages/ts-executors/src/local-untrusted-js-compute.ts",
 	// D667 Node-local rootless Podman broker; sockets/IDs stay implementation-private.
-	"packages/ts/src/executors/local-untrusted-js-compute/node.ts",
+	"packages/ts-executors/src/local-untrusted-js-compute/node.ts",
 	// graphrefly-ts:D195 the executor modules' shared closing flow (bounded steps, in-flight wait).
 	"packages/ts/src/executors/module-closing.ts",
 	// D605 concrete managed control-store, WSS transport, and worker runtime boundary.
-	"packages/ts/src/executors/managed-cloud-postgresql.ts",
+	"packages/ts-executors/src/managed-cloud-postgresql.ts",
 	// D606 concrete customer endpoint, CAS store, outbound transport, and worker boundary.
-	"packages/ts/src/executors/customer-hosted-postgresql.ts",
+	"packages/ts-executors/src/customer-hosted-postgresql.ts",
 	// D607 concrete host-owned PostgreSQL run-operations ledger boundary.
-	"packages/ts/src/executors/postgresql-run-operations.ts",
+	"packages/ts-executors/src/postgresql-run-operations.ts",
 	// D609 database-neutral host authority facade and testing-only conformance backend.
-	"packages/ts/src/solutions/shared-control-panel-authority.ts",
-	"packages/ts/src/testing/shared-control-panel-memory-persistence.ts",
+	"packages/ts-executors/src/solutions/shared-control-panel-authority.ts",
+	"packages/ts-executors/src/testing/shared-control-panel-memory-persistence.ts",
 	// D612 concrete E2B Cloud v0 untrusted-compute driver/runtime boundary.
-	"packages/ts/src/executors/managed-untrusted-js-compute.ts",
-	"packages/ts/src/solutions/production-evaluation-authority.ts",
-	"packages/ts/src/testing/production-evaluation-memory-persistence.ts",
+	"packages/ts-executors/src/managed-untrusted-js-compute.ts",
+	"packages/ts-executors/src/solutions/production-evaluation-authority.ts",
+	"packages/ts-executors/src/testing/production-evaluation-memory-persistence.ts",
 	"packages/ts/src/sources/browser.ts",
 	"packages/ts/src/sources/node.ts",
 ]);
@@ -88,7 +89,7 @@ const ALLOW_LABELS = new Map<string, ReadonlySet<string>>([
 	// D628 focused ClickHouse adapter glue is the host-injected async runtime boundary.
 	// Keep the exception pattern-scoped so the surrounding DTO/validation surface stays synchronous.
 	[
-		"packages/ts/src/solutions/clickhouse-trusted-query-evaluation.ts",
+		"packages/ts-executors/src/solutions/clickhouse-trusted-query-evaluation.ts",
 		new Set<string>([
 			"new Promise",
 			"Promise.<other>()",
@@ -172,11 +173,13 @@ function walk(dir: string, out: string[]): void {
 }
 
 const files: string[] = [];
-try {
-	if (statSync(SRC).isDirectory()) walk(SRC, files);
-} catch {
-	console.error("check-no-raw-async: packages/ts/src not found");
-	process.exit(1);
+for (const src of SRCS) {
+	try {
+		if (statSync(src).isDirectory()) walk(src, files);
+	} catch {
+		console.error(`check-no-raw-async: ${relative(ROOT, src)} not found`);
+		process.exit(1);
+	}
 }
 
 let violations = 0;

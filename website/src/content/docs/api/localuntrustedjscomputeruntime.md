@@ -11,7 +11,7 @@ results only; bundle/input bytes and the Podman socket remain behind loadMateria
 ## Import
 
 ```ts
-import { localUntrustedJsComputeRuntime } from "@graphrefly/ts/executors/local-untrusted-js-compute";
+import { localUntrustedJsComputeRuntime } from "@graphrefly/ts-executors/local-untrusted-js-compute";
 ```
 
 ## Signature
@@ -46,4 +46,4 @@ This page was generated from source JSDoc, but the structured API tags are incom
 
 ## Source
 
-`packages/ts/src/executors/local-untrusted-js-compute.ts`
+`packages/ts-executors/src/local-untrusted-js-compute.ts`

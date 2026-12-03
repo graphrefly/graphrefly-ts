@@ -11,7 +11,7 @@ immediately before the host-private SPIRE/OpenBao attempt credential lifecycle.
 ## Import
 
 ```ts
-import { executeManagedCloudPostgresqlClaimWithAuthorizedAttemptCredential } from "@graphrefly/ts/executors/managed-cloud-postgresql";
+import { executeManagedCloudPostgresqlClaimWithAuthorizedAttemptCredential } from "@graphrefly/ts-executors/managed-cloud-postgresql";
 ```
 
 ## Signature
@@ -67,4 +67,4 @@ This page was generated from source JSDoc, but the structured API tags are incom
 
 ## Source
 
-`packages/ts/src/executors/managed-cloud-postgresql.ts`
+`packages/ts-executors/src/managed-cloud-postgresql.ts`

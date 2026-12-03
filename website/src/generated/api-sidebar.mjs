@@ -1409,6 +1409,18 @@ export const apiSidebar = [
 		"collapsed": true,
 		"items": [
 			{
+				"label": "createClickHouseTrustedQueryAdapterInput()",
+				"link": "/api/createclickhousetrustedqueryadapterinput"
+			},
+			{
+				"label": "createClickHouseTrustedQueryScenarioResultFromOutcome()",
+				"link": "/api/createclickhousetrustedqueryscenarioresultfromoutcome"
+			},
+			{
+				"label": "clickHouseTrustedQueryRuntime()",
+				"link": "/api/clickhousetrustedqueryruntime"
+			},
+			{
 				"label": "workItemDomainActionAdmissionProjector()",
 				"link": "/api/workitemdomainactionadmissionprojector"
 			},
@@ -1751,18 +1763,6 @@ export const apiSidebar = [
 			{
 				"label": "capabilityAdmissionProjector()",
 				"link": "/api/capabilityadmissionprojector"
-			},
-			{
-				"label": "createClickHouseTrustedQueryAdapterInput()",
-				"link": "/api/createclickhousetrustedqueryadapterinput"
-			},
-			{
-				"label": "createClickHouseTrustedQueryScenarioResultFromOutcome()",
-				"link": "/api/createclickhousetrustedqueryscenarioresultfromoutcome"
-			},
-			{
-				"label": "clickHouseTrustedQueryRuntime()",
-				"link": "/api/clickhousetrustedqueryruntime"
 			},
 			{
 				"label": "InjectedMeasureAdapter",
@@ -2429,6 +2429,52 @@ export const apiSidebar = [
 			{
 				"label": "isMemoryFragment()",
 				"link": "/api/ismemoryfragment"
+			}
+		]
+	},
+	{
+		"label": "Module Authoring",
+		"collapsed": true,
+		"items": [
+			{
+				"label": "driverErrorType()",
+				"link": "/api/drivererrortype"
+			},
+			{
+				"label": "moduleClosing()",
+				"link": "/api/moduleclosing"
+			},
+			{
+				"label": "sweepOnInputs()",
+				"link": "/api/sweeponinputs"
+			},
+			{
+				"label": "topologyFromRender()",
+				"link": "/api/topologyfromrender"
+			},
+			{
+				"label": "moduleWrite()",
+				"link": "/api/modulewrite"
+			},
+			{
+				"label": "endModuleWrites()",
+				"link": "/api/endmodulewrites"
+			},
+			{
+				"label": "ModuleCloseState",
+				"link": "/api/moduleclosestate"
+			},
+			{
+				"label": "syncModuleClose()",
+				"link": "/api/syncmoduleclose"
+			},
+			{
+				"label": "moduleName()",
+				"link": "/api/modulename"
+			},
+			{
+				"label": "canonicalTupleKey()",
+				"link": "/api/canonicaltuplekey"
 			}
 		]
 	},

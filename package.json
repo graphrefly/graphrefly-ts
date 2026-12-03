@@ -26,10 +26,10 @@
 		"docs:gen:missing": "pnpm --dir website docs:gen:missing",
 		"dashboard": "node ../graphrefly/dashboard/build.mjs",
 		"dashboard:check": "node ../graphrefly/dashboard/build.mjs --check",
-		"build": "pnpm --filter @graphrefly/ts build",
+		"build": "pnpm --filter @graphrefly/ts build && pnpm --filter @graphrefly/ts-executors build",
 		"build:local-untrusted-js-runner": "node scripts/build-local-untrusted-js-runner.mjs",
 		"build:local-untrusted-js-runner-image": "node scripts/build-local-untrusted-js-runner-image.mjs",
-		"test": "pnpm --filter @graphrefly/ts test",
+		"test": "pnpm --filter @graphrefly/ts test && pnpm --filter @graphrefly/ts-executors test",
 		"test:hermes": "pnpm run build && pnpm --filter @graphrefly/hermes-smoke test",
 		"test:ts": "pnpm --filter @graphrefly/ts test",
 		"probe:b49:ts": "tsx packages/ts/src/__bench__/b49-probe.ts",
@@ -37,11 +37,12 @@
 		"changeset": "changeset",
 		"version-packages": "changeset version && pnpm run build:local-untrusted-js-runner",
 		"release": "pnpm run build && changeset publish",
-		"lint": "biome check . && tsx scripts/check-no-raw-async.ts && tsx scripts/check-typecheck.ts && pnpm --filter @graphrefly/ts test:typecheck",
+		"lint": "biome check . && tsx scripts/check-no-raw-async.ts && tsx scripts/check-typecheck.ts && pnpm --filter @graphrefly/ts test:typecheck && pnpm --filter @graphrefly/ts-executors test:typecheck",
 		"lint:no-raw-async": "tsx scripts/check-no-raw-async.ts",
 		"lint:typecheck": "tsx scripts/check-typecheck.ts",
 		"lint:fix": "biome check --write .",
-		"format": "biome format --write ."
+		"format": "biome format --write .",
+		"test:executors": "pnpm --filter @graphrefly/ts-executors test"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.4.6",

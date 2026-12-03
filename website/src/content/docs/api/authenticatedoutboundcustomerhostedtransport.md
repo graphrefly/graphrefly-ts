@@ -10,7 +10,7 @@ Agent-initiated WSS adapter. URL, proxy, TLS and client-key material remain insi
 ## Import
 
 ```ts
-import { authenticatedOutboundCustomerHostedTransport } from "@graphrefly/ts/executors/customer-hosted-postgresql";
+import { authenticatedOutboundCustomerHostedTransport } from "@graphrefly/ts-executors/customer-hosted-postgresql";
 ```
 
 ## Signature
@@ -48,4 +48,4 @@ This page was generated from source JSDoc, but the structured API tags are incom
 
 ## Source
 
-`packages/ts/src/executors/customer-hosted-postgresql.ts`
+`packages/ts-executors/src/customer-hosted-postgresql.ts`

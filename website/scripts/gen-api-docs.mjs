@@ -10,6 +10,13 @@ const WEBSITE_DIR = path.resolve(new URL("..", import.meta.url).pathname);
 const REPO_DIR = path.resolve(WEBSITE_DIR, "..");
 const PACKAGE_DIR = path.join(REPO_DIR, "packages", "ts");
 const PACKAGE_NAME = "@graphrefly/ts";
+// The packages whose public subpaths get API pages: the graph core and, since graphrefly-ts:D209,
+// the bindings built on it.
+const EXECUTORS_PACKAGE_NAME = "@graphrefly/ts-executors";
+const PACKAGES = [
+	{ dir: PACKAGE_DIR, name: PACKAGE_NAME },
+	{ dir: path.join(REPO_DIR, "packages", "ts-executors"), name: EXECUTORS_PACKAGE_NAME },
+];
 const API_DIR = path.join(WEBSITE_DIR, "src", "content", "docs", "api");
 const GENERATED_DIR = path.join(WEBSITE_DIR, "src", "generated");
 const SIDEBAR_PATH = path.join(GENERATED_DIR, "api-sidebar.mjs");
@@ -67,23 +74,26 @@ function packageSubpathForEntry(entry) {
 	return `./${withoutSrc}`;
 }
 
-function importPathForSubpath(subpath) {
-	return subpath === "." ? PACKAGE_NAME : `${PACKAGE_NAME}/${subpath.slice(2)}`;
+function importPathForSubpath(subpath, packageName = PACKAGE_NAME) {
+	return subpath === "." ? packageName : `${packageName}/${subpath.slice(2)}`;
 }
 
 function discoverEntries() {
-	const tsupConfig = readText(path.join(PACKAGE_DIR, "tsup.config.ts"));
-	const packageJson = JSON.parse(readText(path.join(PACKAGE_DIR, "package.json")));
-	const exportedSubpaths = new Set(Object.keys(packageJson.exports ?? {}));
-	const entries = [...tsupConfig.matchAll(/["'](src\/[^"']+\.ts)["']/g)]
-		.map((match) => match[1])
-		.map((entry) => ({
-			entry,
-			filePath: path.join(PACKAGE_DIR, entry),
-			subpath: packageSubpathForEntry(entry),
-		}))
-		.filter((entry) => exportedSubpaths.has(entry.subpath));
-	return entries;
+	return PACKAGES.flatMap(({ dir, name }) => {
+		const tsupConfig = readText(path.join(dir, "tsup.config.ts"));
+		const packageJson = JSON.parse(readText(path.join(dir, "package.json")));
+		const exportedSubpaths = new Set(Object.keys(packageJson.exports ?? {}));
+		return [...tsupConfig.matchAll(/["'](src\/[^"']+\.ts)["']/g)]
+			.map((match) => match[1])
+			.map((entry) => ({
+				entry,
+				filePath: path.join(dir, entry),
+				subpath: packageSubpathForEntry(entry),
+				packageDir: dir,
+				packageName: name,
+			}))
+			.filter((entry) => exportedSubpaths.has(entry.subpath));
+	});
 }
 
 function hasExportModifier(node) {
@@ -394,8 +404,10 @@ function discoverDocumentedSymbols() {
 				...info,
 				doc: result.doc,
 				missingDocs: result.missing,
-				importPath: importPathForSubpath(entry.subpath),
+				importPath: importPathForSubpath(entry.subpath, entry.packageName),
 				subpath: entry.subpath,
+				packageDir: entry.packageDir,
+				packageName: entry.packageName,
 			});
 		}
 	}
@@ -427,6 +439,11 @@ function discoverDocumentedSymbols() {
 function categoryFor(info) {
 	const tagged = tagValues(info.doc, "category")[0];
 	if (tagged) return normalizeCategory(tagged);
+	if (info.packageName === EXECUTORS_PACKAGE_NAME) {
+		// Its bindings sit at the package top level; its solutions and testing keep their folder.
+		const top = info.subpath.slice(2).split("/")[0];
+		return top === "solutions" || top === "testing" ? top : "executors";
+	}
 	if (info.subpath !== ".") return info.subpath.slice(2).split("/")[0];
 	const sourcePath = path.relative(path.join(PACKAGE_DIR, "src"), info.filePath);
 	return sourcePath.split(path.sep)[0] ?? "other";

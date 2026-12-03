@@ -15,7 +15,7 @@ credentials, sockets, descriptors and handles remain outside Graph DATA and publ
 ## Import
 
 ```ts
-import { executeManagedCloudPostgresqlClaimWithAttemptCredential } from "@graphrefly/ts/executors/managed-cloud-postgresql";
+import { executeManagedCloudPostgresqlClaimWithAttemptCredential } from "@graphrefly/ts-executors/managed-cloud-postgresql";
 ```
 
 ## Signature
@@ -71,4 +71,4 @@ This page was generated from source JSDoc, but the structured API tags are incom
 
 ## Source
 
-`packages/ts/src/executors/managed-cloud-postgresql.ts`
+`packages/ts-executors/src/managed-cloud-postgresql.ts`

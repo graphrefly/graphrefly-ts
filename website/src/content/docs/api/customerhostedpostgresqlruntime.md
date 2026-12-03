@@ -10,7 +10,7 @@ Graph-visible cross-domain enrollment/session/cancel/settlement lifecycle.
 ## Import
 
 ```ts
-import { customerHostedPostgresqlRuntime } from "@graphrefly/ts/executors/customer-hosted-postgresql";
+import { customerHostedPostgresqlRuntime } from "@graphrefly/ts-executors/customer-hosted-postgresql";
 ```
 
 ## Signature
@@ -45,4 +45,4 @@ This page was generated from source JSDoc, but the structured API tags are incom
 
 ## Source
 
-`packages/ts/src/executors/customer-hosted-postgresql.ts`
+`packages/ts-executors/src/customer-hosted-postgresql.ts`

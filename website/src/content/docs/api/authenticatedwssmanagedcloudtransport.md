@@ -10,7 +10,7 @@ Concrete authenticated worker-initiated WSS JSON adapter with per-epoch duplicat
 ## Import
 
 ```ts
-import { authenticatedWssManagedCloudTransport } from "@graphrefly/ts/executors/managed-cloud-postgresql";
+import { authenticatedWssManagedCloudTransport } from "@graphrefly/ts-executors/managed-cloud-postgresql";
 ```
 
 ## Signature
@@ -45,4 +45,4 @@ This page was generated from source JSDoc, but the structured API tags are incom
 
 ## Source
 
-`packages/ts/src/executors/managed-cloud-postgresql.ts`
+`packages/ts-executors/src/managed-cloud-postgresql.ts`

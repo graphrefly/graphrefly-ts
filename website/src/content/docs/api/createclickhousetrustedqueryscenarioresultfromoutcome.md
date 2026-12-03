@@ -10,7 +10,7 @@ Maps one real executor outcome into the existing D610 scenario-result contract.
 ## Import
 
 ```ts
-import { createClickHouseTrustedQueryScenarioResultFromOutcome } from "@graphrefly/ts/solutions/clickhouse-trusted-query-evaluation";
+import { createClickHouseTrustedQueryScenarioResultFromOutcome } from "@graphrefly/ts-executors/solutions/clickhouse-trusted-query-evaluation";
 ```
 
 ## Signature
@@ -40,4 +40,4 @@ This page was generated from source JSDoc, but the structured API tags are incom
 
 ## Source
 
-`packages/ts/src/solutions/clickhouse-trusted-query-evaluation.ts`
+`packages/ts-executors/src/solutions/clickhouse-trusted-query-evaluation.ts`

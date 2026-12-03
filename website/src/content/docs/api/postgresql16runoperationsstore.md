@@ -10,7 +10,7 @@ Concrete PG16 adapter. Every mutation is a parameterized transaction with state/
 ## Import
 
 ```ts
-import { postgresql16RunOperationsStore } from "@graphrefly/ts/executors/postgresql-run-operations";
+import { postgresql16RunOperationsStore } from "@graphrefly/ts-executors/postgresql-run-operations";
 ```
 
 ## Signature
@@ -40,4 +40,4 @@ This page was generated from source JSDoc, but the structured API tags are incom
 
 ## Source
 
-`packages/ts/src/executors/postgresql-run-operations.ts`
+`packages/ts-executors/src/postgresql-run-operations.ts`

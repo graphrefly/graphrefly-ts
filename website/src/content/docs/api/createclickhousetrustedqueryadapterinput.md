@@ -10,7 +10,7 @@ Builds the exact, coordinate-only D419 adapter input for a pinned scenario.
 ## Import
 
 ```ts
-import { createClickHouseTrustedQueryAdapterInput } from "@graphrefly/ts/solutions/clickhouse-trusted-query-evaluation";
+import { createClickHouseTrustedQueryAdapterInput } from "@graphrefly/ts-executors/solutions/clickhouse-trusted-query-evaluation";
 ```
 
 ## Signature
@@ -40,4 +40,4 @@ This page was generated from source JSDoc, but the structured API tags are incom
 
 ## Source
 
-`packages/ts/src/solutions/clickhouse-trusted-query-evaluation.ts`
+`packages/ts-executors/src/solutions/clickhouse-trusted-query-evaluation.ts`

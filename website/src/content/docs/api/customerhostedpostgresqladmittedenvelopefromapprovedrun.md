@@ -10,7 +10,7 @@ Builds a queue envelope only from D419's approved request plus its exact ready i
 ## Import
 
 ```ts
-import { customerHostedPostgresqlAdmittedEnvelopeFromApprovedRun } from "@graphrefly/ts/executors/customer-hosted-postgresql";
+import { customerHostedPostgresqlAdmittedEnvelopeFromApprovedRun } from "@graphrefly/ts-executors/customer-hosted-postgresql";
 ```
 
 ## Signature
@@ -48,4 +48,4 @@ This page was generated from source JSDoc, but the structured API tags are incom
 
 ## Source
 
-`packages/ts/src/executors/customer-hosted-postgresql.ts`
+`packages/ts-executors/src/customer-hosted-postgresql.ts`

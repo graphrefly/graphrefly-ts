@@ -10,7 +10,7 @@ Executes only exact ordinary-D419 admissions through a host-private capability.
 ## Import
 
 ```ts
-import { clickHouseTrustedQueryRuntime } from "@graphrefly/ts/solutions/clickhouse-trusted-query-evaluation";
+import { clickHouseTrustedQueryRuntime } from "@graphrefly/ts-executors/solutions/clickhouse-trusted-query-evaluation";
 ```
 
 ## Signature
@@ -45,4 +45,4 @@ This page was generated from source JSDoc, but the structured API tags are incom
 
 ## Source
 
-`packages/ts/src/solutions/clickhouse-trusted-query-evaluation.ts`
+`packages/ts-executors/src/solutions/clickhouse-trusted-query-evaluation.ts`

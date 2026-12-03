@@ -10,7 +10,7 @@ Concrete PostgreSQL-16 adapter: every lifecycle mutation is one parameterized tr
 ## Import
 
 ```ts
-import { postgresql16ManagedCloudControlStore } from "@graphrefly/ts/executors/managed-cloud-postgresql";
+import { postgresql16ManagedCloudControlStore } from "@graphrefly/ts-executors/managed-cloud-postgresql";
 ```
 
 ## Signature
@@ -40,4 +40,4 @@ This page was generated from source JSDoc, but the structured API tags are incom
 
 ## Source
 
-`packages/ts/src/executors/managed-cloud-postgresql.ts`
+`packages/ts-executors/src/managed-cloud-postgresql.ts`
