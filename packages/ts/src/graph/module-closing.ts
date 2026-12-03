@@ -113,7 +113,7 @@ const writesEnded = new WeakSet<object>();
  * Ends a module's own writes: from now on `moduleWrite(group)` drops every write, also while a
  * refused release keeps the group's states open. A close calls it when it reaches the release, so
  * work that outlives the close (a reply past its bound) writes nothing after `dispose()` settled.
- * For module authors: exported from `@graphrefly/ts/module-authoring` (graphrefly-ts:D209).
+ * @internal
  */
 export function endModuleWrites(group: object): void {
 	writesEnded.add(group);
