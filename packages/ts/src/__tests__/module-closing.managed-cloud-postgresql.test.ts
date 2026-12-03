@@ -99,6 +99,8 @@ async function build(opts: BuildOptions = {}): Promise<Built> {
 	const postures = g.node<ManagedCloudPostgresqlReadiness>([], null, { name: "postures" });
 	const admitted = g.node<ToolProviderAdapterRunRequested>([], null, { name: "admitted" });
 	const runtime = managedCloudPostgresqlRuntime(g, {
+		expirySweeps: [],
+		cancellationRedeliveries: [],
 		inputs: (opts.firstInput ?? inputs) as never,
 		manifests: [manifests],
 		readiness: [postures],

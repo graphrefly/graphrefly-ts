@@ -1086,23 +1086,31 @@ export interface ManagedCloudPostgresqlRuntimeOptions {
 	 * Each DATA on one of these starts an expiry sweep (graphrefly-ts:D207): the store expires every
 	 * lease past its time, in the whole table, and the runtime records each fact it returns, each
 	 * checked on its own (graphrefly-ts:D199 (2), (3)); an invalid fact writes a
-	 * `managed-cloud-expiry-evidence-invalid` issue, and a store call that fails a
-	 * `managed-cloud-expiry-driver-failed` one. The caller picks the cadence, e.g. an `interval(ms)`
-	 * node on the graph's timers or a store event. At most one sweep runs at a time: DATA while it
-	 * runs ask for one more once it ends, however many arrive. An input that holds a value when the
-	 * runtime subscribes starts one sweep then. With none, the runtime sweeps nothing.
+	 * `managed-cloud-expiry-evidence-invalid` issue, and a store call that fails or a reply that is
+	 * not an array a `managed-cloud-expiry-driver-failed` one. The caller picks the cadence, e.g. an
+	 * `interval(ms)` node on the graph's timers or a store event. At most one sweep runs at a time:
+	 * DATA while it runs ask for one more once it ends, however many arrive; once closing has begun
+	 * none starts, and the one asked for is dropped. An input that holds a value when the runtime
+	 * subscribes starts one sweep then. An input's COMPLETE or ERROR ends nothing, as for the
+	 * runtime's other inputs. Required: with no input nothing sweeps here, so an expired lease stays
+	 * claimed until some runtime on the same store sweeps; an empty array says the sweep runs
+	 * elsewhere.
 	 */
-	readonly expirySweeps?: readonly Node<unknown>[];
+	readonly expirySweeps: readonly Node<unknown>[];
 	/**
 	 * Each DATA on one of these starts a cancellation redelivery (graphrefly-ts:D207): the runtime
 	 * sends again every cancellation the store holds as persisted and not acknowledged, read from the
 	 * store, so the next runtime on the same store sends one persisted but never sent
-	 * (graphrefly-ts:D199 (4)); one its transport cannot send writes a
-	 * `managed-cloud-cancellation-redelivery-unsent` issue and stays pending, and a store read that
-	 * fails writes a `managed-cloud-redelivery-driver-failed` one. Run like the expiry sweep, on its
-	 * own: at most one at a time, DATA while it runs asking for one more once it ends.
+	 * (graphrefly-ts:D199 (4)). One with invalid pins writes a `managed-cloud-cancellation-invalid`
+	 * issue, one its transport cannot send writes a `managed-cloud-cancellation-redelivery-unsent`
+	 * issue and stays pending, and a store read that fails or a reply that is not an array writes a
+	 * `managed-cloud-redelivery-driver-failed` one; once closing has begun nothing is sent
+	 * (graphrefly-ts:D195 (4)). Run like the expiry sweep, on its own: at most one at a time, DATA
+	 * while it runs asking for one more once it ends. Required: with no input a cancellation
+	 * persisted but never sent is not resent from here; an empty array says redelivery runs
+	 * elsewhere.
 	 */
-	readonly cancellationRedeliveries?: readonly Node<unknown>[];
+	readonly cancellationRedeliveries: readonly Node<unknown>[];
 	readonly store: ManagedCloudPostgresqlControlStoreDriver;
 	readonly transport: ManagedCloudPostgresqlTransportDriver;
 	readonly authorizationRecheck: ManagedCloudPostgresqlAuthorizationRecheckDriver;
@@ -1994,7 +2002,7 @@ export function managedCloudPostgresqlRuntime(
 	);
 	sweepOnInputs(
 		closing,
-		opts.cancellationRedeliveries ?? [],
+		opts.cancellationRedeliveries,
 		redeliver,
 		failed("managed-cloud-redelivery-driver-failed"),
 	);

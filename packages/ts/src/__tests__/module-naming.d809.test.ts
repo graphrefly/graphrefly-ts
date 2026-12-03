@@ -570,6 +570,7 @@ const constructors: [string, Build][] = [
 		"customerHostedPostgresqlRuntime",
 		(g, input, suppliedName) =>
 			customerHostedPostgresqlRuntime(g, {
+				expirySweepNodes: [],
 				inputs: input("inputs"),
 				approvedRunRequestNodes: [],
 				releaseNodes: [],
@@ -754,6 +755,8 @@ const constructors: [string, Build][] = [
 		"managedCloudPostgresqlRuntime",
 		(g, input, suppliedName) =>
 			managedCloudPostgresqlRuntime(g, {
+				expirySweeps: [],
+				cancellationRedeliveries: [],
 				admittedRunRequests: [],
 				inputs: input("inputs"),
 				manifests: [],

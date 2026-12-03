@@ -1028,6 +1028,8 @@ describe("re-review repairs", () => {
 		const g = graph();
 		let failStart: (error: unknown) => void = () => {};
 		const runtime = managedCloudPostgresqlRuntime(g, {
+			expirySweeps: [],
+			cancellationRedeliveries: [],
 			inputs: g.node([], null, { name: "inputs" }) as never,
 			admittedRunRequests: [g.node([], null, { name: "admitted" }) as never],
 			manifests: [g.node([], null, { name: "manifests" }) as never],
@@ -1071,6 +1073,7 @@ describe("re-review repairs", () => {
 		const g = graph();
 		let failStart: (error: unknown) => void = () => {};
 		const runtime = customerHostedPostgresqlRuntime(g, {
+			expirySweepNodes: [],
 			inputs: g.node([], null, { name: "inputs" }) as never,
 			approvedRunRequestNodes: [],
 			releaseNodes: [],
@@ -1115,6 +1118,7 @@ describe("re-review repairs", () => {
 	it("a holder's write to a released module's ended state is still refused", async () => {
 		const g = graph();
 		const runtime = customerHostedPostgresqlRuntime(g, {
+			expirySweepNodes: [],
 			inputs: g.node([], null, { name: "inputs" }) as never,
 			approvedRunRequestNodes: [],
 			releaseNodes: [],

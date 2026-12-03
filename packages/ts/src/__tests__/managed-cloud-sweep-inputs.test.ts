@@ -218,6 +218,42 @@ describe("managed-cloud: the expiry sweep input (graphrefly-ts:D207)", () => {
 		expect(store.calls).toContain("close");
 	});
 
+	it("a sweep asked for during the one running is dropped once closing has begun", async () => {
+		const store = new SweepStore();
+		const f = started(store);
+		await settle();
+		store.holdExpire = true;
+		f.sweep();
+		await settle();
+		// Asks for one more sweep after the one running.
+		f.sweep();
+		await settle();
+		const disposing = f.runtime.dispose();
+		store.heldExpire.shift()?.();
+		await disposing;
+		await settle();
+		expect(store.expires).toBe(1);
+	});
+
+	it("a sweep still running at the close's bound: the close stops waiting and rejects, naming the in-flight wait", async () => {
+		const store = new SweepStore();
+		const f = started(store);
+		await settle();
+		store.holdExpire = true;
+		f.sweep();
+		await settle();
+		await expect(f.runtime.dispose()).rejects.toMatchObject({
+			name: "DisposeTimedOutError",
+			timedOutSteps: ["in-flight work"],
+		});
+		expect(f.issues.map((i) => i.code)).toEqual(["dispose-timed-out"]);
+		expect(store.calls).toContain("close");
+		// The store's late reply writes nothing.
+		store.heldExpire.shift()?.();
+		await settle();
+		expect(f.facts).toEqual([]);
+	});
+
 	it("an input that holds a value when the runtime subscribes starts one sweep then", async () => {
 		const store = new SweepStore();
 		const f = started(store, 1);
@@ -282,6 +318,30 @@ describe("managed-cloud: the cancellation redelivery input (graphrefly-ts:D207)"
 		await settle();
 		expect(store.reads).toBe(2);
 		await f.runtime.dispose();
+	});
+
+	it("a redelivery running when closing begins sends nothing once its store read returns (D195 (4))", async () => {
+		class HeldPending extends SweepStore {
+			held: (() => void)[] = [];
+			override async pendingCancellations(nowMs?: number) {
+				await new Promise<void>((r) => {
+					this.held.push(r);
+				});
+				return super.pendingCancellations(nowMs);
+			}
+		}
+		const store = new HeldPending();
+		store.pending.set("cancel:1", cancellation);
+		const f = started(store);
+		await settle();
+		f.redeliver();
+		await settle();
+		const disposing = f.runtime.dispose();
+		await settle();
+		store.held.shift()?.();
+		await disposing;
+		expect(f.transport.sent).toEqual([]);
+		expect(f.issues).toEqual([]);
 	});
 
 	it("a redelivery whose store read fails writes an issue", async () => {

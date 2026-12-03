@@ -598,6 +598,7 @@ describe("D606 customer-hosted PostgreSQL", () => {
 		};
 		const verifyEnrollment = vi.fn(() => true);
 		const runtime = customerHostedPostgresqlRuntime(g, {
+			expirySweepNodes: [],
 			inputs,
 			approvedRunRequestNodes: [approvedRuns],
 			releaseNodes: [releases],
@@ -901,6 +902,7 @@ describe("phase 4 review repairs", () => {
 			},
 		};
 		const runtime = customerHostedPostgresqlRuntime(g, {
+			expirySweepNodes: [],
 			inputs,
 			approvedRunRequestNodes: [approvedRuns],
 			releaseNodes: [releases],

@@ -388,6 +388,8 @@ describe("D195 (4): sends stop when closing begins; committed results are record
 			const transport = new Transport();
 			const allow = allowAuthorizationRecheckDriver();
 			const runtime = managedCloudPostgresqlRuntime(g, {
+				expirySweeps: [],
+				cancellationRedeliveries: [],
 				inputs: inputs as never,
 				admittedRunRequests: [admitted],
 				manifests: [manifests],

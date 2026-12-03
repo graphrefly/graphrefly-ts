@@ -91,6 +91,8 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 		const store = new Store();
 		const transport = new Transport();
 		const runtime = managedCloudPostgresqlRuntime(g, {
+			expirySweeps: [],
+			cancellationRedeliveries: [],
 			inputs: inputs as never,
 			admittedRunRequests: [admitted],
 			manifests: [manifests],
@@ -209,6 +211,8 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 			},
 		};
 		const runtime = managedCloudPostgresqlRuntime(g, {
+			expirySweeps: [],
+			cancellationRedeliveries: [],
 			inputs: inputs as never,
 			admittedRunRequests: [admitted],
 			manifests: [manifests],
@@ -259,6 +263,8 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 		const store = new Store();
 		const transport = new Transport();
 		const runtime = managedCloudPostgresqlRuntime(g, {
+			expirySweeps: [],
+			cancellationRedeliveries: [],
 			inputs: inputs as never,
 			admittedRunRequests: [admitted],
 			manifests: [manifests],
@@ -314,6 +320,8 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 		const store = new Store();
 		const transport = new Transport();
 		const runtime = managedCloudPostgresqlRuntime(g, {
+			expirySweeps: [],
+			cancellationRedeliveries: [],
 			inputs: inputs as never,
 			admittedRunRequests: [admitted],
 			manifests: [manifests],
@@ -796,6 +804,7 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 		const store = new Store();
 		const transport = new Transport();
 		const runtime = managedCloudPostgresqlRuntime(g, {
+			expirySweeps: [],
 			inputs: inputs as never,
 			admittedRunRequests: [admitted],
 			manifests: [manifests],
@@ -2001,6 +2010,8 @@ describe("managed-cloud PostgreSQL control plane (D605)", () => {
 			const store = new Store();
 			const transport = new Transport();
 			const runtime = managedCloudPostgresqlRuntime(g, {
+				expirySweeps: [],
+				cancellationRedeliveries: [],
 				inputs: inputs as never,
 				admittedRunRequests: [admitted],
 				manifests: [manifests],
@@ -2597,6 +2608,7 @@ async function activeRuntime(store = new Store()) {
 	const postures = g.node<ManagedCloudPostgresqlReadiness>([], null);
 	const transport = new Transport();
 	const runtime = managedCloudPostgresqlRuntime(g, {
+		cancellationRedeliveries: [],
 		inputs: inputs as never,
 		admittedRunRequests: [admitted],
 		manifests: [manifests],
@@ -2665,6 +2677,8 @@ describe("phase 4 review repairs", () => {
 		const postures = g.node<ManagedCloudPostgresqlReadiness>([], null);
 		const transport = new Transport();
 		const runtime = managedCloudPostgresqlRuntime(g, {
+			expirySweeps: [],
+			cancellationRedeliveries: [],
 			inputs: inputs as never,
 			admittedRunRequests: [admitted],
 			manifests: [manifests],
@@ -2753,6 +2767,8 @@ describe("phase 4 review repairs", () => {
 		let failStart: (error: unknown) => void = () => {};
 		const closes: string[] = [];
 		const runtime = managedCloudPostgresqlRuntime(g, {
+			expirySweeps: [],
+			cancellationRedeliveries: [],
 			inputs: g.node([], null, { name: "inputs" }) as never,
 			admittedRunRequests: [g.node([], null, { name: "admitted" }) as never],
 			manifests: [g.node([], null, { name: "manifests" }) as never],
@@ -2819,6 +2835,8 @@ describe("phase 4 review repairs", () => {
 		}
 		const g = graph();
 		const runtime = managedCloudPostgresqlRuntime(g, {
+			expirySweeps: [],
+			cancellationRedeliveries: [],
 			inputs: g.node([], null) as never,
 			admittedRunRequests: [g.node([], null) as never],
 			manifests: [g.node([], null) as never],
@@ -2855,6 +2873,8 @@ describe("phase 4 review repairs", () => {
 		const store = new Store();
 		const g = graph();
 		const runtime = managedCloudPostgresqlRuntime(g, {
+			expirySweeps: [],
+			cancellationRedeliveries: [],
 			inputs: g.node([], null) as never,
 			admittedRunRequests: [g.node([], null) as never],
 			manifests: [g.node([], null) as never],
@@ -2879,6 +2899,8 @@ describe("phase 4 review repairs", () => {
 		const store = new Store();
 		const g = graph();
 		const runtime = managedCloudPostgresqlRuntime(g, {
+			expirySweeps: [],
+			cancellationRedeliveries: [],
 			inputs: g.node([], null) as never,
 			admittedRunRequests: [g.node([], null) as never],
 			manifests: [g.node([], null) as never],
@@ -2989,6 +3011,8 @@ describe("phase 4 review repairs, re-entrant dispose", () => {
 			},
 		});
 		runtime = managedCloudPostgresqlRuntime(g, {
+			expirySweeps: [],
+			cancellationRedeliveries: [],
 			inputs: inputs as never,
 			admittedRunRequests: [g.node([], null, { name: "admitted" }) as never],
 			manifests: [g.node([], null, { name: "manifests" }) as never],
@@ -3027,6 +3051,8 @@ describe("phase 4 review repairs, re-entrant dispose", () => {
 			},
 		});
 		const runtime = managedCloudPostgresqlRuntime(g, {
+			expirySweeps: [],
+			cancellationRedeliveries: [],
 			inputs: inputs as never,
 			admittedRunRequests: [g.node([], null, { name: "admitted" }) as never],
 			manifests: [g.node([], null, { name: "manifests" }) as never],
@@ -3059,6 +3085,8 @@ describe("phase 4 review repairs, re-entrant dispose", () => {
 		const store = new Store();
 		const transport = new Transport();
 		const runtime = managedCloudPostgresqlRuntime(g, {
+			expirySweeps: [],
+			cancellationRedeliveries: [],
 			inputs: inputs as never,
 			admittedRunRequests: [admitted],
 			manifests: [manifests],
@@ -3099,6 +3127,8 @@ describe("phase 4 review repairs, re-entrant dispose", () => {
 		const store = new Store();
 		const transport = new Transport();
 		const runtime = managedCloudPostgresqlRuntime(g, {
+			expirySweeps: [],
+			cancellationRedeliveries: [],
 			inputs: inputs as never,
 			admittedRunRequests: [admitted],
 			manifests: [manifests],

@@ -711,15 +711,19 @@ export interface CustomerHostedPostgresqlRuntimeOptions {
 	/**
 	 * Each DATA on one of these starts an expiry sweep (graphrefly-ts:D207): the store expires every
 	 * lease past its time, in the whole table, and the runtime records each fact it returns, each
-	 * checked on its own (graphrefly-ts:D199 (2), (3)), and stops the worker when a lease it holds
-	 * expired. An invalid fact writes a `customer-hosted-expiry-evidence-invalid` issue, and a store
-	 * call or worker stop that fails a `customer-hosted-expiry-driver-failed` one. The caller picks
-	 * the cadence, e.g. an `interval(ms)` node on the graph's timers or a store event. At most one
-	 * sweep runs at a time: DATA while it runs ask for one more once it ends, however many arrive.
-	 * An input that holds a value when the runtime subscribes starts one sweep then. With none, the
-	 * runtime sweeps nothing.
+	 * checked on its own (graphrefly-ts:D199 (2), (3)), and, unless closing has begun, stops the
+	 * worker when a lease it holds expired. An invalid fact writes a
+	 * `customer-hosted-expiry-evidence-invalid` issue, and a store call that fails, a reply that is
+	 * not an array or a worker stop that fails a `customer-hosted-expiry-driver-failed` one. The
+	 * caller picks the cadence, e.g. an `interval(ms)` node on the graph's timers or a store event.
+	 * At most one sweep runs at a time: DATA while it runs ask for one more once it ends, however
+	 * many arrive; once closing has begun none starts, and the one asked for is dropped. An input
+	 * that holds a value when the runtime subscribes starts one sweep then. An input's COMPLETE or
+	 * ERROR ends nothing, as for the runtime's other inputs. Required: with no input nothing sweeps
+	 * here, so an expired lease stays claimed until some runtime on the same store sweeps; an empty
+	 * array says the sweep runs elsewhere.
 	 */
-	readonly expirySweepNodes?: readonly Node<unknown>[];
+	readonly expirySweepNodes: readonly Node<unknown>[];
 	readonly store: CustomerHostedPostgresqlControlStoreDriver;
 	readonly transport: CustomerHostedPostgresqlTransportDriver;
 	readonly trust: CustomerHostedPostgresqlTrustVerifier;
@@ -1284,7 +1288,7 @@ export function customerHostedPostgresqlRuntime(
 	// for, none started once closing has begun.
 	sweepOnInputs(
 		closing,
-		opts.expirySweepNodes ?? [],
+		opts.expirySweepNodes,
 		expire,
 		failed("customer-hosted-expiry-driver-failed"),
 	);
