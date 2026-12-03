@@ -59,6 +59,8 @@ async function build(
 	opts: BuildOptions & {
 		/** The host call starts the module's close itself, then throws. */
 		disposeThenThrow?: boolean;
+		/** The host call rejects with this error. */
+		hostError?: () => unknown;
 	} = {},
 ): Promise<ClickHouseBuilt> {
 	const g = graph();
@@ -98,6 +100,7 @@ async function build(
 		capability: {
 			execute() {
 				calls.push("capability.execute");
+				if (opts.hostError !== undefined) return Promise.reject(opts.hostError());
 				if (opts.disposeThenThrow) {
 					hostDisposing = Promise.resolve(runtime.dispose());
 					throw Object.assign(new Error("host lost"), { name: "HostLostError" });
@@ -222,4 +225,27 @@ it("clickhouse-trusted-query-evaluation: a host error once the close aborted the
 			metadata: expect.objectContaining({ errorType: "HostLostError" }),
 		}),
 	]);
+});
+
+it("clickhouse-trusted-query-evaluation: a host error whose properties cannot be read is classified capability-unavailable, once (EXECUTOR-CLOSE-FOLLOW-UPS-3-TS)", async () => {
+	const hostile = () => {
+		const error = new Error("hostile");
+		for (const key of ["kind", "message"])
+			Object.defineProperty(error, key, {
+				get() {
+					throw new Error("unreadable");
+				},
+			});
+		return error;
+	};
+	const built = await build({ hostError: hostile });
+	built.admit();
+	await settle();
+	expect(built.outcomes).toEqual([
+		expect.objectContaining({
+			kind: "failure",
+			error: expect.objectContaining({ code: "clickhouse-trusted-query-capability-unavailable" }),
+		}),
+	]);
+	await built.dispose();
 });
