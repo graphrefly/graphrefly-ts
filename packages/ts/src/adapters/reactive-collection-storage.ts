@@ -478,8 +478,14 @@ export function persistReactiveCollection<T, K extends PersistableKind>(
 			enqueue({ phase: "flush", done, run: () => undefined });
 		},
 		snapshot(done?: (status: ReactiveCollectionPersistenceStatus) => void): void {
-			if (disposed || disposeRequested) {
+			if (disposed) {
 				callDone(done);
+				return;
+			}
+			// A control called once dispose was requested runs nothing and is done when the dispose
+			// ends (graphrefly-ts:D205 (3)).
+			if (disposeRequested) {
+				if (done !== undefined) disposeDones.push(done);
 				return;
 			}
 			enqueueSnapshot(done);

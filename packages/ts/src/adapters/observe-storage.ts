@@ -60,10 +60,12 @@ export interface ObserveSinkHandle {
 	flush(done?: ObserveSinkDone): void;
 	rollback(done?: ObserveSinkDone): void;
 	/**
-	 * Ends the sink once every write queued before it has settled and the sink's own dispose has
-	 * settled, then calls done. It has no time bound (graphrefly-ts:D201 (3)): it waits for the pending
-	 * writes rather than drop them, so a write or a sink dispose that never settles leaves it
-	 * pending and done uncalled. A caller that needs a limit puts its own timer around it.
+	 * Stops observing, then waits for every write queued before it and for the sink's own dispose,
+	 * and calls done (graphrefly-ts:D205). It waits at most disposeBoundMs (5 s by default): when
+	 * that bound expires it stops waiting, calls onError with phase dispose (an error naming how
+	 * many unfinished writes it abandoned), and calls every done still waiting. A second dispose
+	 * joins the first, and a flush or rollback called once dispose was requested runs nothing and is
+	 * done when the dispose ends.
 	 */
 	dispose(done?: ObserveSinkDone): void;
 }
@@ -91,10 +93,12 @@ export interface ObserveEventLogHandle extends ObserveSinkHandle {
 	flush(done?: ObserveSinkDone): void;
 	rollback(done?: ObserveSinkDone): void;
 	/**
-	 * Ends the sink once every write queued before it has settled and the sink's own dispose has
-	 * settled, then calls done. It has no time bound (graphrefly-ts:D201 (3)): it waits for the pending
-	 * writes rather than drop them, so a write or a sink dispose that never settles leaves it
-	 * pending and done uncalled. A caller that needs a limit puts its own timer around it.
+	 * Stops observing, then waits for every write queued before it and for the sink's own dispose,
+	 * and calls done (graphrefly-ts:D205). It waits at most disposeBoundMs (5 s by default): when
+	 * that bound expires it stops waiting, calls onError with phase dispose (an error naming how
+	 * many unfinished writes it abandoned), and calls every done still waiting. A second dispose
+	 * joins the first, and a flush or rollback called once dispose was requested runs nothing and is
+	 * done when the dispose ends.
 	 */
 	dispose(done?: ObserveSinkDone): void;
 }

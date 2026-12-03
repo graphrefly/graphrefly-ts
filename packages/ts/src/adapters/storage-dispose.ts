@@ -27,7 +27,7 @@ export function storageDisposeExpiredMessage(
 	boundMs: number,
 	abandonedWrites: number,
 ): string {
-	return `${name}: dispose did not end within ${boundMs} ms; ${abandonedWrites} queued write(s) abandoned.`;
+	return `${name}: dispose did not end within ${boundMs} ms; ${abandonedWrites} unfinished write(s) abandoned (the one running and those queued).`;
 }
 
 /**

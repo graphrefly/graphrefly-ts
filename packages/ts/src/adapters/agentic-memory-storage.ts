@@ -696,7 +696,13 @@ export function persistAgenticMemoryRecords<
 
 	function chainThenable(item: QueueItem, value: unknown): boolean {
 		if ((typeof value !== "object" && typeof value !== "function") || value === null) return false;
-		const then = (value as { then?: unknown }).then;
+		let then: unknown;
+		try {
+			then = (value as { then?: unknown }).then;
+		} catch (caught) {
+			fail(item, caught);
+			return true;
+		}
 		if (typeof then !== "function") return false;
 		let settled = false;
 		const settle = (next: () => void) => {
@@ -833,8 +839,14 @@ export function persistAgenticMemoryRecords<
 			enqueue({ phase: "flush", done, run: () => undefined });
 		},
 		snapshot(done?: (status: AgenticMemoryRecordsPersistenceStatus) => void): void {
-			if (disposed || disposeRequested) {
+			if (disposed) {
 				callDone(done);
+				return;
+			}
+			// A control called once dispose was requested runs nothing and is done when the dispose
+			// ends (graphrefly-ts:D205 (3)).
+			if (disposeRequested) {
+				if (done !== undefined) disposeDones.push(done);
 				return;
 			}
 			enqueueSnapshot(done);

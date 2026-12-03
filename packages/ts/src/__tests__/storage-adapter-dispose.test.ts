@@ -7,7 +7,11 @@
  */
 import { describe, expect, it } from "vitest";
 import { persistAgenticMemoryRecords } from "../adapters/agentic-memory-storage.js";
-import { attachObserveSink, type ObserveSinkErrorContext } from "../adapters/observe-storage.js";
+import {
+	attachObserveEventLog,
+	attachObserveSink,
+	type ObserveSinkErrorContext,
+} from "../adapters/observe-storage.js";
 import {
 	type AgenticMemoryRecord,
 	graph,
@@ -67,6 +71,7 @@ interface Adapter {
 			readonly cache?: { phase: string; message: string; abandonedWrites?: number } | null;
 		};
 		flush(done?: (status: Status) => void): void;
+		snapshot(done?: (status: Status) => void): void;
 		dispose(done?: (status: Status) => void): void;
 	};
 }
@@ -86,17 +91,45 @@ const memoryRecord = (id: string): AgenticMemoryRecord<{ readonly text: string }
 	},
 });
 
-const adapters: ReadonlyArray<readonly [string, (disposeBoundMs?: number) => Adapter]> = [
+/** A key-value store whose set waits until released. */
+function heldKv() {
+	const inner = memoryKv<unknown>();
+	const releases: Array<() => void> = [];
+	return {
+		store: {
+			...inner,
+			get: inner.get.bind(inner),
+			delete: inner.delete.bind(inner),
+			list: inner.list.bind(inner),
+			set(key: string, value: unknown) {
+				return new Promise<void>((resolve) => {
+					releases.push(() => resolve(inner.set(key, value) as never));
+				});
+			},
+		},
+		async releaseNext() {
+			for (let k = 0; k < 50 && releases.length === 0; k += 1) await turns(1);
+			releases.shift()?.();
+		},
+	};
+}
+
+type Build = (
+	disposeBoundMs?: number,
+	snapshotStore?: ReturnType<typeof memoryKv<unknown>>,
+) => Adapter;
+
+const adapters: ReadonlyArray<readonly [string, Build]> = [
 	[
 		"reactive-collection",
-		(disposeBoundMs) => {
+		(disposeBoundMs, snapshotStore) => {
 			const g = graph();
 			const held = heldAppendLog();
 			const list = reactiveList<number>(g, [], { name: "list" });
 			const persistence = persistReactiveCollection(g, list, {
 				kind: "reactiveList",
 				name: "list/persistence",
-				snapshotStore: memoryKv<unknown>(),
+				snapshotStore: snapshotStore ?? memoryKv<unknown>(),
 				changeLog: held.log as never,
 				snapshotOnAttach: false,
 				...(disposeBoundMs === undefined ? {} : { disposeBoundMs }),
@@ -106,7 +139,7 @@ const adapters: ReadonlyArray<readonly [string, (disposeBoundMs?: number) => Ada
 	],
 	[
 		"agentic-memory",
-		(disposeBoundMs) => {
+		(disposeBoundMs, snapshotStore) => {
 			const g = graph();
 			const held = heldAppendLog();
 			const records = g.state<readonly AgenticMemoryRecord<{ readonly text: string }>[]>([], {
@@ -114,7 +147,7 @@ const adapters: ReadonlyArray<readonly [string, (disposeBoundMs?: number) => Ada
 			});
 			const persistence = persistAgenticMemoryRecords(g, records, {
 				name: "records/persistence",
-				snapshotStore: memoryKv<unknown>(),
+				snapshotStore: snapshotStore ?? memoryKv<unknown>(),
 				changeLog: held.log as never,
 				snapshotOnAttach: false,
 				...(disposeBoundMs === undefined ? {} : { disposeBoundMs }),
@@ -172,11 +205,12 @@ for (const [label, build] of adapters) {
 			const order: string[] = [];
 			persistence.dispose(() => order.push("dispose"));
 			persistence.flush((status) => order.push(`flush:${status.state}`));
+			persistence.snapshot((status) => order.push(`snapshot:${status.state}`));
 			await turns();
 			expect(order).toEqual([]);
 			await held.releaseNext();
 			await turns();
-			expect(order.sort()).toEqual(["dispose", "flush:disposed"]);
+			expect(order.sort()).toEqual(["dispose", "flush:disposed", "snapshot:disposed"]);
 		});
 
 		it("an expired bound stops waiting: error fact naming the abandoned writes, status disposed, every done called (D205 (2))", async () => {
@@ -197,6 +231,20 @@ for (const [label, build] of adapters) {
 			await turns();
 			expect(persistence.status.cache?.state).toBe("disposed");
 			expect(seen).toHaveLength(1);
+		});
+
+		it("a running snapshot with its own done, settling after the bound expired, calls that done once (D205 (2))", async () => {
+			const kv = heldKv();
+			const { persistence } = build(30, kv.store as never);
+			const snapshots: string[] = [];
+			persistence.snapshot((status) => snapshots.push(status.state));
+			persistence.dispose();
+			await sleep(150);
+			expect(snapshots).toEqual(["disposed"]);
+			expect(persistence.error.cache).toMatchObject({ phase: "dispose", abandonedWrites: 1 });
+			await kv.releaseNext();
+			await turns();
+			expect(snapshots).toEqual(["disposed"]);
 		});
 
 		it("refuses a dispose bound that is not a non-negative finite number", () => {
@@ -273,6 +321,34 @@ describe("observe storage adapter: dispose (graphrefly-ts:D205)", () => {
 	it("refuses a dispose bound that is not a non-negative finite number", () => {
 		expect(() => buildObserve(-1)).toThrow(RangeError);
 	});
+
+	it("the event log passes its dispose bound to the sink (D205 (2))", async () => {
+		const g = graph();
+		const source = g.node<number>([], null, { name: "source" });
+		const errors: string[] = [];
+		const handle = attachObserveEventLog(
+			g,
+			{
+				append: () => new Promise(() => {}),
+				read: () => Promise.resolve([]),
+				truncateAfter: () => Promise.resolve(),
+				size: () => Promise.resolve(0),
+			} as never,
+			{
+				ids: ["source"],
+				map: (event) => (event.msgs.some((msg) => msg[0] === "DATA") ? { at: 1 } : undefined),
+				onError: (_error, ctx) => errors.push(ctx.phase),
+				disposeBoundMs: 30,
+			},
+		);
+		source.set(1);
+		await turns();
+		const seen: string[] = [];
+		handle.dispose(() => seen.push("dispose"));
+		await sleep(150);
+		expect(seen).toEqual(["dispose"]);
+		expect(errors).toEqual(["dispose"]);
+	});
 });
 
 describe("storage adapter dispose bound runs on the graph's timers (graphrefly-ts:D205 (2), D197)", () => {
@@ -312,5 +388,51 @@ describe("storage adapter dispose bound runs on the graph's timers (graphrefly-t
 		for (const entry of due.splice(0)) entry.fn();
 		expect(seen).toEqual(["disposed"]);
 		expect(persistence.error.cache).toMatchObject({ phase: "dispose", abandonedWrites: 1 });
+	});
+});
+
+describe("agentic-memory storage adapter: a thenable whose then cannot be read", () => {
+	it("records the failed change and keeps writing: the queue is not stuck", async () => {
+		const g = graph();
+		const records = g.state<readonly AgenticMemoryRecord<{ readonly text: string }>[]>([], {
+			name: "records",
+		});
+		const appended: unknown[] = [];
+		let calls = 0;
+		const persistence = persistAgenticMemoryRecords(g, records, {
+			name: "records/persistence",
+			snapshotStore: memoryKv<unknown>(),
+			changeLog: {
+				append(value: unknown) {
+					calls += 1;
+					// The adapter chains on the append's result; what that chain gives has a then that
+					// cannot be read.
+					if (calls === 1)
+						return {
+							then: () =>
+								Object.defineProperty({}, "then", {
+									get() {
+										throw new Error("unreadable then");
+									},
+								}),
+						} as never;
+					appended.push(value);
+					return Promise.resolve({ key: `k/${calls}`, seq: calls, value }) as never;
+				},
+				read: () => Promise.resolve([]),
+				truncateAfter: () => Promise.resolve(),
+				size: () => Promise.resolve(0),
+			} as never,
+			snapshotOnAttach: false,
+		});
+		records.set([memoryRecord("1")]);
+		records.set([memoryRecord("1"), memoryRecord("2")]);
+		await turns();
+		expect(persistence.error.cache).toMatchObject({ phase: "change" });
+		expect(appended).toHaveLength(1);
+		const seen: string[] = [];
+		persistence.dispose((status) => seen.push(status.state));
+		await turns();
+		expect(seen).toEqual(["disposed"]);
 	});
 });
