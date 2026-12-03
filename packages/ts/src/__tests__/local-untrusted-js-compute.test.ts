@@ -631,6 +631,85 @@ describe("D667 local untrusted JS compute Graph-visible runtime", () => {
 		expect(graphTopology(fixture.graph)).toEqual({ nodes: [], edges: [] });
 	});
 
+	it("an admitted user cancellation whose driver then throws ends canceled, naming the error's kind (graphrefly-ts:D201 (2))", async () => {
+		const driver: LocalUntrustedJsComputeDriver = {
+			compatibility: LOCAL_UNTRUSTED_JS_COMPUTE_COMPATIBILITY,
+			execute: vi.fn<LocalUntrustedJsComputeDriver["execute"]>(
+				(context) =>
+					new Promise((_resolve, reject) => {
+						context.signal.addEventListener(
+							"abort",
+							() => reject(Object.assign(new Error("runner lost"), { name: "RunnerLostError" })),
+							{ once: true },
+						);
+					}),
+			),
+		};
+		const fixture = setup(driver);
+		const statuses: ToolProviderAdapterRunStatus[] = [];
+		const outcomesSeen: ExecutorOutcome[] = [];
+		const cancellationsSeen: unknown[] = [];
+		const issuesSeen: string[] = [];
+		const unsubscribes = [
+			fixture.runtime.runStatus.subscribe((incoming) => {
+				for (const message of incoming) {
+					if (message[0] === "DATA") statuses.push(message[1] as ToolProviderAdapterRunStatus);
+				}
+			}),
+			fixture.runtime.outcomes.subscribe((incoming) => {
+				for (const message of incoming) {
+					if (message[0] === "DATA") outcomesSeen.push(message[1] as ExecutorOutcome);
+				}
+			}),
+			fixture.runtime.cancellations.subscribe((incoming) => {
+				for (const message of incoming) {
+					if (message[0] === "DATA") cancellationsSeen.push(message[1]);
+				}
+			}),
+			fixture.runtime.issues.subscribe((incoming) => {
+				for (const message of incoming) {
+					if (message[0] === "DATA") issuesSeen.push((message[1] as { code: string }).code);
+				}
+			}),
+		];
+		fixture.publishAuthority();
+		fixture.requestNode.set(fixture.request);
+		await eventually(() => statuses.some((entry) => entry.status === "started"));
+		// The attempt hashes its material before its driver call; cancel only once the driver runs,
+		// so the error is the driver's (not a cancellation before allocation).
+		await eventually(() => vi.mocked(driver.execute).mock.calls.length === 1);
+		const exactCancellation: LocalUntrustedJsComputeCancellationAdmission = {
+			kind: "local-untrusted-js-compute-cancellation-admission",
+			admissionId: "cancel-admission:1",
+			cancellationId: "cancellation:1",
+			state: "admitted",
+			runId: "run:1",
+			adapterInputId: "adapter-input:1",
+			requestId: "request:1",
+			operationId: "operation:1",
+			routeId: "route:1",
+			providerId: "provider:local-untrusted-js",
+			executorId: "executor:d667",
+			profileId: "profile:local-v0",
+			runAdmissionId: "run-admission:1",
+			attempt: 1,
+			epoch: "epoch:1",
+			manifestFingerprint: "manifest-fingerprint:1",
+			hostBindingDigest: readiness().hostBindingDigest,
+			sourceRefs: [{ kind: "local-cancellation-decision", id: "cancel-decision:1" }],
+		};
+		fixture.cancellationNode.set(exactCancellation);
+		await eventually(() => outcomesSeen.length === 1);
+		expect(outcomesSeen[0]).toMatchObject({
+			kind: "canceled",
+			metadata: { errorType: "RunnerLostError" },
+		});
+		for (const unsubscribe of unsubscribes) unsubscribe();
+		await fixture.runtime.dispose();
+		fixture.sources.release({ reason: "test-complete" });
+		expect(graphTopology(fixture.graph)).toEqual({ nodes: [], edges: [] });
+	});
+
 	it("does not resolve disposal or release topology before active private cleanup settles", async () => {
 		let privateCleanupSettled = false;
 		let markDriverEntered = () => {};

@@ -34,7 +34,7 @@ const settle = async () => {
 };
 
 /** A driver that logs every call; a query waits for `reply` and ignores its abort signal. */
-function loggedDriver(log: string[], hangClose: boolean) {
+function loggedDriver(log: string[], hangClose: boolean, queryError?: () => unknown) {
 	const held: Array<{ resolve(): void; reject(): void }> = [];
 	const driver: PostgresqlToolProviderDriver = {
 		compatibility: catalogOptions.driverCompatibility,
@@ -49,7 +49,8 @@ function loggedDriver(log: string[], hangClose: boolean) {
 							resolve: () => resolve({ columns: ["value"], rows: [[1]] }),
 							reject: () =>
 								reject(
-									Object.assign(new Error("connection reset"), { name: "ConnectionResetError" }),
+									queryError?.() ??
+										Object.assign(new Error("connection reset"), { name: "ConnectionResetError" }),
 								),
 						});
 					});
@@ -95,11 +96,17 @@ async function harness(
 		closeStepBoundMs?: number;
 		/** The plan resolution starts the module's close itself, then throws. */
 		disposeThenThrowInPlan?: boolean;
+		/** The error a failed query rejects with. */
+		queryError?: () => unknown;
 	} = {},
 ): Promise<Harness> {
 	const g = graph();
 	const calls: string[] = [];
-	const { driver, replyQuery, failQuery } = loggedDriver(calls, opts.hang === "transport");
+	const { driver, replyQuery, failQuery } = loggedDriver(
+		calls,
+		opts.hang === "transport",
+		opts.queryError,
+	);
 	const inputs = g.node<ToolProviderAdapterInput<PostgresqlQueryToolArguments>>([], null, {
 		name: "inputs",
 	});
@@ -327,4 +334,44 @@ it("postgresql-tool-provider: a plan host error once the close aborted the run e
 			metadata: expect.objectContaining({ errorType: "PlanHostLostError" }),
 		}),
 	]);
+});
+
+it("postgresql-tool-provider: a run's own timer ends the run at once with its timeout, though its query never settles (D203 (2))", async () => {
+	const { built, outcomes, statuses, admitted, replyQuery } = await harness({
+		statementTimeoutMs: 20,
+	});
+	admitted.set(run({ runId: "run:timer-at-once" }));
+	await settle();
+	await new Promise<void>((resolve) => setTimeout(resolve, 150));
+	expect(outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
+	expect(statuses.map((status) => status.status)).toContain("timeout");
+	// A later answer is past the run's own limit and records nothing.
+	replyQuery();
+	await settle();
+	expect(outcomes).toHaveLength(1);
+	await built.dispose();
+});
+
+it("postgresql-tool-provider: a query error whose properties cannot be read is classified provider-unknown, not a release failure (EXECUTOR-CLOSE-FOLLOW-UPS-3-TS)", async () => {
+	const hostile = () => {
+		const error = new Error("hostile");
+		for (const key of ["kind", "retryable"])
+			Object.defineProperty(error, key, {
+				get() {
+					throw new Error("unreadable");
+				},
+			});
+		return error;
+	};
+	const { built, outcomes } = await harness({ queryError: hostile });
+	const work = await built.answeredInFlight!();
+	work.failReply!();
+	await settle();
+	expect(outcomes).toEqual([
+		expect.objectContaining({
+			kind: "failure",
+			error: expect.objectContaining({ code: "postgresql-provider-unknown" }),
+		}),
+	]);
+	await built.dispose();
 });

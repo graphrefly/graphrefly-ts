@@ -888,6 +888,9 @@ export function httpToolProviderRuntime(
 				if (controller.signal.aborted) return;
 				run.timedOut = true;
 				controller.abort();
+				// The run's own limit ends it at once, whether or not its fetch settles
+				// (graphrefly-ts:D203 (2)); a later answer from the fetch records nothing.
+				settle(timedOutResult);
 			}, config.timeoutMs),
 			timedOut: false,
 			settled: false,
@@ -1671,11 +1674,10 @@ function httpErrorResult(
 	config: HttpRuntimeConfig,
 ): ToolProviderAdapterRunResult<HttpToolResult> {
 	// The error's kind is read without ever throwing, so a run never loses its record to its
-	// fetch's error (graphrefly-ts:D201 (2)).
+	// fetch's error (graphrefly-ts:D201 (2)). The run's own timeout is decided before this, from
+	// its timer; an AbortError its timer did not cause is the driver's failure like any other
+	// (graphrefly-ts:D203 (1)).
 	const errorType = driverErrorType(error);
-	if (errorType === "AbortError") {
-		return { kind: "timeout", timeoutMs: config.timeoutMs, retryable: true };
-	}
 	return {
 		kind: "failure",
 		error: issue("http-fetch-failed", "HTTP fetch failed before producing a response."),

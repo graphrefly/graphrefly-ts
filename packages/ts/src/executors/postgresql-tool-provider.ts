@@ -695,6 +695,16 @@ export function postgresqlToolProviderRuntime(
 			adapterVersion: opts.adapterVersion,
 			driverCompatibility: opts.driverCompatibility,
 		});
+		// The run's own timer ends it at once with its timeout (graphrefly-ts:D203 (2)); its work's
+		// later outcome is then not published (it is no longer the active run).
+		run.onTimeout = () => {
+			if (active.get(request.runId) !== run) return;
+			active.delete(request.runId);
+			publishOutcome(
+				run,
+				canceledOrTimeout(run, opts, executorId, profileId, limits.statementTimeoutMs),
+			);
+		};
 		// A close begun before the run's work starts refuses it (closing.start runs nothing); one
 		// begun from inside the work (a host callback that disposes) lets the work end the run.
 		const refused = closing.closing;
@@ -933,6 +943,8 @@ interface ActiveRun {
 	readonly input: ToolProviderAdapterInput<PostgresqlQueryToolArguments>;
 	readonly controller: AbortController;
 	cancelKind: "user" | "timeout" | "dispose" | undefined;
+	/** Ends the run with its timeout when its own timer fires (graphrefly-ts:D203 (2)). */
+	onTimeout?: () => void;
 }
 
 interface Limits {
@@ -965,6 +977,9 @@ async function runQuery(
 		timer = setTimeout(() => {
 			if (run.cancelKind === undefined) run.cancelKind = "timeout";
 			run.controller.abort();
+			// The run's own limit ends it at once, whether or not its query settles
+			// (graphrefly-ts:D203 (2)).
+			run.onTimeout?.();
 		}, limits.statementTimeoutMs);
 		const resolved = await opts.resolvePlan(args, {
 			runId: run.request.runId,
@@ -1514,16 +1529,22 @@ function classifyError(error: unknown): {
 	message: string;
 	retryable: boolean;
 } {
-	if (error instanceof Error) {
-		const provider = error as PostgresqlProviderError;
-		const kind = isFailureKind(provider.kind) ? provider.kind : "provider-unknown";
-		return {
-			kind,
-			message: `PostgreSQL provider ${kind} failure.`,
-			retryable:
-				provider.retryable ??
-				["connectivity", "server-resource-limit", "provider-unknown"].includes(kind),
-		};
+	// A driver's error is untrusted: a property that cannot be read classifies it provider-unknown,
+	// so the run's failure is still recorded as the provider's (EXECUTOR-CLOSE-FOLLOW-UPS-3-TS).
+	try {
+		if (error instanceof Error) {
+			const provider = error as PostgresqlProviderError;
+			const kind = isFailureKind(provider.kind) ? provider.kind : "provider-unknown";
+			return {
+				kind,
+				message: `PostgreSQL provider ${kind} failure.`,
+				retryable:
+					provider.retryable ??
+					["connectivity", "server-resource-limit", "provider-unknown"].includes(kind),
+			};
+		}
+	} catch {
+		// Falls through to provider-unknown.
 	}
 	return {
 		kind: "provider-unknown",

@@ -368,3 +368,32 @@ describe("http-tool-provider-runtime: an error kind that is not a readable strin
 		await built.dispose();
 	});
 });
+
+describe("http-tool-provider-runtime: a stray abort and a run's own timeout (graphrefly-ts:D203)", () => {
+	it("with no close and no timer fired, a fetch that rejects with an AbortError ends failure, naming AbortError (D203 (1))", async () => {
+		const built = await build();
+		const work = await built.inFlight!();
+		work.abortReply!();
+		await settle();
+		expect(built.outcomes).toEqual([
+			expect.objectContaining({
+				kind: "failure",
+				metadata: expect.objectContaining({ errorType: "AbortError" }),
+			}),
+		]);
+		await built.dispose();
+	});
+
+	it("a run's own timer ends the run at once with its timeout, though its fetch never settles (D203 (2))", async () => {
+		const built = await build({ timeoutMs: 20 });
+		const work = await built.inFlight!();
+		await new Promise<void>((resolve) => setTimeout(resolve, 150));
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
+		expect(built.statuses.map((status) => status.status)).toContain("timeout");
+		// A later answer is past the run's own limit and records nothing.
+		work.reply();
+		await settle();
+		expect(built.outcomes).toHaveLength(1);
+		await built.dispose();
+	});
+});
