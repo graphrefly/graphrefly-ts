@@ -9,6 +9,7 @@ import { toCheckpointJson } from "../graph/checkpoint.js";
 import { type Graph, releaseGraphNodes, type TopologyGroup } from "../graph/graph.js";
 import type { GraphRecipeContext, GraphRecipeFactory } from "../graph/restore.js";
 import {
+	restoredAll,
 	restoredModuleHandle,
 	restoredNode,
 	restoredWithRecipe,
@@ -319,7 +320,16 @@ export function processBundleOf<
 			found: (ids) =>
 				restoredWithRecipe(graph, ids, `${name}/runtime`, PROCESS_RUNTIME_REF) &&
 				restoredWithRecipe(graph, ids, `${name}/command`, PROCESS_COMMAND_REF) &&
-				ids.has(`${name}/dispatch`),
+				restoredAll(graph, ids, name, [
+					"dispatch",
+					"events",
+					"state",
+					"audit",
+					"effectRequests",
+					"status",
+					"errors",
+					"cursor",
+				]),
 		},
 		(released) => {
 			const node = <T>(suffix: string) => restoredNode<Node<T>>(graph, `${name}/${suffix}`);
@@ -545,7 +555,8 @@ export function processEffectRunnerOf<TEffect = unknown, TResult = unknown>(
 			found: (ids) =>
 				restoredWithRecipe(graph, ids, `${name}/runtime`, RUNNER_RUNTIME_REF) &&
 				restoredWithRecipe(graph, ids, `${name}/requests`, RUNNER_REQUESTS_REF) &&
-				restoredWithRecipe(graph, ids, `${name}/commands`, RUNNER_PROJECTION_REF),
+				restoredWithRecipe(graph, ids, `${name}/commands`, RUNNER_PROJECTION_REF) &&
+				restoredAll(graph, ids, name, ["outcomes", "status", "errors"]),
 		},
 		(released) => {
 			const node = <T>(suffix: string) => restoredNode<Node<T>>(graph, `${name}/${suffix}`);

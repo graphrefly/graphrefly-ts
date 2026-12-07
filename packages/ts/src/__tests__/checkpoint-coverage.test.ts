@@ -190,6 +190,51 @@ describe("admissionHandoff: captured while it runs, restored mid-lifetime", () =
 			expect.objectContaining({ state: "replayed", candidateId: "c3" }),
 		);
 	});
+
+	it("at its bounds a restore continues exactly as the original: pending capacity and eviction", () => {
+		const g = graph({ name: "owner" });
+		const candidates = g.node<AdmissionHandoffCandidate<{ id: string }>>([], null, {
+			name: "candidates",
+		});
+		const decisions = g.node<AdmissionHandoffDecision<{ policy: string }>>([], null, {
+			name: "decisions",
+		});
+		admissionHandoff(g, { name: "h", candidates, decisions, maxPending: 2, maxRecent: 2 });
+		collect(g, ids);
+		for (const id of ["t1", "t2", "t3"]) {
+			set(g, "candidates", candidate(id));
+			set(g, "decisions", decision(id, id === "t2" ? "rejected" : "admitted"));
+		}
+		set(g, "candidates", candidate("p1"));
+		set(g, "candidates", candidate("p2")); // pending candidates at capacity
+		const restored = restoreGraph(roundTrip(g), {
+			registry: { ...defaultRestoreRegistry, ...admissionHandoffRestoreRegistry },
+		});
+		restored.retain("h/accepted");
+		const out = continueBoth(g, restored, ids, (x) => {
+			set(x, "candidates", candidate("p3")); // over capacity
+			set(x, "candidates", candidate("t1")); // t1 was evicted: not a replay
+			set(x, "candidates", candidate("t3")); // still recent: a replay
+			set(x, "decisions", decision("p1", "admitted"));
+			set(x, "decisions", decision("t4", "admitted"));
+			set(x, "decisions", decision("t5", "rejected"));
+			set(x, "decisions", decision("t6", "admitted")); // pending decisions over capacity
+			set(x, "candidates", candidate("t4"));
+		});
+		expect(out["h/issues"]).toContainEqual(
+			expect.objectContaining({ code: "pending-capacity-exceeded" }),
+		);
+		expect(out["h/status"]).toContainEqual(
+			expect.objectContaining({ state: "replayed", candidateId: "t3" }),
+		);
+		expect(out["h/status"]).not.toContainEqual(
+			expect.objectContaining({ state: "replayed", candidateId: "t1" }),
+		);
+		expect(out["h/accepted"]).toMatchObject([{ candidateId: "p1" }, { candidateId: "t4" }]);
+		expect((out["h/cursor"] as { recentTerminals: number }[]).at(-1)).toMatchObject({
+			recentTerminals: 2,
+		});
+	});
 });
 
 /** Every restore registry fragment the package exports (graphrefly-ts:D186 (1)). */

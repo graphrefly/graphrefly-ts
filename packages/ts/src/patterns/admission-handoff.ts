@@ -3,6 +3,7 @@ import type { Graph } from "../graph/graph.js";
 import { moduleName } from "../graph/module-naming.js";
 import type { GraphRecipeFactory } from "../graph/restore.js";
 import {
+	restoredAll,
 	restoredModuleHandle,
 	restoredNode,
 	restoredWithRecipe,
@@ -331,7 +332,8 @@ export function admissionHandoffOf<T, R = unknown>(
 			name,
 			found: (ids) =>
 				restoredWithRecipe(graph, ids, `${name}/correlation`, ADMISSION_HANDOFF_CORRELATION_REF) &&
-				restoredWithRecipe(graph, ids, `${name}/accepted`, ADMISSION_HANDOFF_ACCEPTED_REF),
+				restoredWithRecipe(graph, ids, `${name}/accepted`, ADMISSION_HANDOFF_ACCEPTED_REF) &&
+				restoredAll(graph, ids, name, ["rejected", "status", "issues", "cursor"]),
 		},
 		(released) => {
 			const correlation = restoredNode<Node<unknown>>(graph, `${name}/correlation`);

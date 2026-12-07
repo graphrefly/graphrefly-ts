@@ -14,6 +14,7 @@ import { toCheckpointJson } from "../graph/checkpoint.js";
 import type { Graph } from "../graph/graph.js";
 import type { GraphRecipeContext, GraphRecipeFactory } from "../graph/restore.js";
 import {
+	restoredAll,
 	restoredModuleHandle,
 	restoredNode,
 	restoredWithRecipe,
@@ -360,7 +361,7 @@ export function cqrsOf<TCommand = unknown, TEvent = unknown>(
 			name,
 			found: (ids) =>
 				restoredWithRecipe(graph, ids, `${name}/runtime`, CQRS_RUNTIME_REF) &&
-				ids.has(`${name}/command`),
+				restoredAll(graph, ids, name, ["command", "events", "status", "errors", "audit", "cursor"]),
 		},
 		() => {
 			const node = <T>(suffix: string) => restoredNode<Node<T>>(graph, `${name}/${suffix}`);
@@ -523,7 +524,9 @@ export function cqrsProjectionOf<TState>(graph: Graph, name: string): CqrsProjec
 			module: "cqrsProjection",
 			graph,
 			name,
-			found: (ids) => restoredWithRecipe(graph, ids, name, CQRS_PROJECTION_FRAMES_REF),
+			found: (ids) =>
+				restoredWithRecipe(graph, ids, name, CQRS_PROJECTION_FRAMES_REF) &&
+				restoredAll(graph, ids, name, ["value", "status", "errors"]),
 		},
 		() =>
 			heldCqrsProjection<TState>(graph, {

@@ -319,6 +319,25 @@ describe("admissionHandoffOf", () => {
 		handoff.release();
 		expect(refusal(() => admissionHandoffOf(r, "h"))).toBe("admissionHandoffOf: 'h' was released");
 	});
+	it("is refused in its own words when a node it names was not restored", () => {
+		const g = graph();
+		const candidates = g.node<AdmissionHandoffCandidate<{ id: string }>>([], null, {
+			name: "candidates",
+		});
+		const decisions = g.node<AdmissionHandoffDecision<{ p: string }>>([], null, {
+			name: "decisions",
+		});
+		admissionHandoff(g, { name: "h", candidates, decisions, maxPending: 4, maxRecent: 4 });
+		const checkpoint = roundTrip(g);
+		const r = restoreGraph(
+			{ ...checkpoint, nodes: checkpoint.nodes.filter((n) => n.id !== "h/rejected") },
+			{ registry: { ...defaultRestoreRegistry, ...admissionHandoffRestoreRegistry } },
+		);
+		expect(refusal(() => admissionHandoffOf(r, "h"))).toBe(
+			"admissionHandoffOf: no restored admissionHandoff named 'h'",
+		);
+		expect(lifecycle(r, "h/accepted")).toBe("inactive");
+	});
 });
 
 describe("collection entries", () => {

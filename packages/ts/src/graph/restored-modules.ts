@@ -7,7 +7,10 @@
  */
 import type { Graph } from "./graph.js";
 
-/** The node ids restoreGraph built in each graph it returned, mounted graphs included. */
+/**
+ * The node ids restoreGraph built in each graph it built, mounted graphs included; a mounted
+ * graph's modules are not reachable through an entry yet, since no public API gives that graph.
+ */
 const restoredIds = new WeakMap<Graph, ReadonlySet<string>>();
 
 /** @internal Mark `graph` as built by restoreGraph, with the ids it restored. */
@@ -83,6 +86,19 @@ export function restoredWithRecipe(
 	if (!ids.has(id) || graph.find(id) === undefined) return false;
 	const recipe = graph.definition(id).recipe as { readonly ref?: unknown } | undefined;
 	return recipe?.ref === ref;
+}
+
+/** @internal Whether every id `name/<suffix>` was restored and is still in the graph. */
+export function restoredAll(
+	graph: Graph,
+	ids: ReadonlySet<string>,
+	name: string,
+	suffixes: readonly string[],
+): boolean {
+	return suffixes.every((suffix) => {
+		const id = `${name}/${suffix}`;
+		return ids.has(id) && graph.find(id) !== undefined;
+	});
 }
 
 /** @internal The node a restored module names, which `found` has checked was restored. */
