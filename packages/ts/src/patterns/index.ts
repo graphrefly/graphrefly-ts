@@ -15,6 +15,7 @@ export {
 	type AdmissionHandoffStatus,
 	type AdmissionHandoffStatusState,
 	admissionHandoff,
+	admissionHandoffRestoreRegistry,
 } from "./admission-handoff.js";
 
 export {

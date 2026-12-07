@@ -223,7 +223,7 @@ const g = graph({ name: "counter" });
 const count = g.state(1, { name: "count" });
 count.set(2);
 
-const checkpoint = g.checkpoint(); // format "graphrefly-ts/checkpoint@1"
+const checkpoint = g.checkpoint(); // format "graphrefly-ts/checkpoint@2"
 const restored = restoreGraph(checkpoint, { registry: defaultRestoreRegistry });
 console.log(restored.find("count")?.cache); // 2
 ```
@@ -231,8 +231,21 @@ console.log(restored.find("count")?.cache); // 2
 State nodes restore from their values. A `derived`, `effect` or `producer` node
 is restorable when it is built with `opts.recipe` (`{ ref, config? }`) and the
 restoring caller registers that `ref` in the registry; operators and sources
-carry their own recipes, which `defaultRestoreRegistry` includes. Restore
-refuses a node without a recipe and any other checkpoint format.
+carry their own recipes, which `defaultRestoreRegistry` includes, and an
+operator's callback restores when it is given as a `define(ref, fn)`
+definition registered under its `ref`. Capture refuses a computed node without
+a recipe as `not restorable: <id>: <reason>`, and restore refuses any other
+checkpoint format.
+
+Some modules are restorable while they run, their working copy kept in their
+nodes' private state: the collections, the rate-limit, breaker, `processBundle`
+and `cqrs` bundles (with their user functions named by ref), and
+`admissionHandoff`. Add each one's registry fragment to the registry, for
+example `{ ...defaultRestoreRegistry, ...admissionHandoffRestoreRegistry }`.
+`messageBus`, `workQueue`, the wire bridges, and the solutions projectors and
+layout bundles are refused at capture. A checkpoint holds no retain: a restored
+graph has no subscribers, so the host retains or subscribes to what it wants
+active, such as a bundle's runtime, before it writes.
 
 ### Batch
 

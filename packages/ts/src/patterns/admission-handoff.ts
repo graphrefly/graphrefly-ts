@@ -1,6 +1,7 @@
-import type { Ctx } from "../ctx/types.js";
+import type { Ctx, NodeFn } from "../ctx/types.js";
 import type { Graph } from "../graph/graph.js";
 import { moduleName } from "../graph/module-naming.js";
+import type { GraphRecipeFactory } from "../graph/restore.js";
 import type { Node } from "../node/node.js";
 
 /** A value proposed for a correlated admission handoff (graphrefly-ts:D147). */
@@ -112,8 +113,16 @@ export interface AdmissionHandoffBundle<T, R = unknown> {
 }
 
 type Terminal<T, R> =
-	| { readonly state: "accepted"; readonly value: AdmissionHandoffAccepted<T, R> }
-	| { readonly state: "rejected"; readonly value: AdmissionHandoffRejected<T, R> };
+	| {
+			readonly candidateId: string;
+			readonly state: "accepted";
+			readonly value: AdmissionHandoffAccepted<T, R>;
+	  }
+	| {
+			readonly candidateId: string;
+			readonly state: "rejected";
+			readonly value: AdmissionHandoffRejected<T, R>;
+	  };
 
 interface RecentDecision {
 	readonly decisionId: string;
@@ -121,17 +130,25 @@ interface RecentDecision {
 	readonly candidateId: string;
 }
 
+/**
+ * The correlation's working copy, its private state (graphrefly-ts:CHECKPOINT-COVERAGE-TS): strict
+ * JSON so a checkpoint captures it while the bundle runs. Each list is in insertion order, oldest
+ * first; the lookup indexes are derived from the lists and never saved.
+ */
 interface AdmissionHandoffRuntimeState<T, R> {
-	pendingCandidates: Map<string, AdmissionHandoffCandidate<T>>;
-	pendingDecisions: Map<string, AdmissionHandoffDecision<R>>;
-	pendingDecisionOwners: Map<string, string>;
-	terminals: Map<string, Terminal<T, R>>;
-	terminalOrder: string[];
-	recentDecisions: Map<string, RecentDecision>;
-	recentDecisionOrder: string[];
+	pendingCandidates: AdmissionHandoffCandidate<T>[];
+	/** Pending decisions, one per candidate; looked up by candidate and by decision identity. */
+	pendingDecisions: AdmissionHandoffDecision<R>[];
+	terminals: Terminal<T, R>[];
+	recentDecisions: RecentDecision[];
 	sequence: number;
 	issueSequence: number;
 	statusSequence: number;
+}
+
+/** The accepted boundary's working copy: the fresh-admission keys it has sent, oldest first. */
+interface AdmissionHandoffAcceptedState {
+	order: string[];
 }
 
 type AdmissionHandoffRuntimeFact<T, R> =
@@ -175,23 +192,14 @@ export function admissionHandoff<T, R = unknown>(
 	assertPositiveBound(opts.maxPending, "maxPending");
 	assertPositiveBound(opts.maxRecent, "maxRecent");
 	const name = moduleName(graph, opts.name, "admissionHandoff");
+	const correlationConfig: AdmissionHandoffCorrelationConfig = {
+		name,
+		maxPending: opts.maxPending,
+		maxRecent: opts.maxRecent,
+	};
 	const runtime = graph.node<AdmissionHandoffRuntimeFact<T, R>>(
 		[opts.candidates, opts.decisions],
-		(ctx) => {
-			const state =
-				ctx.state.get<AdmissionHandoffRuntimeState<T, R>>() ?? admissionHandoffState<T, R>();
-			let observed = false;
-			for (const raw of ctx.deps[0].waves.flat()) {
-				observed = true;
-				ingestCandidate(ctx as DownCtx<T, R>, state, raw, name, opts.maxPending, opts.maxRecent);
-			}
-			for (const raw of ctx.deps[1].waves.flat()) {
-				observed = true;
-				ingestDecision(ctx as DownCtx<T, R>, state, raw, name, opts.maxPending, opts.maxRecent);
-			}
-			if (observed) emitCursor(ctx as DownCtx<T, R>, state);
-			ctx.state.set(state);
-		},
+		correlationFn(correlationConfig),
 		{
 			name: `${name}/correlation`,
 			factory: "admissionHandoffCorrelation",
@@ -203,15 +211,16 @@ export function admissionHandoff<T, R = unknown>(
 				maxPending: opts.maxPending,
 				maxRecent: opts.maxRecent,
 			},
+			recipe: { ref: ADMISSION_HANDOFF_CORRELATION_REF, config: { ...correlationConfig } },
 		},
 	);
 
-	const admitted = projectRuntimeFact(
+	const admitted = projectRuntimeFact<TOutOf<T, R, "accepted">, T, R>(
 		graph,
 		runtime,
 		`${name}/admitted`,
 		"admissionHandoffAdmitted",
-		(fact) => (fact.kind === "accepted" ? fact.value : undefined),
+		"accepted",
 	);
 	// The quiet causal boundary (graphrefly-ts:D147, D172): one quiet node deduplicates admitted
 	// items by candidate and decision fingerprint and sends only fresh ones. A quiet node marks
@@ -219,30 +228,7 @@ export function admissionHandoff<T, R = unknown>(
 	// wave of its own (R-wave), so rejected, unmatched and duplicate paths start no downstream wave.
 	const accepted = graph.node<AdmissionHandoffAccepted<T, R>>(
 		[admitted],
-		(ctx) => {
-			const state = ctx.state.get<{ seen: Set<string>; order: string[] }>() ?? {
-				seen: new Set<string>(),
-				order: [],
-			};
-			const fresh: AdmissionHandoffAccepted<T, R>[] = [];
-			for (const raw of ctx.deps[0].waves.flat()) {
-				const admittedValue = raw as AdmissionHandoffAccepted<T, R>;
-				const key = JSON.stringify([
-					admittedValue.candidateFingerprint,
-					admittedValue.decisionFingerprint,
-				]);
-				if (state.seen.has(key)) continue;
-				state.seen.add(key);
-				state.order.push(key);
-				fresh.push(admittedValue);
-			}
-			while (state.order.length > opts.maxRecent) {
-				const expired = state.order.shift();
-				if (expired !== undefined) state.seen.delete(expired);
-			}
-			ctx.state.set(state);
-			ctx.down(fresh.map((value) => ["DATA", value]));
-		},
+		acceptedFn(opts.maxRecent),
 		{
 			name: `${name}/accepted`,
 			factory: "admissionHandoffAccepted",
@@ -250,6 +236,7 @@ export function admissionHandoff<T, R = unknown>(
 			complete: "manual",
 			error: "manual",
 			meta: { pattern: "admission-handoff", role: "quiet-causal-boundary" },
+			recipe: { ref: ADMISSION_HANDOFF_ACCEPTED_REF, config: { maxRecent: opts.maxRecent } },
 		},
 	);
 	let releaseKeepalive: (() => void) | undefined = graph.retain(accepted);
@@ -258,33 +245,33 @@ export function admissionHandoff<T, R = unknown>(
 		candidates: opts.candidates,
 		decisions: opts.decisions,
 		accepted,
-		rejected: projectRuntimeFact(
+		rejected: projectRuntimeFact<TOutOf<T, R, "rejected">, T, R>(
 			graph,
 			runtime,
 			`${name}/rejected`,
 			"admissionHandoffRejected",
-			(fact) => (fact.kind === "rejected" ? fact.value : undefined),
+			"rejected",
 		),
-		status: projectRuntimeFact(
+		status: projectRuntimeFact<TOutOf<T, R, "status">, T, R>(
 			graph,
 			runtime,
 			`${name}/status`,
 			"admissionHandoffStatus",
-			(fact) => (fact.kind === "status" ? fact.value : undefined),
+			"status",
 		),
-		issues: projectRuntimeFact(
+		issues: projectRuntimeFact<TOutOf<T, R, "issue">, T, R>(
 			graph,
 			runtime,
 			`${name}/issues`,
 			"admissionHandoffIssues",
-			(fact) => (fact.kind === "issue" ? fact.value : undefined),
+			"issue",
 		),
-		cursor: projectRuntimeFact(
+		cursor: projectRuntimeFact<TOutOf<T, R, "cursor">, T, R>(
 			graph,
 			runtime,
 			`${name}/cursor`,
 			"admissionHandoffCursor",
-			(fact) => (fact.kind === "cursor" ? fact.value : undefined),
+			"cursor",
 		),
 		release(): void {
 			releaseKeepalive?.();
@@ -295,16 +282,149 @@ export function admissionHandoff<T, R = unknown>(
 
 function admissionHandoffState<T, R>(): AdmissionHandoffRuntimeState<T, R> {
 	return {
-		pendingCandidates: new Map(),
-		pendingDecisions: new Map(),
-		pendingDecisionOwners: new Map(),
-		terminals: new Map(),
-		terminalOrder: [],
-		recentDecisions: new Map(),
-		recentDecisionOrder: [],
+		pendingCandidates: [],
+		pendingDecisions: [],
+		terminals: [],
+		recentDecisions: [],
 		sequence: 0,
 		issueSequence: 0,
 		statusSequence: 0,
+	};
+}
+
+// Lookup indexes derived from the working copy's lists (never saved): keyed by the list itself, so
+// a restored working copy, a new object, builds its own on first use.
+const byCandidate = new WeakMap<object, Map<string, { readonly candidateId: string }>>();
+const byDecision = new WeakMap<object, Map<string, { readonly decisionId: string }>>();
+
+function candidateIndex<V extends { readonly candidateId: string }>(list: V[]): Map<string, V> {
+	let index = byCandidate.get(list) as Map<string, V> | undefined;
+	if (index === undefined) {
+		index = new Map(list.map((entry) => [entry.candidateId, entry]));
+		byCandidate.set(list, index);
+	}
+	return index;
+}
+
+function decisionIndex<V extends { readonly decisionId: string }>(list: V[]): Map<string, V> {
+	let index = byDecision.get(list) as Map<string, V> | undefined;
+	if (index === undefined) {
+		index = new Map(list.map((entry) => [entry.decisionId, entry]));
+		byDecision.set(list, index);
+	}
+	return index;
+}
+
+function removeFrom<V>(list: V[], entry: V): void {
+	const at = list.indexOf(entry);
+	if (at >= 0) list.splice(at, 1);
+}
+
+function pendingCandidate<T, R>(
+	state: AdmissionHandoffRuntimeState<T, R>,
+	candidateId: string,
+): AdmissionHandoffCandidate<T> | undefined {
+	return candidateIndex(state.pendingCandidates).get(candidateId);
+}
+
+function removePendingCandidate<T, R>(
+	state: AdmissionHandoffRuntimeState<T, R>,
+	candidateId: string,
+): void {
+	const index = candidateIndex(state.pendingCandidates);
+	const entry = index.get(candidateId);
+	if (entry === undefined) return;
+	index.delete(candidateId);
+	removeFrom(state.pendingCandidates, entry);
+}
+
+function pendingDecisionFor<T, R>(
+	state: AdmissionHandoffRuntimeState<T, R>,
+	candidateId: string,
+): AdmissionHandoffDecision<R> | undefined {
+	return candidateIndex(state.pendingDecisions).get(candidateId);
+}
+
+function pendingDecisionById<T, R>(
+	state: AdmissionHandoffRuntimeState<T, R>,
+	decisionId: string,
+): AdmissionHandoffDecision<R> | undefined {
+	return decisionIndex(state.pendingDecisions).get(decisionId);
+}
+
+function addPendingDecision<T, R>(
+	state: AdmissionHandoffRuntimeState<T, R>,
+	decision: AdmissionHandoffDecision<R>,
+): void {
+	candidateIndex(state.pendingDecisions).set(decision.candidateId, decision);
+	decisionIndex(state.pendingDecisions).set(decision.decisionId, decision);
+	state.pendingDecisions.push(decision);
+}
+
+function removePendingDecision<T, R>(
+	state: AdmissionHandoffRuntimeState<T, R>,
+	decision: AdmissionHandoffDecision<R>,
+): void {
+	const byCandidateId = candidateIndex(state.pendingDecisions);
+	if (byCandidateId.get(decision.candidateId) !== decision) return;
+	byCandidateId.delete(decision.candidateId);
+	decisionIndex(state.pendingDecisions).delete(decision.decisionId);
+	removeFrom(state.pendingDecisions, decision);
+}
+
+/** The correlation runtime's function, built the same way by the bundle and by a restore. */
+function correlationFn(config: AdmissionHandoffCorrelationConfig): NodeFn {
+	const { name, maxPending, maxRecent } = config;
+	return (ctx) => {
+		const state =
+			ctx.state.get<AdmissionHandoffRuntimeState<unknown, unknown>>() ??
+			admissionHandoffState<unknown, unknown>();
+		const down = ctx as DownCtx<unknown, unknown>;
+		let observed = false;
+		for (const raw of ctx.deps[0].waves.flat()) {
+			observed = true;
+			ingestCandidate(down, state, raw, name, maxPending, maxRecent);
+		}
+		for (const raw of ctx.deps[1].waves.flat()) {
+			observed = true;
+			ingestDecision(down, state, raw, name, maxPending, maxRecent);
+		}
+		if (observed) emitCursor(down, state);
+		ctx.state.set(state);
+	};
+}
+
+// The quiet causal boundary (graphrefly-ts:D147, D172): one quiet node deduplicates admitted
+// items by candidate and decision fingerprint and sends only fresh ones. A quiet node marks
+// nothing below it pending, and what it sends in a run goes out after the current wave as a
+// wave of its own (R-wave), so rejected, unmatched and duplicate paths start no downstream wave.
+function acceptedFn(maxRecent: number): NodeFn {
+	const seenOf = new WeakMap<AdmissionHandoffAcceptedState, Set<string>>();
+	return (ctx) => {
+		const state = ctx.state.get<AdmissionHandoffAcceptedState>() ?? { order: [] };
+		let seen = seenOf.get(state);
+		if (seen === undefined) {
+			seen = new Set(state.order);
+			seenOf.set(state, seen);
+		}
+		const fresh: unknown[] = [];
+		for (const raw of ctx.deps[0].waves.flat()) {
+			const admittedValue = raw as AdmissionHandoffAccepted<unknown, unknown>;
+			const key = JSON.stringify([
+				admittedValue.candidateFingerprint,
+				admittedValue.decisionFingerprint,
+			]);
+			if (seen.has(key)) continue;
+			seen.add(key);
+			state.order.push(key);
+			fresh.push(admittedValue);
+		}
+		while (state.order.length > maxRecent) {
+			const expired = state.order.shift();
+			if (expired !== undefined) seen.delete(expired);
+		}
+		ctx.state.set(state);
+		ctx.down(fresh.map((value) => ["DATA", value] as const));
 	};
 }
 
@@ -321,7 +441,7 @@ function ingestCandidate<T, R>(
 		return;
 	}
 	const candidate = raw;
-	const terminal = state.terminals.get(candidate.candidateId);
+	const terminal = candidateIndex(state.terminals).get(candidate.candidateId);
 	if (terminal !== undefined) {
 		if (terminal.value.candidateFingerprint === candidate.candidateFingerprint) {
 			emitStatus(ctx, state, name, "replayed", candidate.candidateId);
@@ -337,7 +457,7 @@ function ingestCandidate<T, R>(
 		}
 		return;
 	}
-	const existing = state.pendingCandidates.get(candidate.candidateId);
+	const existing = pendingCandidate(state, candidate.candidateId);
 	if (existing !== undefined) {
 		if (existing.candidateFingerprint === candidate.candidateFingerprint)
 			emitStatus(ctx, state, name, "replayed", candidate.candidateId);
@@ -352,10 +472,9 @@ function ingestCandidate<T, R>(
 			);
 		return;
 	}
-	const decision = state.pendingDecisions.get(candidate.candidateId);
+	const decision = pendingDecisionFor(state, candidate.candidateId);
 	if (decision !== undefined) {
-		state.pendingDecisions.delete(candidate.candidateId);
-		state.pendingDecisionOwners.delete(decision.decisionId);
+		removePendingDecision(state, decision);
 		if (decision.candidateFingerprint !== candidate.candidateFingerprint) {
 			rememberDecision(state, decision, maxRecent);
 			emitIssue(
@@ -389,7 +508,7 @@ function ingestDecision<T, R>(
 		return;
 	}
 	const decision = raw;
-	const terminal = state.terminals.get(decision.candidateId);
+	const terminal = candidateIndex(state.terminals).get(decision.candidateId);
 	if (terminal !== undefined) {
 		if (
 			terminal.value.decisionId === decision.decisionId &&
@@ -409,7 +528,7 @@ function ingestDecision<T, R>(
 			);
 		return;
 	}
-	const recent = state.recentDecisions.get(decision.decisionId);
+	const recent = decisionIndex(state.recentDecisions).get(decision.decisionId);
 	if (recent !== undefined) {
 		if (
 			recent.decisionFingerprint === decision.decisionFingerprint &&
@@ -428,11 +547,10 @@ function ingestDecision<T, R>(
 			);
 		return;
 	}
-	const owner = state.pendingDecisionOwners.get(decision.decisionId);
-	if (owner !== undefined) {
-		const existing = state.pendingDecisions.get(owner);
+	const existing = pendingDecisionById(state, decision.decisionId);
+	if (existing !== undefined) {
 		if (
-			existing?.decisionFingerprint === decision.decisionFingerprint &&
+			existing.decisionFingerprint === decision.decisionFingerprint &&
 			existing.candidateId === decision.candidateId
 		)
 			emitStatus(ctx, state, name, "replayed", decision.candidateId, decision.decisionId);
@@ -448,7 +566,7 @@ function ingestDecision<T, R>(
 			);
 		return;
 	}
-	const existingForCandidate = state.pendingDecisions.get(decision.candidateId);
+	const existingForCandidate = pendingDecisionFor(state, decision.candidateId);
 	if (existingForCandidate !== undefined) {
 		emitIssue(
 			ctx,
@@ -461,7 +579,7 @@ function ingestDecision<T, R>(
 		);
 		return;
 	}
-	const candidate = state.pendingCandidates.get(decision.candidateId);
+	const candidate = pendingCandidate(state, decision.candidateId);
 	if (candidate !== undefined) {
 		if (decision.candidateFingerprint !== candidate.candidateFingerprint) {
 			rememberDecision(state, decision, maxRecent);
@@ -476,7 +594,7 @@ function ingestDecision<T, R>(
 			);
 			return;
 		}
-		state.pendingCandidates.delete(candidate.candidateId);
+		removePendingCandidate(state, candidate.candidateId);
 		settle(ctx, state, candidate, decision, name, maxRecent);
 		return;
 	}
@@ -492,8 +610,7 @@ function ingestDecision<T, R>(
 		);
 		return;
 	}
-	state.pendingDecisions.set(decision.candidateId, decision);
-	state.pendingDecisionOwners.set(decision.decisionId, decision.candidateId);
+	addPendingDecision(state, decision);
 	emitStatus(ctx, state, name, "decision-pending", decision.candidateId, decision.decisionId);
 }
 
@@ -515,7 +632,8 @@ function storeCandidate<T, R>(
 		);
 		return;
 	}
-	state.pendingCandidates.set(candidate.candidateId, candidate);
+	candidateIndex(state.pendingCandidates).set(candidate.candidateId, candidate);
+	state.pendingCandidates.push(candidate);
 	emitStatus(ctx, state, name, "candidate-pending", candidate.candidateId);
 }
 
@@ -527,9 +645,9 @@ function settle<T, R>(
 	name: string,
 	maxRecent: number,
 ): void {
-	state.pendingCandidates.delete(candidate.candidateId);
-	state.pendingDecisions.delete(candidate.candidateId);
-	state.pendingDecisionOwners.delete(decision.decisionId);
+	removePendingCandidate(state, candidate.candidateId);
+	const pending = pendingDecisionFor(state, candidate.candidateId);
+	if (pending !== undefined) removePendingDecision(state, pending);
 	rememberDecision(state, decision, maxRecent);
 	const common = {
 		candidateId: candidate.candidateId,
@@ -542,19 +660,22 @@ function settle<T, R>(
 	const terminal: Terminal<T, R> =
 		decision.state === "admitted"
 			? {
+					candidateId: candidate.candidateId,
 					state: "accepted",
 					value: Object.freeze({ kind: "admission-handoff-accepted" as const, ...common }),
 				}
 			: {
+					candidateId: candidate.candidateId,
 					state: "rejected",
 					value: Object.freeze({ kind: "admission-handoff-rejected" as const, ...common }),
 				};
-	state.terminals.set(candidate.candidateId, terminal);
-	state.terminalOrder.push(candidate.candidateId);
-	while (state.terminalOrder.length > maxRecent) {
-		const expiredCandidateId = state.terminalOrder.shift();
-		if (expiredCandidateId === undefined) break;
-		state.terminals.delete(expiredCandidateId);
+	const terminals = candidateIndex(state.terminals);
+	terminals.set(candidate.candidateId, terminal);
+	state.terminals.push(terminal);
+	while (state.terminals.length > maxRecent) {
+		const expired = state.terminals.shift();
+		if (expired === undefined) break;
+		terminals.delete(expired.candidateId);
 	}
 	ctx.down([["DATA", { kind: terminal.state, value: terminal.value }]]);
 	emitStatus(ctx, state, name, terminal.state, candidate.candidateId, decision.decisionId);
@@ -565,17 +686,19 @@ function rememberDecision<T, R>(
 	decision: AdmissionHandoffDecision<R>,
 	maxRecent: number,
 ): void {
-	if (state.recentDecisions.has(decision.decisionId)) return;
-	state.recentDecisions.set(decision.decisionId, {
+	const recent = decisionIndex(state.recentDecisions);
+	if (recent.has(decision.decisionId)) return;
+	const entry: RecentDecision = {
 		decisionId: decision.decisionId,
 		decisionFingerprint: decision.decisionFingerprint,
 		candidateId: decision.candidateId,
-	});
-	state.recentDecisionOrder.push(decision.decisionId);
-	while (state.recentDecisionOrder.length > maxRecent) {
-		const expired = state.recentDecisionOrder.shift();
+	};
+	recent.set(entry.decisionId, entry);
+	state.recentDecisions.push(entry);
+	while (state.recentDecisions.length > maxRecent) {
+		const expired = state.recentDecisions.shift();
 		if (expired === undefined) break;
-		state.recentDecisions.delete(expired);
+		recent.delete(expired.decisionId);
 	}
 }
 
@@ -647,39 +770,52 @@ function emitCursor<T, R>(ctx: DownCtx<T, R>, state: AdmissionHandoffRuntimeStat
 				value: Object.freeze({
 					kind: "admission-handoff-cursor" as const,
 					sequence: state.sequence,
-					pendingCandidates: state.pendingCandidates.size,
-					pendingDecisions: state.pendingDecisions.size,
-					recentTerminals: state.terminals.size,
-					recentDecisions: state.recentDecisions.size,
+					pendingCandidates: state.pendingCandidates.length,
+					pendingDecisions: state.pendingDecisions.length,
+					recentTerminals: state.terminals.length,
+					recentDecisions: state.recentDecisions.length,
 				}),
 			},
 		],
 	]);
 }
 
-function projectRuntimeFact<T, R, TOut>(
+type FactKind = AdmissionHandoffRuntimeFact<unknown, unknown>["kind"];
+type TOutOf<T, R, K extends FactKind> = Extract<
+	AdmissionHandoffRuntimeFact<T, R>,
+	{ readonly kind: K }
+>["value"];
+
+/** A fact projection's function: the runtime facts of one kind, their values. */
+function factFn(kind: FactKind): NodeFn {
+	return (ctx) => {
+		const values: unknown[] = [];
+		for (const raw of ctx.deps[0].waves.flat()) {
+			const fact = raw as AdmissionHandoffRuntimeFact<unknown, unknown>;
+			if (fact.kind === kind) values.push(fact.value);
+		}
+		ctx.down(values.map((v) => ["DATA", v] as const));
+	};
+}
+
+function projectRuntimeFact<TOut, T, R>(
 	graph: Graph,
 	runtime: Node<AdmissionHandoffRuntimeFact<T, R>>,
 	name: string,
 	factory: string,
-	pick: (fact: AdmissionHandoffRuntimeFact<T, R>) => TOut | undefined,
+	kind: FactKind,
 ): Node<TOut> {
-	return graph.node<TOut>(
-		[runtime],
-		(ctx) => {
-			const values: TOut[] = [];
-			for (const raw of ctx.deps[0].waves.flat()) {
-				const value = pick(raw as AdmissionHandoffRuntimeFact<T, R>);
-				if (value !== undefined) values.push(value);
-			}
-			ctx.down(values.map((v) => ["DATA", v] as const));
-		},
-		{ name, factory, complete: "manual", error: "manual" },
-	);
+	return graph.node<TOut>([runtime], factFn(kind), {
+		name,
+		factory,
+		complete: "manual",
+		error: "manual",
+		recipe: { ref: ADMISSION_HANDOFF_FACT_REF, config: { kind } },
+	});
 }
 
 function pendingSize<T, R>(state: AdmissionHandoffRuntimeState<T, R>): number {
-	return state.pendingCandidates.size + state.pendingDecisions.size;
+	return state.pendingCandidates.length + state.pendingDecisions.length;
 }
 
 function isCandidate<T>(raw: unknown): raw is AdmissionHandoffCandidate<T> {
@@ -714,3 +850,89 @@ function assertPositiveBound(value: number, label: string): void {
 	if (!Number.isSafeInteger(value) || value < 1)
 		throw new RangeError(`admissionHandoff: ${label} must be a positive safe integer`);
 }
+
+const ADMISSION_HANDOFF_CORRELATION_REF = "admissionHandoff.correlation";
+const ADMISSION_HANDOFF_ACCEPTED_REF = "admissionHandoff.accepted";
+const ADMISSION_HANDOFF_FACT_REF = "admissionHandoff.fact";
+const FACT_KINDS: readonly FactKind[] = ["accepted", "rejected", "status", "issue", "cursor"];
+
+/** The correlation runtime's recipe config: the bundle's name, for its fact ids, and its bounds. */
+interface AdmissionHandoffCorrelationConfig {
+	readonly name: string;
+	readonly maxPending: number;
+	readonly maxRecent: number;
+}
+
+function recipeObject(config: unknown, ref: string): Record<string, unknown> {
+	if (config === null || typeof config !== "object" || Array.isArray(config))
+		throw new Error(`restoreGraph: '${ref}' recipe requires an object config`);
+	return config as Record<string, unknown>;
+}
+
+function recipeBound(value: unknown, ref: string, key: string): number {
+	if (!Number.isSafeInteger(value) || (value as number) < 1)
+		throw new Error(`restoreGraph: '${ref}' config.${key} must be a positive safe integer`);
+	return value as number;
+}
+
+/**
+ * Restore entries for the admission handoff's nodes (R-checkpoint, graphrefly-ts:D214): add them to
+ * the registry given to restoreGraph. The correlation and the accepted boundary keep their working
+ * copy in their private state, so a restore continues their pending items, terminals, replay checks
+ * and sequences. A checkpoint holds no retain: after a restore the host takes the bundle's hold on
+ * its accepted node again.
+ * @category patterns
+ * @example
+ * ```ts
+ * import { defaultRestoreRegistry, restoreGraph } from "@graphrefly/ts/graph";
+ * import { admissionHandoffRestoreRegistry } from "@graphrefly/ts/patterns";
+ *
+ * const g = restoreGraph(checkpoint, {
+ *   registry: { ...defaultRestoreRegistry, ...admissionHandoffRestoreRegistry },
+ * });
+ * ```
+ */
+export const admissionHandoffRestoreRegistry: Readonly<Record<string, GraphRecipeFactory<any>>> = {
+	[ADMISSION_HANDOFF_CORRELATION_REF]: {
+		ref: ADMISSION_HANDOFF_CORRELATION_REF,
+		validateConfig(config): AdmissionHandoffCorrelationConfig {
+			const c = recipeObject(config, ADMISSION_HANDOFF_CORRELATION_REF);
+			if (typeof c.name !== "string" || c.name.length === 0)
+				throw new Error(
+					`restoreGraph: '${ADMISSION_HANDOFF_CORRELATION_REF}' config.name must be a non-empty string`,
+				);
+			return {
+				name: c.name,
+				maxPending: recipeBound(c.maxPending, ADMISSION_HANDOFF_CORRELATION_REF, "maxPending"),
+				maxRecent: recipeBound(c.maxRecent, ADMISSION_HANDOFF_CORRELATION_REF, "maxRecent"),
+			};
+		},
+		build(config: AdmissionHandoffCorrelationConfig) {
+			return { fn: correlationFn(config) };
+		},
+	} satisfies GraphRecipeFactory<AdmissionHandoffCorrelationConfig>,
+	[ADMISSION_HANDOFF_ACCEPTED_REF]: {
+		ref: ADMISSION_HANDOFF_ACCEPTED_REF,
+		validateConfig(config): { readonly maxRecent: number } {
+			const c = recipeObject(config, ADMISSION_HANDOFF_ACCEPTED_REF);
+			return { maxRecent: recipeBound(c.maxRecent, ADMISSION_HANDOFF_ACCEPTED_REF, "maxRecent") };
+		},
+		build(config: { readonly maxRecent: number }) {
+			return { fn: acceptedFn(config.maxRecent) };
+		},
+	} satisfies GraphRecipeFactory<{ readonly maxRecent: number }>,
+	[ADMISSION_HANDOFF_FACT_REF]: {
+		ref: ADMISSION_HANDOFF_FACT_REF,
+		validateConfig(config): { readonly kind: FactKind } {
+			const kind = recipeObject(config, ADMISSION_HANDOFF_FACT_REF).kind;
+			if (!FACT_KINDS.includes(kind as FactKind))
+				throw new Error(
+					`restoreGraph: '${ADMISSION_HANDOFF_FACT_REF}' config.kind must be one of ${FACT_KINDS.join(", ")}`,
+				);
+			return { kind: kind as FactKind };
+		},
+		build(config: { readonly kind: FactKind }) {
+			return { fn: factFn(config.kind) };
+		},
+	} satisfies GraphRecipeFactory<{ readonly kind: FactKind }>,
+};
