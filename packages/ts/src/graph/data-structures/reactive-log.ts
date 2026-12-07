@@ -23,6 +23,7 @@ import type { GraphCheckpointJson } from "../checkpoint.js";
 import type { Graph } from "../graph.js";
 import { trimHeadOverflow } from "../policies/collection.js";
 import type { ViewCachePolicy } from "../policies/types.js";
+import { registerCollectionHold, restoredCollectionHandle } from "../restored-modules.js";
 import type { LogChange } from "./change.js";
 import {
 	type CollectionCore,
@@ -209,7 +210,8 @@ export function reactiveLog<T>(
 	const sliceMemo = new Map<string, Node<readonly T[]>>();
 	const pageMemo = new ViewMemoCache<string, ReactiveView<LogChange<T>, readonly T[]>>(viewCache);
 
-	return {
+	let disposed = false;
+	const handle: ReactiveLog<T> = {
 		delta: core.delta,
 		snapshot: core.snapshot,
 		request: core.request,
@@ -351,6 +353,7 @@ export function reactiveLog<T>(
 			return dispose;
 		},
 		dispose(): void {
+			disposed = true;
 			for (const d of binds) d();
 			binds.length = 0;
 			tailMemo.clear();
@@ -358,6 +361,36 @@ export function reactiveLog<T>(
 			pageMemo.disposeAll();
 		},
 	};
+	// The collection holds nothing from construction; its apply is held when made.
+	registerCollectionHold(handle, { hold: () => {}, disposed: () => disposed });
+	return handle;
+}
+
+/**
+ * The restored reactiveLog named `name` in a graph restoreGraph built (graphrefly-ts:D215): the
+ * handle its restore made, so the host writes through the collection's own API. The first call
+ * gives the handle; a later call gives the same handle; a call after its `dispose()` is
+ * refused. Write through the handle: a write that bypasses it before this call is not refused
+ * but is not reliably seen (see restoreGraph).
+ *
+ * @param graph - A graph restoreGraph returned.
+ * @param name - The collection's name.
+ * @returns The collection's handle.
+ * @category data-structures
+ * @example
+ * ```ts
+ * import { reactiveLog, reactiveLogOf } from "@graphrefly/ts/data-structures";
+ * import { defaultRestoreRegistry, graph, restoreGraph } from "@graphrefly/ts/graph";
+ *
+ * const original = graph();
+ * reactiveLog<number>(original, [1], { name: "log" });
+ * const restored = restoreGraph(original.checkpoint(), { registry: defaultRestoreRegistry });
+ * const log = reactiveLogOf<number>(restored, "log");
+ * log.append(2);
+ * ```
+ */
+export function reactiveLogOf<T>(graph: Graph, name: string): ReactiveLog<T> {
+	return restoredCollectionHandle<ReactiveLog<T>>("reactiveLogOf", "reactiveLog", graph, name);
 }
 
 /**

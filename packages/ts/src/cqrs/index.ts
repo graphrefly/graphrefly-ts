@@ -13,8 +13,13 @@ import type { NodeFn } from "../ctx/types.js";
 import { toCheckpointJson } from "../graph/checkpoint.js";
 import type { Graph } from "../graph/graph.js";
 import type { GraphRecipeContext, GraphRecipeFactory } from "../graph/restore.js";
+import {
+	restoredModuleHandle,
+	restoredNode,
+	restoredWithRecipe,
+} from "../graph/restored-modules.js";
 import { compoundTupleKey } from "../identity.js";
-import type { Node } from "../node/node.js";
+import type { Node, StateNode } from "../node/node.js";
 
 /** Command fact accepted by a CQRS bundle. */
 export interface CqrsCommand<T = unknown> {
@@ -295,25 +300,84 @@ export function cqrs<TCommand = unknown, TEvent = unknown>(
 	const errors = project<CqrsError>("error", "errors", "cqrsErrors");
 	const audit = project<CqrsAuditRecord>("audit", "audit", "cqrsAudit");
 	const cursor = project<CqrsCursor>("cursor", "cursor", "cqrsCursor");
-	graph.retain(runtime);
-	graph.retain(events);
-	graph.retain(status);
-	graph.retain(errors);
-	graph.retain(audit);
-	graph.retain(cursor);
+	return heldCqrs(graph, command, { runtime, events, status, errors, audit, cursor });
+}
+
+/** Take a CQRS bundle's hold, the nodes it retains, and give its handle. */
+function heldCqrs<TCommand, TEvent>(
+	graph: Graph,
+	command: StateNode<CqrsCommand<TCommand>>,
+	held: Omit<CqrsBundle<TCommand, TEvent>, "command" | "dispatch">,
+): CqrsBundle<TCommand, TEvent> {
+	graph.retain(held.runtime);
+	graph.retain(held.events);
+	graph.retain(held.status);
+	graph.retain(held.errors);
+	graph.retain(held.audit);
+	graph.retain(held.cursor);
 	return {
 		command,
-		runtime,
-		events,
-		status,
-		errors,
-		audit,
-		cursor,
+		...held,
 		dispatch(commandFact) {
 			command.set(commandFact);
 			return commandFact;
 		},
 	};
+}
+
+/**
+ * The restored CQRS bundle named `name` in a graph restoreGraph built (graphrefly-ts:D215). The
+ * first call takes the hold `cqrs` takes, its runtime and fact nodes, and gives the bundle's
+ * handle; a later call gives the same handle and takes no second hold. Dispatch through the
+ * handle: a command written to the command node through `graph.find` before this call is not
+ * refused but is not reliably seen (see restoreGraph).
+ *
+ * @param graph - A graph restoreGraph returned.
+ * @param name - The bundle's name.
+ * @returns The bundle's handle.
+ * @category cqrs
+ * @example
+ * ```ts
+ * import { cqrsOf, cqrsRestoreRegistry } from "@graphrefly/ts/cqrs";
+ * import { defaultRestoreRegistry, restoreGraph } from "@graphrefly/ts/graph";
+ *
+ * const restored = restoreGraph(checkpoint, {
+ *   registry: { ...defaultRestoreRegistry, ...cqrsRestoreRegistry, ...handlers },
+ * });
+ * const orders = cqrsOf(restored, "orders");
+ * orders.dispatch({ id: "c2", type: "place", payload: { sku: "a" } });
+ * ```
+ */
+export function cqrsOf<TCommand = unknown, TEvent = unknown>(
+	graph: Graph,
+	name: string,
+): CqrsBundle<TCommand, TEvent> {
+	return restoredModuleHandle(
+		{
+			entry: "cqrsOf",
+			module: "cqrs",
+			graph,
+			name,
+			found: (ids) =>
+				restoredWithRecipe(graph, ids, `${name}/runtime`, CQRS_RUNTIME_REF) &&
+				ids.has(`${name}/command`),
+		},
+		() => {
+			const node = <T>(suffix: string) => restoredNode<Node<T>>(graph, `${name}/${suffix}`);
+			return heldCqrs<TCommand, TEvent>(
+				graph,
+				restoredNode<StateNode<CqrsCommand<TCommand>>>(graph, `${name}/command`),
+				{
+					runtime: node("runtime"),
+					events: node("events"),
+					status: node("status"),
+					errors: node("errors"),
+					audit: node("audit"),
+					cursor: node("cursor"),
+				},
+			);
+		},
+	);
 }
 
 export interface CqrsProjectionOptions<TState, TEvent = unknown> {
@@ -420,11 +484,55 @@ export function cqrsProjection<TState, TEvent = unknown>(
 	const value = view<TState>("value", "cqrsProjectionValue");
 	const errors = view<CqrsProjectionError>("errors", "cqrsProjectionErrors");
 	const status = view<CqrsProjectionStatus>("status", "cqrsProjectionStatus");
-	graph.retain(frames);
-	graph.retain(value);
-	graph.retain(status);
-	graph.retain(errors);
-	return { frames, value, status, errors };
+	return heldCqrsProjection(graph, { frames, value, status, errors });
+}
+
+/** Take a projection's hold, its frames and views, and give its handle. */
+function heldCqrsProjection<TState>(
+	graph: Graph,
+	projection: CqrsProjection<TState>,
+): CqrsProjection<TState> {
+	graph.retain(projection.frames);
+	graph.retain(projection.value);
+	graph.retain(projection.status);
+	graph.retain(projection.errors);
+	return projection;
+}
+
+/**
+ * The restored CQRS projection named `name` in a graph restoreGraph built (graphrefly-ts:D215).
+ * The first call takes the hold `cqrsProjection` takes, its frames and views, and gives its
+ * handle; a later call gives the same handle and takes no second hold.
+ *
+ * @param graph - A graph restoreGraph returned.
+ * @param name - The projection's name.
+ * @returns The projection's handle.
+ * @category cqrs
+ * @example
+ * ```ts
+ * import { cqrsProjectionOf } from "@graphrefly/ts/cqrs";
+ *
+ * const balance = cqrsProjectionOf<number>(restored, "balance");
+ * balance.value.subscribe(render);
+ * ```
+ */
+export function cqrsProjectionOf<TState>(graph: Graph, name: string): CqrsProjection<TState> {
+	return restoredModuleHandle(
+		{
+			entry: "cqrsProjectionOf",
+			module: "cqrsProjection",
+			graph,
+			name,
+			found: (ids) => restoredWithRecipe(graph, ids, name, CQRS_PROJECTION_FRAMES_REF),
+		},
+		() =>
+			heldCqrsProjection<TState>(graph, {
+				frames: restoredNode(graph, name),
+				value: restoredNode(graph, `${name}/value`),
+				status: restoredNode(graph, `${name}/status`),
+				errors: restoredNode(graph, `${name}/errors`),
+			}),
+	);
 }
 
 function normalizeHandlers<TCommand, TEvent>(

@@ -589,12 +589,24 @@ export const apiSidebar = [
 				"link": "/api/reactiveindex"
 			},
 			{
+				"label": "reactiveIndexOf()",
+				"link": "/api/reactiveindexof"
+			},
+			{
 				"label": "reactiveList()",
 				"link": "/api/reactivelist"
 			},
 			{
+				"label": "reactiveListOf()",
+				"link": "/api/reactivelistof"
+			},
+			{
 				"label": "reactiveLog()",
 				"link": "/api/reactivelog"
+			},
+			{
+				"label": "reactiveLogOf()",
+				"link": "/api/reactivelogof"
 			},
 			{
 				"label": "mergeReactiveLogs()",
@@ -607,6 +619,10 @@ export const apiSidebar = [
 			{
 				"label": "reactiveMap()",
 				"link": "/api/reactivemap"
+			},
+			{
+				"label": "reactiveMapOf()",
+				"link": "/api/reactivemapof"
 			}
 		]
 	},
@@ -1139,8 +1155,16 @@ export const apiSidebar = [
 				"link": "/api/cqrs"
 			},
 			{
+				"label": "cqrsOf()",
+				"link": "/api/cqrsof"
+			},
+			{
 				"label": "cqrsProjection()",
 				"link": "/api/cqrsprojection"
+			},
+			{
+				"label": "cqrsProjectionOf()",
+				"link": "/api/cqrsprojectionof"
 			},
 			{
 				"label": "cqrsMessagingRecipe()",
@@ -1297,8 +1321,16 @@ export const apiSidebar = [
 				"link": "/api/processbundle"
 			},
 			{
+				"label": "processBundleOf()",
+				"link": "/api/processbundleof"
+			},
+			{
 				"label": "processEffectRunner()",
 				"link": "/api/processeffectrunner"
+			},
+			{
+				"label": "processEffectRunnerOf()",
+				"link": "/api/processeffectrunnerof"
 			},
 			{
 				"label": "retryStatusBundle()",
@@ -1349,6 +1381,10 @@ export const apiSidebar = [
 			{
 				"label": "admissionHandoff()",
 				"link": "/api/admissionhandoff"
+			},
+			{
+				"label": "admissionHandoffOf()",
+				"link": "/api/admissionhandoffof"
 			},
 			{
 				"label": "eventFlow()",

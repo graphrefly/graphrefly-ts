@@ -131,18 +131,21 @@ export {
 	type ReactiveIndexOpt,
 	type ReactiveIndexOptions,
 	reactiveIndex,
+	reactiveIndexOf,
 } from "./graph/data-structures/reactive-index.js";
 export {
 	type ReactiveList,
 	type ReactiveListOpt,
 	type ReactiveListOptions,
 	reactiveList,
+	reactiveListOf,
 } from "./graph/data-structures/reactive-list.js";
 export {
 	mergeReactiveLogs,
 	type ReactiveLog,
 	type ReactiveLogOptions,
 	reactiveLog,
+	reactiveLogOf,
 	scanLog,
 } from "./graph/data-structures/reactive-log.js";
 export {
@@ -152,6 +155,7 @@ export {
 	type ReactiveMapRetentionEntry,
 	type ReactiveMapRetentionPolicy,
 	reactiveMap,
+	reactiveMapOf,
 } from "./graph/data-structures/reactive-map.js";
 export type {
 	DescribedNode,

@@ -21,6 +21,7 @@ import type { Graph } from "../graph.js";
 import type { Operator } from "../operators.js";
 import { trimHeadOverflow } from "../policies/collection.js";
 import type { ReactiveOpt } from "../policies/types.js";
+import { registerCollectionHold, restoredCollectionHandle } from "../restored-modules.js";
 import type { ListChange } from "./change.js";
 import { type CollectionCore, type CollectionCoreOptions, collectionCore } from "./core.js";
 
@@ -277,7 +278,8 @@ export function reactiveList<T>(
 		ensureApply();
 	}
 
-	return {
+	let disposed = false;
+	const handle: ReactiveList<T> = {
 		delta: core.delta,
 		snapshot: core.snapshot,
 		request: core.request,
@@ -363,9 +365,40 @@ export function reactiveList<T>(
 			return dispose;
 		},
 		dispose(): void {
+			disposed = true;
 			for (const d of binds) d();
 			binds.length = 0;
 			releaseApply();
 		},
 	};
+	// The collection holds nothing from construction; its apply is held when made.
+	registerCollectionHold(handle, { hold: () => {}, disposed: () => disposed });
+	return handle;
+}
+
+/**
+ * The restored reactiveList named `name` in a graph restoreGraph built (graphrefly-ts:D215): the
+ * handle its restore made, so the host writes through the collection's own API. The first call
+ * gives the handle; a later call gives the same handle; a call after its `dispose()` is
+ * refused. Write through the handle: a write that bypasses it before this call is not refused
+ * but is not reliably seen (see restoreGraph).
+ *
+ * @param graph - A graph restoreGraph returned.
+ * @param name - The collection's name.
+ * @returns The collection's handle.
+ * @category data-structures
+ * @example
+ * ```ts
+ * import { reactiveList, reactiveListOf } from "@graphrefly/ts/data-structures";
+ * import { defaultRestoreRegistry, graph, restoreGraph } from "@graphrefly/ts/graph";
+ *
+ * const original = graph();
+ * reactiveList<number>(original, [1, 2], { name: "list" });
+ * const restored = restoreGraph(original.checkpoint(), { registry: defaultRestoreRegistry });
+ * const list = reactiveListOf<number>(restored, "list");
+ * list.append(3);
+ * ```
+ */
+export function reactiveListOf<T>(graph: Graph, name: string): ReactiveList<T> {
+	return restoredCollectionHandle<ReactiveList<T>>("reactiveListOf", "reactiveList", graph, name);
 }

@@ -53,6 +53,11 @@ import { checkOperatorInputs, operatorNodeFn, operatorSetup } from "./operators.
 import { pausableRestoreDescriptor } from "./pause.js";
 import { restartRecipes } from "./restart.js";
 import { type RestoredReceived, restoredNote } from "./restore-first-run.js";
+import {
+	forgetRestoredCollections,
+	keptCollections,
+	markRestoredGraph,
+} from "./restored-modules.js";
 import { timer } from "./sources.js";
 import { timeRecipes } from "./time.js";
 import { checkedTimers, type Timers } from "./timers.js";
@@ -220,19 +225,10 @@ type RestoredCollection =
 	| { kind: "reactiveLog"; collection: ReactiveLog<unknown> }
 	| { kind: "reactiveMap"; collection: ReactiveMap<unknown, unknown> };
 
-const restoredCollections = new WeakMap<Graph, Map<string, RestoredCollection>>();
-
+// The collections a restore builds are kept by graph: each collection's restored entry
+// (`reactiveListOf` and the others) gives its handle (graphrefly-ts:D215).
 function restoredCollectionMap(graph: Graph): Map<string, RestoredCollection> {
-	let map = restoredCollections.get(graph);
-	if (map === undefined) {
-		map = new Map();
-		restoredCollections.set(graph, map);
-	}
-	return map;
-}
-
-function clearRestoredCollectionMap(graph: Graph): void {
-	restoredCollections.delete(graph);
+	return keptCollections(graph) as Map<string, RestoredCollection>;
 }
 
 function collectionBaseId(
@@ -1091,14 +1087,26 @@ function constructPrepared(
 		for (const mount of prepared.mounts) {
 			topology.mount(out, constructPrepared(mount.prepared, registry, given), mount.at);
 		}
-	} finally {
-		clearRestoredCollectionMap(out);
+	} catch (error) {
+		forgetRestoredCollections(out);
+		throw error;
 	}
+	// graphrefly-ts:D215: each module's restored entry finds its instance among these ids.
+	markRestoredGraph(out, prepared.nodes.keys());
 	return out;
 }
 
 /**
  * Restore a new graph from a checkpoint and a registry of recipes (R-checkpoint).
+ *
+ * The graph has no subscribers, a module's own hold included. Each module that holds nodes from
+ * construction gives them back through its entry, `<module>Of(graph, name)` (`cqrsOf`,
+ * `processBundleOf`, `reactiveMapOf` and the others, graphrefly-ts:D215), which takes that hold
+ * and gives the module's handle. Write through the handle after the entry: a write that bypasses
+ * it (a write to the module's input found with `find`) before the hold is not refused, but until a
+ * restored node's first activation it receives no waves, so its first run takes only the last
+ * such write, and what it sends in that run reaches only the nodes already active: a node
+ * activating with it sees only its last value.
  *
  * @param checkpoint - A `graphrefly-ts/checkpoint@2` checkpoint; an earlier format is refused.
  * @param options - The registry of recipe factories, restore extensions and named definitions,

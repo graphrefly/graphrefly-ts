@@ -243,9 +243,33 @@ and `cqrs` bundles (with their user functions named by ref), and
 `admissionHandoff`. Add each one's registry fragment to the registry, for
 example `{ ...defaultRestoreRegistry, ...admissionHandoffRestoreRegistry }`.
 `messageBus`, `workQueue`, the wire bridges, and the solutions projectors and
-layout bundles are refused at capture. A checkpoint holds no retain: a restored
-graph has no subscribers, so the host retains or subscribes to what it wants
-active, such as a bundle's runtime, before it writes.
+layout bundles are refused at capture.
+
+A checkpoint holds no retain: a restored graph has no subscribers, a module's
+own hold included. Each module that holds nodes from construction has an entry
+that finds its restored instance by name, takes that hold back and gives the
+module's handle: `cqrsOf`, `cqrsProjectionOf`, `processBundleOf`,
+`processEffectRunnerOf`, `admissionHandoffOf`, `reactiveMapOf`,
+`reactiveListOf`, `reactiveLogOf` and `reactiveIndexOf`, each `(graph, name)`.
+
+```ts
+import { cqrsOf, cqrsProjectionOf, cqrsRestoreRegistry } from "@graphrefly/ts/cqrs";
+import { defaultRestoreRegistry, restoreGraph } from "@graphrefly/ts/graph";
+
+const restored = restoreGraph(checkpoint, {
+  registry: { ...defaultRestoreRegistry, ...cqrsRestoreRegistry, ...handlers },
+});
+const balance = cqrsProjectionOf<number>(restored, "balance");
+const bank = cqrsOf(restored, "bank");
+bank.dispatch({ id: "c2", type: "deposit", payload: { amount: 5 } });
+```
+
+A second call gives the same handle and takes no second hold; a call after the
+module's `release()` or `dispose()` is refused. Write through the handle after
+the entry. A write that bypasses it, to a module input found with `find`,
+before the hold is not refused, but it is not reliably seen: until a restored
+node's first activation it receives no waves, so its first run takes only the
+last such write, and what it sends then reaches only the nodes already active.
 
 ### Batch
 

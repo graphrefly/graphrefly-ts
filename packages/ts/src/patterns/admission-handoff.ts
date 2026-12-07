@@ -2,6 +2,11 @@ import type { Ctx, NodeFn } from "../ctx/types.js";
 import type { Graph } from "../graph/graph.js";
 import { moduleName } from "../graph/module-naming.js";
 import type { GraphRecipeFactory } from "../graph/restore.js";
+import {
+	restoredModuleHandle,
+	restoredNode,
+	restoredWithRecipe,
+} from "../graph/restored-modules.js";
 import type { Node } from "../node/node.js";
 
 /** A value proposed for a correlated admission handoff (graphrefly-ts:D147). */
@@ -239,9 +244,7 @@ export function admissionHandoff<T, R = unknown>(
 			recipe: { ref: ADMISSION_HANDOFF_ACCEPTED_REF, config: { maxRecent: opts.maxRecent } },
 		},
 	);
-	let releaseKeepalive: (() => void) | undefined = graph.retain(accepted);
-
-	return {
+	return heldAdmissionHandoff(graph, {
 		candidates: opts.candidates,
 		decisions: opts.decisions,
 		accepted,
@@ -273,11 +276,81 @@ export function admissionHandoff<T, R = unknown>(
 			"admissionHandoffCursor",
 			"cursor",
 		),
+	});
+}
+
+/** Take the handoff's hold, its accepted node, and give its handle. */
+function heldAdmissionHandoff<T, R>(
+	graph: Graph,
+	ports: Omit<AdmissionHandoffBundle<T, R>, "release">,
+	onReleased: () => void = () => {},
+): AdmissionHandoffBundle<T, R> {
+	let releaseKeepalive: (() => void) | undefined = graph.retain(ports.accepted);
+	return {
+		...ports,
 		release(): void {
-			releaseKeepalive?.();
+			if (releaseKeepalive === undefined) return;
+			releaseKeepalive();
 			releaseKeepalive = undefined;
+			onReleased();
 		},
 	};
+}
+
+/**
+ * The restored admission handoff named `name` in a graph restoreGraph built
+ * (graphrefly-ts:D215). The first call takes the hold `admissionHandoff` takes, its accepted
+ * node, and gives its handle, whose `candidates` and `decisions` are the restored correlation's
+ * inputs; a later call gives the same handle; a call after its `release()` is refused.
+ *
+ * @param graph - A graph restoreGraph returned.
+ * @param name - The handoff's name.
+ * @returns The handoff's handle.
+ * @category patterns
+ * @example
+ * ```ts
+ * import { defaultRestoreRegistry, restoreGraph } from "@graphrefly/ts/graph";
+ * import { admissionHandoffOf, admissionHandoffRestoreRegistry } from "@graphrefly/ts/patterns";
+ *
+ * const restored = restoreGraph(checkpoint, {
+ *   registry: { ...defaultRestoreRegistry, ...admissionHandoffRestoreRegistry },
+ * });
+ * const handoff = admissionHandoffOf(restored, "handoff");
+ * handoff.accepted.subscribe(render);
+ * ```
+ */
+export function admissionHandoffOf<T, R = unknown>(
+	graph: Graph,
+	name: string,
+): AdmissionHandoffBundle<T, R> {
+	return restoredModuleHandle(
+		{
+			entry: "admissionHandoffOf",
+			module: "admissionHandoff",
+			graph,
+			name,
+			found: (ids) =>
+				restoredWithRecipe(graph, ids, `${name}/correlation`, ADMISSION_HANDOFF_CORRELATION_REF) &&
+				restoredWithRecipe(graph, ids, `${name}/accepted`, ADMISSION_HANDOFF_ACCEPTED_REF),
+		},
+		(released) => {
+			const correlation = restoredNode<Node<unknown>>(graph, `${name}/correlation`);
+			const port = <N>(suffix: string) => restoredNode<N>(graph, `${name}/${suffix}`);
+			return heldAdmissionHandoff<T, R>(
+				graph,
+				{
+					candidates: correlation.deps[0] as AdmissionHandoffBundle<T, R>["candidates"],
+					decisions: correlation.deps[1] as AdmissionHandoffBundle<T, R>["decisions"],
+					accepted: port("accepted"),
+					rejected: port("rejected"),
+					status: port("status"),
+					issues: port("issues"),
+					cursor: port("cursor"),
+				},
+				released,
+			);
+		},
+	);
 }
 
 function admissionHandoffState<T, R>(): AdmissionHandoffRuntimeState<T, R> {

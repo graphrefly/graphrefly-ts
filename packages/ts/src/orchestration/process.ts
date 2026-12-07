@@ -6,11 +6,16 @@ import * as topologyModule from "../graph/topology.js";
 
 import type { NodeFn } from "../ctx/types.js";
 import { toCheckpointJson } from "../graph/checkpoint.js";
-import type { Graph, TopologyGroup } from "../graph/graph.js";
+import { type Graph, releaseGraphNodes, type TopologyGroup } from "../graph/graph.js";
 import type { GraphRecipeContext, GraphRecipeFactory } from "../graph/restore.js";
+import {
+	restoredModuleHandle,
+	restoredNode,
+	restoredWithRecipe,
+} from "../graph/restored-modules.js";
 import { compoundTupleKey } from "../identity.js";
 import { type AttachableInput, attachableInput } from "../node/attachable-input.js";
-import type { Node } from "../node/node.js";
+import type { Node, StateNode } from "../node/node.js";
 import type { NodeOptions } from "../node/types.js";
 import type { Message } from "../protocol/messages.js";
 import type {
@@ -193,27 +198,56 @@ export function processBundle<
 	const status = project<ProcessStatus>("status", "status", "processStatus");
 	const errors = project<ProcessError>("error", "errors", "processErrors");
 	const cursor = project<ProcessCursor>("cursor", "cursor", "processCursor");
+	return heldProcessBundle<TCommand, TState, TEvent, TEffect>(
+		graph,
+		name,
+		dispatchInput,
+		runtime,
+		{ command, events, state, audit, effectRequests, status, errors, cursor },
+		{ input: commandSources, detaches: commandDetaches },
+		(reason) => topology.release({ reason }),
+	);
+}
+
+/** A process command node's attachable input and the detach of each source attached to it. */
+interface ProcessCommandInput {
+	readonly input: AttachableInput;
+	readonly detaches: Map<Node<unknown>, () => void>;
+}
+
+type ProcessBundleNodes<TCommand, TState, TEvent, TEffect> = Omit<
+	ProcessBundle<TCommand, TState, TEvent, TEffect>,
+	"dispatch" | "release"
+>;
+
+/**
+ * Take a process bundle's hold, its runtime and fact nodes, and give its handle; the release lets
+ * the hold go and releases the bundle's nodes through `releaseNodes`.
+ */
+function heldProcessBundle<TCommand, TState, TEvent, TEffect>(
+	graph: Graph,
+	name: string,
+	dispatchInput: { set(value: ProcessCommand<TCommand>): void },
+	runtime: Node<unknown>,
+	nodes: ProcessBundleNodes<TCommand, TState, TEvent, TEffect>,
+	commandInput: ProcessCommandInput,
+	releaseNodes: (reason: string) => void,
+	onReleased: () => void = () => {},
+): ProcessBundle<TCommand, TState, TEvent, TEffect> {
 	const retainProcessNodes = () => [
 		graph.retain(runtime),
-		graph.retain(events),
-		graph.retain(state),
-		graph.retain(audit),
-		graph.retain(effectRequests),
-		graph.retain(status),
-		graph.retain(errors),
-		graph.retain(cursor),
+		graph.retain(nodes.events),
+		graph.retain(nodes.state),
+		graph.retain(nodes.audit),
+		graph.retain(nodes.effectRequests),
+		graph.retain(nodes.status),
+		graph.retain(nodes.errors),
+		graph.retain(nodes.cursor),
 	];
 	let releaseRetains = retainProcessNodes();
 	let released = false;
 	const bundle: ProcessBundle<TCommand, TState, TEvent, TEffect> = {
-		command,
-		events,
-		state,
-		audit,
-		effectRequests,
-		status,
-		errors,
-		cursor,
+		...nodes,
 		dispatch(next) {
 			dispatchInput.set(next);
 			return next;
@@ -224,11 +258,12 @@ export function processBundle<
 			releaseRetains = [];
 			for (const releaseRetain of activeRetains) releaseRetain();
 			try {
-				topology.release({ reason: `${name}.process.release` });
+				releaseNodes(`${name}.process.release`);
 				released = true;
 				processCommandSources.delete(
 					bundle as unknown as ProcessBundle<unknown, unknown, unknown, unknown>,
 				);
+				onReleased();
 			} catch (error) {
 				releaseRetains = retainProcessNodes();
 				throw error;
@@ -237,9 +272,96 @@ export function processBundle<
 	};
 	processCommandSources.set(
 		bundle as unknown as ProcessBundle<unknown, unknown, unknown, unknown>,
-		{ input: commandSources, detaches: commandDetaches, commandId: `${name}/command` },
+		{ ...commandInput, commandId: `${name}/command` },
 	);
 	return bundle;
+}
+
+/**
+ * The restored process bundle named `name` in a graph restoreGraph built (graphrefly-ts:D215).
+ * The first call takes the hold `processBundle` takes, its runtime and fact nodes, and gives its
+ * handle; a later call gives the same handle; its `release()` releases the bundle's nodes as the
+ * constructor's does, and a call after it is refused. A runner given the handle attaches to the
+ * restored command input as to a new bundle's.
+ *
+ * @param graph - A graph restoreGraph returned.
+ * @param name - The bundle's name.
+ * @returns The bundle's handle.
+ * @category orchestration
+ * @example
+ * ```ts
+ * import { defaultRestoreRegistry, restoreGraph } from "@graphrefly/ts/graph";
+ * import { processBundleOf, processRestoreRegistry } from "@graphrefly/ts/orchestration";
+ *
+ * const restored = restoreGraph(checkpoint, {
+ *   registry: {
+ *     ...defaultRestoreRegistry,
+ *     ...processRestoreRegistry,
+ *     "orders.reduce": { kind: "definition", ref: "orders.reduce", fn: reduce },
+ *   },
+ * });
+ * const orders = processBundleOf(restored, "orders");
+ * orders.dispatch({ id: "c2", type: "place", payload: {} });
+ * ```
+ */
+export function processBundleOf<
+	TCommand = unknown,
+	TState = unknown,
+	TEvent = unknown,
+	TEffect = unknown,
+>(graph: Graph, name: string): ProcessBundle<TCommand, TState, TEvent, TEffect> {
+	return restoredModuleHandle(
+		{
+			entry: "processBundleOf",
+			module: "processBundle",
+			graph,
+			name,
+			found: (ids) =>
+				restoredWithRecipe(graph, ids, `${name}/runtime`, PROCESS_RUNTIME_REF) &&
+				restoredWithRecipe(graph, ids, `${name}/command`, PROCESS_COMMAND_REF) &&
+				ids.has(`${name}/dispatch`),
+		},
+		(released) => {
+			const node = <T>(suffix: string) => restoredNode<Node<T>>(graph, `${name}/${suffix}`);
+			const dispatchInput = restoredNode<StateNode<ProcessCommand<TCommand>>>(
+				graph,
+				`${name}/dispatch`,
+			);
+			const runtime = node("runtime");
+			const nodes: ProcessBundleNodes<TCommand, TState, TEvent, TEffect> = {
+				command: node("command"),
+				events: node("events"),
+				state: node("state"),
+				audit: node("audit"),
+				effectRequests: node("effectRequests"),
+				status: node("status"),
+				errors: node("errors"),
+				cursor: node("cursor"),
+			};
+			const members: Node<unknown>[] = [
+				dispatchInput,
+				nodes.command,
+				runtime,
+				nodes.events,
+				nodes.state,
+				nodes.audit,
+				nodes.effectRequests,
+				nodes.status,
+				nodes.errors,
+				nodes.cursor,
+			];
+			return heldProcessBundle<TCommand, TState, TEvent, TEffect>(
+				graph,
+				name,
+				dispatchInput,
+				runtime,
+				nodes,
+				restoredProcessInput(graph, `${name}/command`),
+				(reason) => releaseGraphNodes(graph, members, { reason }),
+				released,
+			);
+		},
+	);
 }
 
 /**
@@ -329,45 +451,136 @@ export function processEffectRunner<TEffect = unknown, TResult = unknown>(
 			recipe: { ref: RUNNER_STATUS_REF },
 		},
 	);
+	return heldProcessEffectRunner<TEffect, TResult>(
+		graph,
+		name,
+		{ requests, outcomes, commands, status, errors },
+		{
+			attach: () => attachProcessCommandSource(process, commands),
+			detach: () => detachProcessCommandSource(process, commands),
+		},
+		(reason) => topology.release({ reason }),
+	);
+}
+
+/**
+ * Take a runner's hold, attach its commands to the process command input and give its handle;
+ * the release detaches them, lets the hold go and releases the runner's nodes.
+ */
+function heldProcessEffectRunner<TEffect, TResult>(
+	graph: Graph,
+	name: string,
+	nodes: Omit<ProcessEffectRunnerBundle<TEffect, TResult>, "release">,
+	link: { readonly attach: () => void; readonly detach: () => void },
+	releaseNodes: (reason: string) => void,
+	onReleased: () => void = () => {},
+): ProcessEffectRunnerBundle<TEffect, TResult> {
 	const retainRunnerNodes = () => [
-		graph.retain(requests),
-		graph.retain(outcomes),
-		graph.retain(commands),
-		graph.retain(status),
-		graph.retain(errors),
+		graph.retain(nodes.requests),
+		graph.retain(nodes.outcomes),
+		graph.retain(nodes.commands),
+		graph.retain(nodes.status),
+		graph.retain(nodes.errors),
 	];
 	let releaseRetains = retainRunnerNodes();
 	try {
-		attachProcessCommandSource(process, commands);
+		link.attach();
 	} catch (error) {
 		for (const releaseRetain of releaseRetains) releaseRetain();
 		releaseRetains = [];
-		topology.release({ reason: `${name}.effectRunner.failedAttach` });
+		releaseNodes(`${name}.effectRunner.failedAttach`);
 		throw error;
 	}
 	let released = false;
 	return {
-		requests,
-		outcomes,
-		commands,
-		status,
-		errors,
+		...nodes,
 		release() {
 			if (released) return;
 			const activeRetains = releaseRetains;
 			releaseRetains = [];
 			for (const releaseRetain of activeRetains) releaseRetain();
-			detachProcessCommandSource(process, commands);
+			link.detach();
 			try {
-				topology.release({ reason: `${name}.effectRunner.release` });
+				releaseNodes(`${name}.effectRunner.release`);
 				released = true;
+				onReleased();
 			} catch (error) {
-				attachProcessCommandSource(process, commands);
+				link.attach();
 				releaseRetains = retainRunnerNodes();
 				throw error;
 			}
 		},
 	};
+}
+
+/**
+ * The restored effect runner named `name` in a graph restoreGraph built (graphrefly-ts:D215).
+ * The first call takes the hold `processEffectRunner` takes and gives its handle; its commands
+ * stay attached to the restored process command input they were attached to; its `release()`
+ * detaches them and releases the runner's nodes as the constructor's does, and a call after it
+ * is refused.
+ *
+ * @param graph - A graph restoreGraph returned.
+ * @param name - The runner's name.
+ * @returns The runner's handle.
+ * @category orchestration
+ * @example
+ * ```ts
+ * import { processEffectRunnerOf } from "@graphrefly/ts/orchestration";
+ *
+ * const runner = processEffectRunnerOf(restored, "worker");
+ * runner.status.subscribe(render);
+ * ```
+ */
+export function processEffectRunnerOf<TEffect = unknown, TResult = unknown>(
+	graph: Graph,
+	name: string,
+): ProcessEffectRunnerBundle<TEffect, TResult> {
+	return restoredModuleHandle(
+		{
+			entry: "processEffectRunnerOf",
+			module: "processEffectRunner",
+			graph,
+			name,
+			found: (ids) =>
+				restoredWithRecipe(graph, ids, `${name}/runtime`, RUNNER_RUNTIME_REF) &&
+				restoredWithRecipe(graph, ids, `${name}/requests`, RUNNER_REQUESTS_REF) &&
+				restoredWithRecipe(graph, ids, `${name}/commands`, RUNNER_PROJECTION_REF),
+		},
+		(released) => {
+			const node = <T>(suffix: string) => restoredNode<Node<T>>(graph, `${name}/${suffix}`);
+			const nodes: Omit<ProcessEffectRunnerBundle<TEffect, TResult>, "release"> = {
+				requests: node("requests"),
+				outcomes: node("outcomes"),
+				commands: node("commands"),
+				status: node("status"),
+				errors: node("errors"),
+			};
+			const runtime = node("runtime");
+			const recipe = graph.definition(nodes.commands).recipe as {
+				readonly config?: RunnerProjectionConfig;
+			};
+			const processCommand = recipe.config?.processCommand;
+			const members: Node<unknown>[] = [
+				nodes.requests,
+				runtime,
+				nodes.outcomes,
+				nodes.commands,
+				nodes.errors,
+				nodes.status,
+			];
+			return heldProcessEffectRunner<TEffect, TResult>(
+				graph,
+				name,
+				nodes,
+				processCommand === undefined
+					? { attach: () => {}, detach: () => {} }
+					: restoredRunnerLink(graph, processCommand, `${name}/commands`, nodes.commands),
+				(reason) => releaseGraphNodes(graph, members, { reason }),
+				released,
+			);
+		},
+	);
 }
 
 interface ProcessEffectRunnerState {
@@ -610,25 +823,80 @@ function restoredAttachmentList(graph: Graph, commandId: string): string[] {
 	return list;
 }
 
+/** A restored process command node's input, kept by graph and node id (graphrefly-ts:D215). */
+interface RestoredProcessInput extends ProcessCommandInput {
+	bound: boolean;
+}
+
+const restoredProcessInputs = new WeakMap<Graph, Map<string, RestoredProcessInput>>();
+
 function restoredProcessCommandSetup(ctx: GraphRecipeContext): NodeOptions["setup"] {
-	const input = attachableInput();
 	const { graph, id } = ctx;
-	let attached = false;
+	const item: RestoredProcessInput = {
+		input: attachableInput(),
+		detaches: new Map(),
+		bound: false,
+	};
+	let byCommand = restoredProcessInputs.get(graph);
+	if (byCommand === undefined) {
+		byCommand = new Map();
+		restoredProcessInputs.set(graph, byCommand);
+	}
+	byCommand.set(id, item);
 	return (nodeCtx) => {
-		if (!attached) {
-			attached = true;
-			const self = graph.find(id);
-			if (self === undefined) throw new Error(`restoreGraph: '${id}' was not restored`);
-			input.bind(self);
-			// Attached before the input's setup, which rewires to every attached source.
-			for (const sourceId of restoredProcessAttachments.get(graph)?.get(id) ?? []) {
-				const source = graph.find(sourceId);
-				if (source === undefined)
-					throw new Error(`restoreGraph: '${id}' attaches '${sourceId}', which was not restored`);
-				input.attach(source);
-			}
+		restoredProcessInput(graph, id);
+		return item.input.setup(nodeCtx);
+	};
+}
+
+/**
+ * A restored command node's input, bound to its node with the restored runners' commands
+ * attached: at its first setup, or before it when an entry asks for it first.
+ */
+function restoredProcessInput(graph: Graph, id: string): RestoredProcessInput {
+	const item = restoredProcessInputs.get(graph)?.get(id);
+	if (item === undefined)
+		throw new Error(`restoreGraph: '${id}' is not a restored process command`);
+	if (!item.bound) {
+		const self = graph.find(id);
+		if (self === undefined) throw new Error(`restoreGraph: '${id}' was not restored`);
+		item.input.bind(self);
+		item.bound = true;
+		// Attached before the input's setup, which rewires to every attached source.
+		for (const sourceId of restoredProcessAttachments.get(graph)?.get(id) ?? []) {
+			const source = graph.find(sourceId);
+			if (source === undefined)
+				throw new Error(`restoreGraph: '${id}' attaches '${sourceId}', which was not restored`);
+			if (!item.detaches.has(source)) item.detaches.set(source, item.input.attach(source));
 		}
-		return input.setup(nodeCtx);
+	}
+	return item;
+}
+
+/** How a restored runner's commands attach to and detach from the restored process input. */
+function restoredRunnerLink(
+	graph: Graph,
+	commandId: string,
+	sourceId: string,
+	commands: Node<unknown>,
+): { readonly attach: () => void; readonly detach: () => void } {
+	return {
+		attach() {
+			const list = restoredAttachmentList(graph, commandId);
+			if (!list.includes(sourceId)) list.push(sourceId);
+			const item = restoredProcessInputs.get(graph)?.get(commandId);
+			if (item?.bound === true && !item.detaches.has(commands))
+				item.detaches.set(commands, item.input.attach(commands));
+		},
+		detach() {
+			const list = restoredProcessAttachments.get(graph)?.get(commandId);
+			const at = list?.indexOf(sourceId) ?? -1;
+			if (at >= 0) list?.splice(at, 1);
+			const item = restoredProcessInputs.get(graph)?.get(commandId);
+			const detach = item?.detaches.get(commands);
+			item?.detaches.delete(commands);
+			detach?.();
+		},
 	};
 }
 

@@ -40,6 +40,7 @@ import {
 	trimHeadOverflow,
 } from "../policies/collection.js";
 import type { ReactiveOpt, RetentionPolicy, ViewCachePolicy } from "../policies/types.js";
+import { registerCollectionHold, restoredCollectionHandle } from "../restored-modules.js";
 import { timer } from "../sources.js";
 import type { MapChange } from "./change.js";
 import {
@@ -673,7 +674,7 @@ function createReactiveMap<K, V>(
 		registerBackendStateContributor(intent as Node<unknown>, () => backend.checkpointEntries());
 	}
 	folders.bind(apply as Node<unknown>);
-	const releaseApply = graph.retain(apply);
+	let releaseApply = graph.retain(apply);
 	const binds: Array<() => void> = [];
 
 	function doSet(key: K, value: V, ttl?: number): void {
@@ -715,7 +716,8 @@ function createReactiveMap<K, V>(
 		return view;
 	}
 
-	return {
+	let disposed = false;
+	const handle: ReactiveMap<K, V> = {
 		delta,
 		snapshot,
 		request,
@@ -788,10 +790,46 @@ function createReactiveMap<K, V>(
 			return dispose;
 		},
 		dispose(): void {
+			disposed = true;
 			selectMemo.disposeAll();
 			for (const d of binds) d();
 			binds.length = 0;
 			releaseApply();
 		},
 	};
+	// restoreGraph's construction takes no hold; the restored entry takes the apply hold.
+	registerCollectionHold(handle, {
+		hold: () => {
+			releaseApply = graph.retain(apply as Node<unknown>);
+		},
+		disposed: () => disposed,
+	});
+	return handle;
+}
+
+/**
+ * The restored reactiveMap named `name` in a graph restoreGraph built (graphrefly-ts:D215): the
+ * handle its restore made, so the host writes through the collection's own API. The first call
+ * takes the hold its constructor takes, its apply node, and gives the handle; a later call gives
+ * the same handle; a call after its `dispose()` is refused. Write through the handle: a write
+ * that bypasses it before this call is not refused but is not reliably seen (see restoreGraph).
+ *
+ * @param graph - A graph restoreGraph returned.
+ * @param name - The collection's name.
+ * @returns The collection's handle.
+ * @category data-structures
+ * @example
+ * ```ts
+ * import { reactiveMap, reactiveMapOf } from "@graphrefly/ts/data-structures";
+ * import { defaultRestoreRegistry, graph, restoreGraph } from "@graphrefly/ts/graph";
+ *
+ * const original = graph();
+ * reactiveMap<string, number>(original, { name: "map" }).set("a", 1);
+ * const restored = restoreGraph(original.checkpoint(), { registry: defaultRestoreRegistry });
+ * const map = reactiveMapOf<string, number>(restored, "map");
+ * map.set("b", 2);
+ * ```
+ */
+export function reactiveMapOf<K, V>(graph: Graph, name: string): ReactiveMap<K, V> {
+	return restoredCollectionHandle<ReactiveMap<K, V>>("reactiveMapOf", "reactiveMap", graph, name);
 }
