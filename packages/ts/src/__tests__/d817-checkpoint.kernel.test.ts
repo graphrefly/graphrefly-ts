@@ -426,6 +426,36 @@ describe("C-55 (R-checkpoint@3): the checkpoint holds the list and the recipe as
 		expect(declared(r, "P")).toEqual(["b"]);
 		expect(sinkOf(nodeOf(r, "P"))).toEqual([[["START"], ["DATA", 12]]]);
 	});
+
+	it("C-55 (R-checkpoint@3): Q's configuration, read from JSON with an own key named __proto__, is captured and given to the restored factory whole", () => {
+		// The four-repository review of 2026-12-07 (graphrefly:B157): the kernel's copy lost the key
+		// and gave the copy a prototype, so the capture refused Q's configuration as not JSON.
+		const text = '{"__proto__":{"x":1},"k":2}';
+		const got: string[] = [];
+		const withQ: GraphRestoreRegistry = {
+			q: {
+				ref: "q",
+				build: (config) => {
+					got.push(JSON.stringify(config));
+					return { fn: plusK(config as Config) };
+				},
+			},
+		};
+		const g = graph();
+		const a = g.state(1, { name: "a" });
+		const config = JSON.parse(text) as Config;
+		const q = g.node<number>([a], plusK(config), { name: "Q", recipe: { ref: "q", config } });
+		const live = sinkOf(q);
+		expect(live).toEqual([[["START"], ["DATA", 3]]]);
+		const saved = roundTrip(g.checkpoint());
+		expect(JSON.stringify(saved)).toContain('"__proto__":{"x":1}');
+		const r = restoreGraph(saved, { registry: withQ });
+		expect(got).toEqual([text]);
+		expect(JSON.stringify((r.definition("Q").recipe as { config: object }).config)).toBe(text);
+		expect(sinkOf(nodeOf(r, "Q"))).toEqual([[["START"], ["DATA", 3]]]);
+		// The restored graph's own capture holds the key as well.
+		expect(JSON.stringify(roundTrip(r.checkpoint()))).toContain('"__proto__":{"x":1}');
+	});
 });
 
 describe("C-57 (R-checkpoint@3): a restored node does not see an equal value sent again before its first activation", () => {

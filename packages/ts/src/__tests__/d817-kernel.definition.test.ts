@@ -120,6 +120,25 @@ describe("C-55 (R-node@4): the kernel keeps the dependency list and the recipe a
 		expect(f.log).toEqual([[["START"], ["DATA", 12]]]);
 	});
 
+	it("Q: a configuration read from JSON keeps its own key named __proto__, at creation and at a replace", () => {
+		// JSON.parse gives an own key named __proto__; a copy that assigns it sets the copy's
+		// prototype and loses the key (the four-repository review of 2026-12-07, graphrefly:B157).
+		const text = '{"__proto__":{"x":1},"k":2}';
+		const ownKeys = (config: unknown) => Object.keys(config as object).sort();
+		const g = graph();
+		const a = g.state(1, { name: "a" });
+		const q = g.node<number>([a], () => {}, {
+			name: "q",
+			recipe: { ref: "r", config: JSON.parse(text) },
+		});
+		const read = (g.definition(q).recipe as { config: object }).config;
+		expect(ownKeys(read)).toEqual(["__proto__", "k"]);
+		expect(JSON.stringify(read)).toBe(text);
+		expect(Object.getPrototypeOf(read)).toBe(Object.prototype);
+		g.replace(q, [a], () => {}, { recipe: { ref: "r", config: JSON.parse(text) } });
+		expect(JSON.stringify((g.definition(q).recipe as { config: object }).config)).toBe(text);
+	});
+
 	it("a rewire asked for through P's ctx in a batch body takes the list as it was when asked for", () => {
 		const f = setup();
 		const wired: Node<unknown>[] = [f.b, f.c];

@@ -97,7 +97,19 @@ export function copyData<T>(value: T, seen = new Map<unknown, unknown>()): T {
 	if (proto !== Object.prototype && proto !== null) return value;
 	const out: Record<string, unknown> = {};
 	seen.set(value, out);
-	for (const [key, item] of Object.entries(value)) out[key] = copyData(item, seen);
+	for (const [key, item] of Object.entries(value)) {
+		const copied = copyData(item, seen);
+		if (key !== "__proto__") out[key] = copied;
+		// JSON.parse gives an own key named __proto__; assigning it would set the copy's prototype and
+		// lose the key, so that one key is defined.
+		else
+			Object.defineProperty(out, key, {
+				value: copied,
+				writable: true,
+				enumerable: true,
+				configurable: true,
+			});
+	}
 	return out as T;
 }
 
