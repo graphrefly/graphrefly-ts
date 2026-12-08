@@ -44,7 +44,7 @@ import {
 } from "../node/node.js";
 import { constructionAcquisitions, type NodeAcquisition } from "../node/owned-acquisition.js";
 import type { NodeDefinition, NodeSeed, ReplaceOptions } from "../node/types.js";
-import { errorPayload, SENTINEL } from "../protocol/messages.js";
+import { SENTINEL } from "../protocol/messages.js";
 import { normalizeTopologyMeta } from "./blueprint.js";
 import {
 	CHECKPOINT_REFUSAL,
@@ -1124,7 +1124,8 @@ export function derivedNodeFn(fn: (...values: unknown[]) => unknown): NodeFn {
 
 /**
  * @internal effect's sugar over a value-level callback: its node function and the setup that
- * runs the latest run's cleanup when the lifetime closes (R-lifetime).
+ * runs the latest run's cleanup when the lifetime closes (R-lifetime). A throw of the callback is
+ * the node's ERROR, as any function's throw is (R-failure@5).
  */
 export function effectNodeParts(
 	fn: (...values: unknown[]) => unknown,
@@ -1138,13 +1139,11 @@ export function effectNodeParts(
 	const ctxFn: NodeFn = (ctx: Ctx) => {
 		const args = sugarGate(ctx);
 		if (args === undefined) return;
-		try {
-			const cleanup = fn(...args);
-			if (typeof cleanup === "function") cleanups.set(ctx.signal, cleanup as () => void);
-			else cleanups.delete(ctx.signal);
-		} catch (e) {
-			ctx.down([["ERROR", errorPayload(e, "effect threw without a valid error payload")]]);
-		}
+		// A throw is the node's ERROR, with the payload the kernel gives any throw (R-failure@5); the
+		// run before's cleanup stays, for the lifetime's cleanup to run.
+		const cleanup = fn(...args);
+		if (typeof cleanup === "function") cleanups.set(ctx.signal, cleanup as () => void);
+		else cleanups.delete(ctx.signal);
 	};
 	const setup = (ctx: Ctx): (() => void) => {
 		const userCleanup = userSetup?.(ctx);

@@ -127,6 +127,55 @@ describe("C-56 (3) (R-failure@5): a throw's ERROR payload", () => {
 	});
 });
 
+describe("R-failure@5: a throw of graph.effect's callback gives the ERROR payload an ordinary node's throw gives", () => {
+	// The four-repository review of 2026-12-07, finding 6: the effect's wrapper caught the throw
+	// and converted it as a host failure is converted, so every payload was an Error object.
+	const effectEndedWith = (thrown: unknown) => {
+		const g = graph();
+		const a = g.state<number>(1, { name: "a" });
+		const cleanups: number[] = [];
+		const e = g.effect(
+			[a],
+			(v) => {
+				if (v === 2) throw thrown;
+				return () => cleanups.push(v as number);
+			},
+			{ name: "e" },
+		);
+		const log = sinkOf(e);
+		log.length = 0;
+		a.set(2);
+		return { log, cleanups, e };
+	};
+	const nodeEndedWith = (thrown: unknown) => {
+		const f = over((ctx) => {
+			if (ctx.deps[0].value === 2) throw thrown;
+		});
+		f.a.set(2);
+		return f.log;
+	};
+
+	it.each([
+		["an Error", new Error("boom"), "boom"],
+		["a string", "text", "text"],
+		["a record", { code: 1 }, { code: 1 }],
+		["null", null, null],
+		["undefined, which cannot be a payload", undefined, ""],
+		["true, which cannot be a payload", true, ""],
+		["false, which cannot be a payload", false, ""],
+	])("thrown %s gives %j", (_, thrown, payload) => {
+		const f = effectEndedWith(thrown);
+		expect(f.log).toEqual([pending(["ERROR", payload])]);
+		expect(f.log).toEqual(nodeEndedWith(thrown));
+		expect(f.e.status.output).toBe("errored");
+	});
+
+	it("the run before's cleanup still runs, once, when the throw ends the effect", () => {
+		const f = effectEndedWith(new Error("boom"));
+		expect(f.cleanups).toEqual([1]);
+	});
+});
+
 describe("C-56 (4) (R-terminals@2, R-invalidation@2): an INVALIDATE in the wave of a dependency's ERROR takes effect first", () => {
 	for (const invalidate of ["auto", "manual"] as const)
 		for (const errorFirst of [true, false]) {
