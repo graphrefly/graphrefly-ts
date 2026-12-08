@@ -133,7 +133,10 @@ export function moduleClosing(opts: ModuleClosingOptions): ModuleClosing {
 			() => pending.delete(work),
 		);
 	};
-	/** Runs one bounded step; true when it ended within its bound. */
+	/**
+	 * Runs one bounded step; true when it ended within its bound. The bound runs on the host's
+	 * timers, not the graph's (graphrefly-ts:D221).
+	 */
 	const bounded = async (step: string, run: () => unknown, boundMs: number): Promise<boolean> => {
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const work = Promise.resolve()

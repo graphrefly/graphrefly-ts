@@ -883,6 +883,7 @@ export function httpToolProviderRuntime(
 			controller,
 			input,
 			request,
+			// The run's own limit runs on the host's timers (graphrefly-ts:D221).
 			timeout: setTimeout(() => {
 				// A timer that fires after the close's abort is not the run's timeout.
 				if (controller.signal.aborted) return;
