@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, d797-kernel-migration]
+    branches: [main]
   pull_request:
     branches: [main]
 
