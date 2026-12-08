@@ -370,6 +370,55 @@ describe("C-1b — a wire edge group releases each cause whole, in order, at mos
 		expect(got.x.flat().some((m) => m[0] === "COMPLETE")).toBe(false);
 	});
 
+	it.each([
+		["ERROR with a third item", (): unknown[] => ["ERROR", enc("e"), "extra"]],
+		["DATA with a third item", (): unknown[] => ["DATA", enc("d"), "extra"]],
+	])("a cause with %s on one edge is refused whole, and its number is taken", (_, bad) => {
+		// R-bridge@2: one edge carrying what a node may not send refuses the whole cause. A message
+		// with more items than its type carries is such an array (R-messages), on any of the four
+		// crossing types. The other edge's valid bytes DATA is not delivered either.
+		const { ch, got, fFn } = oneHop();
+		const session = ch.queue[0]!.session;
+		ch.flush(); // cause 1, the snapshots
+		const frame = (cause: number, edges: unknown[]) => ({ group: "g", session, cause, edges });
+		const seen = { x: got.x.length, y: got.y.length };
+
+		ch.hand(
+			frame(2, [
+				{ edgeId: "x", arrays: [[bad()]] },
+				{ edgeId: "y", arrays: [[["DATA", enc("y-mixed")]]] },
+			]),
+		);
+		const since = (waves: Wave[], from: number) => waves.slice(from).flat();
+		expect(got.issues.map((i) => [i.kind, "cause" in i ? i.cause : undefined])).toEqual([
+			["refused", 2],
+		]);
+		// No inbound node gets a value or ends: each only settles the wave.
+		expect(since(got.x, seen.x).map((m) => m[0])).toEqual(["PENDING", "RESOLVED"]);
+		expect(since(got.y, seen.y).map((m) => m[0])).toEqual(["PENDING", "RESOLVED"]);
+		expect(fFn.runs.at(-1)).toEqual(["x0", "y0"]); // F still has the snapshots' values
+
+		// The number is taken: a valid frame that repeats it is dropped as stale.
+		ch.hand(frame(2, [{ edgeId: "y", arrays: [[["DATA", enc("y-replay")]]] }]));
+		expect(got.issues.map((i) => [i.kind, "cause" in i ? i.cause : undefined])).toEqual([
+			["refused", 2],
+			["stale", 2],
+		]);
+		expect(
+			got.y
+				.flat()
+				.filter((m) => m[0] === "DATA")
+				.map((m) => dec(m[1])),
+		).toEqual(["y0"]);
+		expect([...got.x, ...got.y].flat().some((m) => m[0] === "ERROR" || m[0] === "COMPLETE")).toBe(
+			false,
+		);
+
+		// Both edges are still open: the next cause is released.
+		ch.hand(frame(3, [{ edgeId: "x", arrays: [[["DATA", enc("x3")]]] }]));
+		expect(fFn.runs.at(-1)).toEqual(["x3", "y0"]);
+	});
+
 	it("a late subscriber to an inbound edge gets what the edge last brought", () => {
 		const { x, y, ch, inY, stops } = oneHop();
 		ch.flush();

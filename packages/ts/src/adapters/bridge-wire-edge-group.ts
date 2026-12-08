@@ -440,10 +440,11 @@ function viewAfter(
 					throw new BadFrame(
 						`edge ${edgeId}: ${String((m as unknown as unknown[] | undefined)?.[0])} does not cross`,
 					);
-				if ((m[0] === "DATA" || m[0] === "ERROR") && !isBytes(m[1]))
-					throw new BadFrame(`edge ${edgeId}: ${m[0]} without bytes`);
-				if ((m[0] === "INVALIDATE" || m[0] === "COMPLETE") && m.length !== 1)
-					throw new BadFrame(`edge ${edgeId}: ${m[0]} carries a value`);
+				const carries = m[0] === "DATA" || m[0] === "ERROR";
+				if (carries && !isBytes(m[1])) throw new BadFrame(`edge ${edgeId}: ${m[0]} without bytes`);
+				// The kernel refuses a message with more than its type carries, so the gate does first.
+				if (m.length !== (carries ? 2 : 1))
+					throw new BadFrame(`edge ${edgeId}: ${m[0]} with more than it carries`);
 				if (isTerminalMessage(m) && i !== wave.length - 1)
 					throw new BadFrame(`edge ${edgeId}: a terminal not last`);
 			});
