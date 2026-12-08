@@ -5,7 +5,9 @@
  * (the time operators, retry and repeat, restartable, the timer sources, the polls of fromCron and
  * fromGitPoll, fromFSWatch's debounce, fromRaf's timed fallback, and the retry delays of the
  * outbound adapters and the WebSocket session). The time operators read no time themselves; a
- * source that gives the time (fromCron, fromRaf's fallback) reads the wall clock.
+ * source that gives the time (fromCron, fromRaf's fallback) reads the wall clock. The kill grace
+ * of a child process (fromSpawn, runProcess, nodeProcessDriver) is not a timer a node waits on
+ * and stays on the host's timers (graphrefly-ts:D219).
  */
 
 /**

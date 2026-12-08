@@ -53,7 +53,10 @@ export interface FromSpawnOptions {
 	readonly shell?: boolean | string;
 	readonly signal?: AbortSignal;
 	readonly stdio?: "pipe" | readonly ("pipe" | "ignore" | "inherit")[];
-	/** Milliseconds after teardown SIGTERM before sending SIGKILL. Default: 1000. */
+	/**
+	 * Milliseconds after teardown SIGTERM before sending SIGKILL. Default: 1000. It runs on the
+	 * host's timers, not the graph's: no node waits on it (graphrefly-ts:D219).
+	 */
 	readonly killGraceMs?: number;
 }
 
@@ -64,7 +67,10 @@ export interface FromSpawnOptions {
  * change graph wave, tier, or message semantics.
  */
 export interface NodeProcessDriverOptions {
-	/** Milliseconds after cancellation SIGTERM before sending SIGKILL. Default: 1000. */
+	/**
+	 * Milliseconds after cancellation SIGTERM before sending SIGKILL. Default: 1000. It runs on
+	 * the host's timers, not the graph's: no node waits on it (graphrefly-ts:D219).
+	 */
 	readonly killGraceMs?: number;
 	/** Maximum captured stdout + stderr bytes before terminating with ERROR. Default: 16 MiB. */
 	readonly maxBufferBytes?: number;
@@ -435,6 +441,7 @@ export function fromSpawn(
 				} catch {
 					// Process may already have exited.
 				}
+				// The kill grace stays on the host's timers (graphrefly-ts:D219).
 				killTimer = setTimeout(() => {
 					if (!terminal) {
 						try {
@@ -565,6 +572,7 @@ export function runProcess(
 				} catch {
 					// Process may already have exited.
 				}
+				// The kill grace stays on the host's timers (graphrefly-ts:D219).
 				killTimer = setTimeout(() => {
 					if (!terminal) {
 						try {
@@ -667,6 +675,7 @@ function runNodeProcessCommand(
 			} catch {
 				// Process may already have exited.
 			}
+			// The kill grace stays on the host's timers (graphrefly-ts:D219).
 			killTimer = setTimeout(() => {
 				if (!terminal) {
 					try {
@@ -703,6 +712,7 @@ function runNodeProcessCommand(
 		} catch {
 			// Process may already have exited.
 		}
+		// The kill grace stays on the host's timers (graphrefly-ts:D219).
 		killTimer = setTimeout(() => {
 			try {
 				child.kill("SIGKILL");
