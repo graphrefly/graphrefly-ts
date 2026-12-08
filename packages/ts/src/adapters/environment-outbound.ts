@@ -16,8 +16,9 @@ import type {
 	WebSocketRequest,
 	WebSocketSendResult,
 } from "../graph/environment.js";
-import { environmentOfGraph, type Graph } from "../graph/graph.js";
+import { environmentOfGraph, type Graph, hostOfGraph } from "../graph/graph.js";
 import { nextRetryDelayMs, retryPolicy, shouldRetry } from "../graph/resilience.js";
+import type { Timers } from "../graph/timers.js";
 import type { Node } from "../node/node.js";
 import { errorPayload, type Message } from "../protocol/messages.js";
 import type {
@@ -33,7 +34,8 @@ import type {
 interface SendState {
 	seq: number;
 	cancels: Map<number, DriverCancel>;
-	timers: Map<number, ReturnType<typeof setTimeout>>;
+	/** The retry delays that wait, each a handle of the graph's timers. */
+	timers: Map<number, unknown>;
 	active: boolean;
 	cleanupInstalled: boolean;
 }
@@ -42,7 +44,7 @@ function assertSourceLocal<T>(source: Node<T>): Node<T> {
 	return source;
 }
 
-function initSendState(ctx: Ctx): SendState {
+function initSendState(ctx: Ctx, timers: Timers): SendState {
 	let state = ctx.state.get<SendState>();
 	if (state === undefined) {
 		state = {
@@ -63,7 +65,7 @@ function initSendState(ctx: Ctx): SendState {
 				state.active = false;
 				state.cleanupInstalled = false;
 				for (const cancel of state.cancels.values()) runCancel(cancel);
-				for (const timer of state.timers.values()) clearTimeout(timer);
+				for (const timer of state.timers.values()) timers.clear(timer);
 				state.cancels.clear();
 				state.timers.clear();
 			},
@@ -209,10 +211,12 @@ function outboundNode<TValue, TResult>(
 	opts: OutboundAdapterOptions,
 ): Node<OutboundEvent<TValue, TResult>> {
 	const policy = opts.retry ?? retryPolicy();
+	// The graph's timers (graphrefly:D832, graphrefly-ts:D197): a retry's delay runs on them.
+	const { timers } = hostOfGraph(graph);
 	const events = graph.node<OutboundEvent<TValue, TResult>>(
 		[assertSourceLocal(source)],
 		(ctx) => {
-			const state = initSendState(ctx);
+			const state = initSendState(ctx, timers);
 			const start = (value: TValue, attempt: number) => {
 				if (!state.active) return;
 				const id = state.seq++;
@@ -266,7 +270,7 @@ function outboundNode<TValue, TResult>(
 									} satisfies OutboundEvent<TValue, TResult>,
 								],
 							]);
-							const timer = setTimeout(() => {
+							const timer = timers.set(() => {
 								state.timers.delete(id);
 								if (!state.active) return;
 								start(value, nextAttempt);

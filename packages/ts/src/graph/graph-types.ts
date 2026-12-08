@@ -45,8 +45,9 @@ export interface GraphOptions {
 	environment?: EnvironmentDrivers;
 	/**
 	 * The timers every node of this graph starts its timers on: the time operators, retry and
-	 * repeat, restartable, the timer sources and fromCron's poll (graphrefly-ts:D197). The host's
-	 * when absent. None of those takes timers of its own; a part that must run on other timers is
+	 * repeat, restartable, the timer sources, the polls of fromCron and fromGitPoll, fromFSWatch's
+	 * debounce, fromRaf's timed fallback, and the retry delays of the outbound adapters and the
+	 * WebSocket session (graphrefly-ts:D197). The host's when absent. None of those takes timers of its own; a part that must run on other timers is
 	 * built in a graph of its own, and a mounted graph runs on its own graph's timers.
 	 */
 	timers?: Timers;

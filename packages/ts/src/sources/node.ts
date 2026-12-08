@@ -15,6 +15,7 @@ import type {
 	ProcessCommand,
 } from "../graph/environment.js";
 import type { Operator } from "../graph/operators.js";
+import type { OperatorHost } from "../node/node.js";
 import { errorPayload } from "../protocol/messages.js";
 
 export type FSEventType = "change" | "rename" | "create" | "delete";
@@ -101,12 +102,13 @@ export interface FromGitPollOptions {
 function source<T>(
 	factory: string,
 	notRestorable: string,
-	setup: (ctx: Ctx) => undefined | (() => void),
+	setup: (ctx: Ctx, host: OperatorHost) => undefined | (() => void),
 ): Operator<never, T> {
 	// R-lifetime: a source's work is its lifetime's setup, run once just before the first run in the
-	// lifetime; what it returns is the lifetime's cleanup. Its work lives outside the graph, so a
+	// lifetime; what it returns is the lifetime's cleanup. It is given its graph's host, whose
+	// timers a source waits on (graphrefly-ts:D197). Its work lives outside the graph, so a
 	// capture refuses it with `notRestorable` (graphrefly-ts:D216 (2)).
-	return { factory, opts: { setup }, body: () => {}, notRestorable };
+	return { factory, setup, body: () => {}, notRestorable };
 }
 
 function normalizePath(path: string): string {
@@ -255,12 +257,15 @@ export function fromFSWatch(
 		);
 	};
 
-	return source<FSEvent>("fromFSWatch", CHECKPOINT_REFUSAL.watchState, (ctx) => {
+	return source<FSEvent>("fromFSWatch", CHECKPOINT_REFUSAL.watchState, (ctx, host) => {
+		// The debounce runs on the graph's timers (graphrefly:D832, graphrefly-ts:D197).
+		const { timers } = host;
 		let stopped = false;
 		let terminal = false;
 		let ready = initialScan === false;
 		let generation = 0;
-		let timer: ReturnType<typeof setTimeout> | undefined;
+		// The debounce that waits, boxed: a handle the timers give may be anything.
+		let timer: { readonly handle: unknown } | undefined;
 		const watchers: FSWatcher[] = [];
 		const pending = new Map<string, FSEvent>();
 		const buffered = new Map<string, FSEvent>();
@@ -271,7 +276,7 @@ export function fromFSWatch(
 		const cleanup = () => {
 			stopped = true;
 			generation += 1;
-			if (timer !== undefined) clearTimeout(timer);
+			if (timer !== undefined) timers.clear(timer.handle);
 			timer = undefined;
 			signal?.removeEventListener("abort", onAbort);
 			close();
@@ -295,10 +300,11 @@ export function fromFSWatch(
 			ctx.down(msgs);
 		};
 		const schedule = () => {
-			if (timer !== undefined) clearTimeout(timer);
+			if (timer !== undefined) timers.clear(timer.handle);
+			timer = undefined;
 			const token = generation;
 			if (debounceMs === 0) flush(token);
-			else timer = setTimeout(() => flush(token), debounceMs);
+			else timer = { handle: timers.set(() => flush(token), debounceMs) };
 		};
 		const enqueue = (event: FSEvent) => {
 			if (!ready) {
@@ -832,15 +838,18 @@ export function fromGitPoll(
 		return included && !matchesAny(normalized, excludePatterns);
 	};
 
-	return source<GitEvent>("fromGitPoll", CHECKPOINT_REFUSAL.watchState, (ctx) => {
+	return source<GitEvent>("fromGitPoll", CHECKPOINT_REFUSAL.watchState, (ctx, host) => {
+		// The polling runs on the graph's timers (graphrefly:D832, graphrefly-ts:D197).
+		const { timers } = host;
 		let done = false;
 		let lastSeen: string | undefined;
 		let consecutiveErrors = 0;
-		let intervalId: ReturnType<typeof setInterval> | undefined;
+		// The armed poll, boxed: a handle the timers give may be anything, undefined included.
+		let armed: { readonly handle: unknown } | undefined;
 		const cleanup = () => {
 			done = true;
-			if (intervalId !== undefined) clearInterval(intervalId);
-			intervalId = undefined;
+			if (armed !== undefined) timers.clear(armed.handle);
+			armed = undefined;
 			signal?.removeEventListener("abort", onAbort);
 		};
 		const fail = (err: unknown) => {
@@ -881,8 +890,15 @@ export function fromGitPoll(
 			return cleanup;
 		}
 		signal?.addEventListener("abort", onAbort, { once: true });
+		// Each poll arms the next before it reads, as an interval does.
+		const next = () => {
+			armed = undefined;
+			if (done) return;
+			armed = { handle: timers.set(next, pollMs) };
+			poll();
+		};
 		poll();
-		if (!done) intervalId = setInterval(poll, pollMs);
+		if (!done) armed = { handle: timers.set(next, pollMs) };
 		return cleanup;
 	});
 }

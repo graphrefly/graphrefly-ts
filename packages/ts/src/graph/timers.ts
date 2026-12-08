@@ -2,8 +2,10 @@
  * The timers a graph gives its nodes (graphrefly-ts:D197): `{ set(fn, ms), clear(handle) }`, as
  * graphrefly reference/operators/recover.mjs has them. A graph is built with them,
  * `graph({ timers })`, or runs on the host's; every timer a node of the graph starts runs on them
- * (the time operators, retry and repeat, restartable, the timer sources and fromCron's poll), and
- * none of them reads the time itself.
+ * (the time operators, retry and repeat, restartable, the timer sources, the polls of fromCron and
+ * fromGitPoll, fromFSWatch's debounce, fromRaf's timed fallback, and the retry delays of the
+ * outbound adapters and the WebSocket session). The time operators read no time themselves; a
+ * source that gives the time (fromCron, fromRaf's fallback) reads the wall clock.
  */
 
 /**

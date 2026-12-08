@@ -5,6 +5,7 @@
 
 import type { Ctx } from "../ctx/types.js";
 import type { Operator } from "../graph/operators.js";
+import type { Timers } from "../graph/timers.js";
 import { errorPayload } from "../protocol/messages.js";
 
 export * from "./index.js";
@@ -43,7 +44,10 @@ export interface VisibilityDocumentLike {
 export interface FromRafOptions {
 	/** Custom scheduler for tests or host wrappers. Defaults to browser rAF, then a timer fallback. */
 	readonly scheduler?: AnimationFrameScheduler;
-	/** Timer fallback cadence when requestAnimationFrame is unavailable. Default: 16ms. */
+	/**
+	 * Timer fallback cadence when requestAnimationFrame is unavailable; the fallback runs on the
+	 * graph's timers. Default: 16ms.
+	 */
 	readonly fallbackMs?: number;
 	/** Fully park while the provided/browser document is hidden. Default: false. */
 	readonly pauseWhenHidden?: boolean;
@@ -60,29 +64,39 @@ function source<T>(
 	return { factory, opts: { setup }, body: () => {} };
 }
 
-function defaultAnimationFrameScheduler(fallbackMs: number): AnimationFrameScheduler {
+/** What fromRaf asks a frame of: a scheduler it was given, the host's, or the timed fallback. */
+interface FrameScheduler {
+	request(callback: (time: number) => void): unknown;
+	cancel(handle: unknown): void;
+}
+
+/** The host's animation frames, or undefined where it has none. */
+function hostAnimationFrameScheduler(): AnimationFrameScheduler | undefined {
 	const host = globalThis as {
 		requestAnimationFrame?: (callback: (time: number) => void) => number;
 		cancelAnimationFrame?: (handle: number) => void;
 	};
 	if (
-		typeof host.requestAnimationFrame === "function" &&
-		typeof host.cancelAnimationFrame === "function"
-	) {
-		return {
-			requestAnimationFrame: (callback) => host.requestAnimationFrame?.(callback) ?? 0,
-			cancelAnimationFrame: (handle) => {
-				if (typeof handle === "number") host.cancelAnimationFrame?.(handle);
-			},
-		};
-	}
+		typeof host.requestAnimationFrame !== "function" ||
+		typeof host.cancelAnimationFrame !== "function"
+	)
+		return undefined;
 	return {
-		requestAnimationFrame(callback) {
-			return setTimeout(() => callback(Date.now()), fallbackMs);
+		requestAnimationFrame: (callback) => host.requestAnimationFrame?.(callback) ?? 0,
+		cancelAnimationFrame: (handle) => {
+			if (typeof handle === "number") host.cancelAnimationFrame?.(handle);
 		},
-		cancelAnimationFrame(handle) {
-			clearTimeout(handle);
-		},
+	};
+}
+
+/**
+ * The timed fallback, on the timers of the graph the source is built in (graphrefly:D832,
+ * graphrefly-ts:D197): each frame is one timer of `fallbackMs`.
+ */
+function timedFrameScheduler(timers: Timers, fallbackMs: number): FrameScheduler {
+	return {
+		request: (callback) => timers.set(() => callback(Date.now()), fallbackMs),
+		cancel: (handle) => timers.clear(handle),
 	};
 }
 
@@ -118,28 +132,37 @@ export function fromRaf(opts: FromRafOptions = {}): Operator<never, number> {
 		Number.isFinite(fallbackMsOpt) && fallbackMsOpt !== undefined && fallbackMsOpt > 0
 			? fallbackMsOpt
 			: 16;
-	const scheduler = opts.scheduler ?? defaultAnimationFrameScheduler(fallbackMs);
+	const given = opts.scheduler ?? hostAnimationFrameScheduler();
 	const visibilityDocument = opts.document ?? defaultVisibilityDocument();
 	return {
 		factory: "fromRaf",
-		body: (ctx) => {
+		body: (ctx, host) => {
+			const scheduler: FrameScheduler =
+				given === undefined
+					? timedFrameScheduler(host.timers, fallbackMs)
+					: {
+							request: (callback) => given.requestAnimationFrame(callback),
+							cancel: (handle) => given.cancelAnimationFrame(handle as AnimationFrameHandle),
+						};
 			let active = true;
-			let frame: AnimationFrameHandle | undefined;
+			// The frame asked for, boxed: a handle the graph's timers give may be anything.
+			let frame: { readonly handle: unknown } | undefined;
 			const cancelPending = () => {
 				if (frame === undefined) return;
-				scheduler.cancelAnimationFrame(frame);
+				scheduler.cancel(frame.handle);
 				frame = undefined;
 			};
 			const isHidden = () =>
 				opts.pauseWhenHidden === true && visibilityDocument?.visibilityState === "hidden";
 			const schedule = () => {
 				if (!active || frame !== undefined || isHidden()) return;
-				frame = scheduler.requestAnimationFrame((time) => {
+				const handle = scheduler.request((time) => {
 					frame = undefined;
 					if (!active || isHidden()) return;
 					ctx.down([["DATA", Number.isFinite(time) ? time : Date.now()]]);
 					schedule();
 				});
+				frame = { handle };
 			};
 			const onVisibilityChange = () => {
 				if (!active) return;

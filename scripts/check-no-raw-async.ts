@@ -31,8 +31,6 @@ const ALLOW_ALL = new Set<string>([
 	"packages/ts/src/adapters/bridge.ts",
 	"packages/ts/src/adapters/bridge-remote-responder.ts",
 	"packages/ts/src/adapters/environment.ts",
-	"packages/ts/src/adapters/environment-outbound.ts",
-	"packages/ts/src/adapters/environment-websocket-session.ts",
 	"packages/ts/src/graph/environment.ts",
 	"packages/ts/src/graph/sources.ts",
 	"packages/ts/src/graph/worker.ts",
@@ -66,8 +64,6 @@ const ALLOW_ALL = new Set<string>([
 	"packages/ts-executors/src/managed-untrusted-js-compute.ts",
 	"packages/ts-executors/src/solutions/production-evaluation-authority.ts",
 	"packages/ts-executors/src/testing/production-evaluation-memory-persistence.ts",
-	"packages/ts/src/sources/browser.ts",
-	"packages/ts/src/sources/node.ts",
 ]);
 
 /**
@@ -82,6 +78,9 @@ const ALLOW_LABELS = new Map<string, ReadonlySet<string>>([
 	// graphrefly-ts:D197 the host's timers, the default a graph gives its nodes; every timed node
 	// starts its timers on its graph's timers, never on the host's directly.
 	["packages/ts/src/graph/timers.ts", new Set<string>(["setTimeout("])],
+	// The node-only sources wait on their graph's timers (graphrefly-ts:D197); what is left on the
+	// host's is the kill grace of a child process the source started.
+	["packages/ts/src/sources/node.ts", new Set<string>(["setTimeout("])],
 	// D641 committed-fact journal is application-infrastructure over passive storage.
 	// Promise.resolve installs its single-handle serializer before caller/backend code
 	// and normalizes synchronous host adapter throws; it never enters the graph wave core.

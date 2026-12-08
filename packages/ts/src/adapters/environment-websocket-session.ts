@@ -15,13 +15,14 @@ import type {
 	WebSocketSend,
 	WebSocketSessionHandle,
 } from "../graph/environment.js";
-import { environmentOfGraph, type Graph } from "../graph/graph.js";
+import { environmentOfGraph, type Graph, hostOfGraph } from "../graph/graph.js";
 import {
 	nextRetryDelayMs,
 	type RetryPolicy,
 	retryPolicy,
 	shouldRetry,
 } from "../graph/resilience.js";
+import type { Timers } from "../graph/timers.js";
 import type { Node, StateNode } from "../node/node.js";
 import { errorPayload } from "../protocol/messages.js";
 import { runCancel } from "./environment-outbound.js";
@@ -63,7 +64,8 @@ interface WebSocketSessionState {
 	sendCancels: Map<number, DriverCancel>;
 	liveSends: Map<number, PendingWebSocketOutbound>;
 	pendingOutbound: PendingWebSocketOutbound[];
-	timers: Map<number, ReturnType<typeof setTimeout>>;
+	/** The reconnect delays that wait, each a handle of the graph's timers. */
+	timers: Map<number, unknown>;
 	seq: number;
 	outboundSeq: number;
 }
@@ -73,7 +75,7 @@ interface PendingWebSocketOutbound {
 	readonly message: WebSocketSend;
 }
 
-function initWebSocketSessionState(ctx: Ctx): WebSocketSessionState {
+function initWebSocketSessionState(ctx: Ctx, clock: Timers): WebSocketSessionState {
 	let state = ctx.state.get<WebSocketSessionState>();
 	if (state === undefined) {
 		state = {
@@ -110,7 +112,7 @@ function initWebSocketSessionState(ctx: Ctx): WebSocketSessionState {
 				state.pendingOutbound = [];
 				state.timers.clear();
 				for (const cancel of sendCancels) runCancel(cancel);
-				for (const timer of timers) clearTimeout(timer);
+				for (const timer of timers) clock.clear(timer);
 				session?.cancel();
 			},
 			{ once: true },
@@ -121,6 +123,7 @@ function initWebSocketSessionState(ctx: Ctx): WebSocketSessionState {
 
 function closeWebSocketSessionState(
 	state: WebSocketSessionState,
+	clock: Timers,
 	driverAction: "cancel" | "none" = "cancel",
 ): {
 	readonly canceled: PendingWebSocketOutbound[];
@@ -137,14 +140,14 @@ function closeWebSocketSessionState(
 	state.sendCancels.clear();
 	state.pendingOutbound = [];
 	state.liveSends.clear();
-	for (const timer of timers) clearTimeout(timer);
+	for (const timer of timers) clock.clear(timer);
 	for (const cancelSend of sendCancels) runCancel(cancelSend);
 	if (driverAction === "cancel") session?.cancel();
 	return { canceled, session };
 }
 
-function cancelRetryTimers(state: WebSocketSessionState): void {
-	for (const timer of state.timers.values()) clearTimeout(timer);
+function cancelRetryTimers(state: WebSocketSessionState, clock: Timers): void {
+	for (const timer of state.timers.values()) clock.clear(timer);
 	state.timers.clear();
 }
 
@@ -183,10 +186,12 @@ function webSocketSessionEventNode(
 	policy: RetryPolicy,
 	sendPolicy: ReturnType<typeof normalizeWebSocketSessionSendPolicy>,
 ): Node<WebSocketSessionEvent> {
+	// The graph's timers (graphrefly:D832, graphrefly-ts:D197): a reconnect's delay runs on them.
+	const { timers: clock } = hostOfGraph(graph);
 	const events = graph.node<WebSocketSessionEvent>(
 		[command],
 		(ctx) => {
-			const state = initWebSocketSessionState(ctx);
+			const state = initWebSocketSessionState(ctx, clock);
 			// The events of this run go out as one array when it returns; driver callbacks and retry
 			// timers that fire after the run send theirs as they come.
 			const events: WebSocketSessionEvent[] = [];
@@ -241,7 +246,7 @@ function webSocketSessionEventNode(
 						error: payload,
 					});
 					const timerId = state.seq++;
-					const timer = setTimeout(() => {
+					const timer = clock.set(() => {
 						state.timers.delete(timerId);
 						if (!state.active) return;
 						start(nextAttempt);
@@ -456,13 +461,13 @@ function webSocketSessionEventNode(
 					if (commandValue.kind === "start") start(1);
 					else if (commandValue.kind === "send") send(commandValue.message);
 					else {
-						cancelRetryTimers(state);
+						cancelRetryTimers(state, clock);
 						emitEvent({
 							kind: "closing",
 							code: commandValue.code,
 							reason: commandValue.reason,
 						});
-						const { canceled, session } = closeWebSocketSessionState(state, "none");
+						const { canceled, session } = closeWebSocketSessionState(state, clock, "none");
 						emitOutboundCanceled(canceled, `${name}: session closed`);
 						session?.close(commandValue.code, commandValue.reason);
 						emitEvent({
