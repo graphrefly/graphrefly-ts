@@ -277,10 +277,13 @@ bank.dispatch({ id: "c2", type: "deposit", payload: { amount: 5 } });
 
 A second call gives the same handle and takes no second hold; a call after the
 module's `release()` or `dispose()` is refused, and so is a call on a graph
-`restoreGraph` did not build (its constructor already gave the handle). A module
-inside a mounted graph has no entry yet: no public API gives a restored mounted
-graph, and the parent's entries and `retain` do not reach into it. Write through
-the handle after the entry. A write that bypasses it, to a module input found
+`restoreGraph` did not build (its constructor already gave the handle). A call
+made while the first call for the same instance is still taking the hold, as
+from a command handler that hold runs, is refused too
+(`cqrsOf: the first lookup of 'bank' is in progress`): the handle exists once
+the first call returns. A module inside a mounted graph has no entry yet: no
+public API gives a restored mounted graph, and the parent's entries and
+`retain` do not reach into it. Write through the handle after the entry. A write that bypasses it, to a module input found
 with `find`, before the hold is not refused, but it is not reliably seen: until
 a restored node's first activation it receives no waves, so its first run takes
 only the last such write, and what it sends then reaches only the nodes already

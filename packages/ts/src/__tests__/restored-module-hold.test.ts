@@ -6,6 +6,8 @@
  * restored instance by name, takes that hold and gives the module's own handle; a second call
  * gives the same handle and takes no second hold, and a call after the module was released is
  * refused. A write that bypasses the entry before the hold is documented: only the last is seen.
+ * A lookup made while the first lookup of the same instance is in progress is refused
+ * (graphrefly-ts:D218 (1)).
  */
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -25,6 +27,11 @@ import { reactiveLog, reactiveLogOf } from "../graph/data-structures/reactive-lo
 import { reactiveMap, reactiveMapOf } from "../graph/data-structures/reactive-map.js";
 import { type Graph, graph } from "../graph/graph.js";
 import { defaultRestoreRegistry, type GraphRestoreEntry, restoreGraph } from "../graph/restore.js";
+import {
+	markRestoredGraph,
+	type RestoredModuleLookup,
+	restoredModuleHandle,
+} from "../graph/restored-modules.js";
 import type { Node } from "../node/node.js";
 import {
 	type ProcessEffectOutcome,
@@ -386,5 +393,184 @@ describe("collection entries", () => {
 		expect(refusal(() => reactiveListOf(live, "list"))).toBe(
 			"reactiveListOf: the graph was not built by restoreGraph",
 		);
+	});
+});
+
+describe("a lookup made while the first lookup of the same instance is in progress (graphrefly-ts:D218 (1))", () => {
+	type Deposit = { readonly amount: number };
+	type Bank = ReturnType<typeof cqrsOf<Deposit, number>>;
+	const event = (command: CqrsCommand<Deposit>) => [
+		{ type: "deposited", payload: command.payload.amount, aggregateId: "acct-1" },
+	];
+	/** A restored bank whose handler runs `inHandler`, with one command written before the hold. */
+	function restoredBank(inHandler: (r: Graph, command: CqrsCommand<Deposit>) => void): Graph {
+		let r: Graph | undefined;
+		const deposit = (command: CqrsCommand<Deposit>) => {
+			if (r !== undefined) inHandler(r, command);
+			return event(command);
+		};
+		const g = graph({ name: "bank" });
+		const bank = cqrs<Deposit, number>(g, {
+			name: "bank",
+			handlers: [cqrsCommandHandler("deposit", deposit, { ref: "bank.deposit" })],
+			events: ["deposited"],
+		});
+		bank.dispatch({ id: "c1", type: "deposit", payload: { amount: 10 } });
+		r = restoreGraph(roundTrip(g), {
+			registry: {
+				...defaultRestoreRegistry,
+				...cqrsRestoreRegistry,
+				"bank.deposit": definition("bank.deposit", deposit),
+			},
+		});
+		// The write graphrefly-ts:D215 (4) allows: the runtime's first run, inside the first
+		// lookup's hold, takes it and calls the handler.
+		asState<CqrsCommand<Deposit>>(r.find("bank/command") as Node<never>).set({
+			id: "c2",
+			type: "deposit",
+			payload: { amount: 5 },
+		});
+		return r;
+	}
+
+	it("cqrsOf: the handler's lookup is refused, and the first lookup takes one hold and gives its handle", () => {
+		const seen: unknown[] = [];
+		const r = restoredBank((graph) => {
+			try {
+				seen.push(cqrsOf<Deposit, number>(graph, "bank"));
+			} catch (error) {
+				seen.push((error as Error).message);
+			}
+		});
+		const retain = vi.spyOn(r, "retain");
+		const bank: Bank = cqrsOf<Deposit, number>(r, "bank");
+		expect(seen).toEqual(["cqrsOf: the first lookup of 'bank' is in progress"]);
+		expect(retain.mock.calls.length).toBe(6);
+		expect(bank.cursor.cache).toMatchObject({ commandCount: 2, eventSeq: 2 });
+		expect(cqrsOf(r, "bank")).toBe(bank);
+		// After the first lookup returned, the handler's lookup gives the same handle.
+		bank.dispatch({ id: "c3", type: "deposit", payload: { amount: 1 } });
+		expect(seen[1]).toBe(bank);
+		expect(bank.events.cache).toMatchObject({ commandId: "c3", seq: 3 });
+		expect(retain.mock.calls.length).toBe(6);
+	});
+
+	it("cqrsOf: a refusal the handler does not catch fails that command only", () => {
+		const r = restoredBank((graph, command) => {
+			if (command.id === "c2") cqrsOf(graph, "bank");
+		});
+		const retain = vi.spyOn(r, "retain");
+		const bank = cqrsOf<Deposit, number>(r, "bank");
+		expect(retain.mock.calls.length).toBe(6);
+		// c2 was counted and made no event: its handler threw the refusal.
+		expect(bank.cursor.cache).toMatchObject({ commandCount: 2, eventSeq: 1 });
+		expect(cqrsOf(r, "bank")).toBe(bank);
+		bank.dispatch({ id: "c3", type: "deposit", payload: { amount: 1 } });
+		expect(bank.events.cache).toMatchObject({ commandId: "c3", seq: 2 });
+		expect(retain.mock.calls.length).toBe(6);
+	});
+
+	it("processBundleOf: the reducer's lookup is refused; the handle is released once", () => {
+		type Cmd = { readonly n: number };
+		type State = { readonly runs: number };
+		let r: Graph | undefined;
+		const seen: unknown[] = [];
+		const reduce: ProcessReducer<Cmd, State> = (_command, state) => {
+			if (r !== undefined) {
+				try {
+					seen.push(processBundleOf<Cmd, State>(r, "p"));
+				} catch (error) {
+					seen.push((error as Error).message);
+				}
+			}
+			return { state: { runs: state.runs + 1 } };
+		};
+		const g = graph({ name: "proc" });
+		const built = processBundle<Cmd, State>(g, {
+			name: "p",
+			initialState: { runs: 0 },
+			reduce,
+			reduceRef: "test.reduce",
+		});
+		built.dispatch({ id: "c1", type: "run", payload: { n: 1 } });
+		r = restoreGraph(roundTrip(g), {
+			registry: {
+				...defaultRestoreRegistry,
+				...processRestoreRegistry,
+				"test.reduce": definition("test.reduce", reduce),
+			},
+		});
+		asState(r.find("p/dispatch") as Node<never>).set({
+			id: "c2",
+			type: "run",
+			payload: { n: 2 },
+		} as never);
+		const process = processBundleOf<Cmd, State>(r, "p");
+		expect(seen).toEqual(["processBundleOf: the first lookup of 'p' is in progress"]);
+		// The run inside the hold took c2; its state fact reached no output (graphrefly-ts:D215 (4)).
+		expect(process.state.cache).toEqual({ runs: 1 });
+		expect(processBundleOf(r, "p")).toBe(process);
+		process.dispatch({ id: "c3", type: "run", payload: { n: 3 } });
+		expect(seen[1]).toBe(process);
+		expect(process.state.cache).toEqual({ runs: 3 });
+		process.release();
+		expect(r.find("p/runtime")).toBeUndefined();
+		expect(refusal(() => processBundleOf(r, "p"))).toBe("processBundleOf: 'p' was released");
+	});
+
+	it("the shared lookup: every entry refuses it, takes once, and is released once", () => {
+		const g = graph();
+		markRestoredGraph(g, ["m"]);
+		const lookup: RestoredModuleLookup = {
+			entry: "thingOf",
+			module: "thing",
+			graph: g,
+			name: "m",
+			found: (ids) => ids.has("m"),
+		};
+		let takes = 0;
+		let inner = "";
+		let release = () => {};
+		const take = (released: () => void) => {
+			takes += 1;
+			release = released;
+			if (takes === 1) inner = refusal(() => restoredModuleHandle(lookup, take));
+			return { take: takes };
+		};
+		const handle = restoredModuleHandle(lookup, take);
+		expect(inner).toBe("thingOf: the first lookup of 'm' is in progress");
+		expect(takes).toBe(1);
+		expect(handle).toEqual({ take: 1 });
+		expect(restoredModuleHandle(lookup, take)).toBe(handle);
+		// Another instance of the module is looked up freely meanwhile.
+		markRestoredGraph(g, ["m", "n"]);
+		const other = restoredModuleHandle({ ...lookup, name: "n", found: (ids) => ids.has("n") }, () =>
+			restoredModuleHandle(lookup, take),
+		);
+		expect(other).toBe(handle);
+		release();
+		expect(refusal(() => restoredModuleHandle(lookup, take))).toBe("thingOf: 'm' was released");
+		expect(takes).toBe(1);
+	});
+
+	it("the shared lookup: a first lookup that fails leaves the instance to the next one", () => {
+		const g = graph();
+		markRestoredGraph(g, ["m"]);
+		const lookup: RestoredModuleLookup = {
+			entry: "thingOf",
+			module: "thing",
+			graph: g,
+			name: "m",
+			found: () => true,
+		};
+		expect(
+			refusal(() =>
+				restoredModuleHandle(lookup, () => {
+					throw new Error("thingOf: 'm' registered no hold");
+				}),
+			),
+		).toBe("thingOf: 'm' registered no hold");
+		const handle = restoredModuleHandle(lookup, () => ({}));
+		expect(restoredModuleHandle(lookup, () => ({}))).toBe(handle);
 	});
 });

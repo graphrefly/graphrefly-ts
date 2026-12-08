@@ -1102,9 +1102,10 @@ function constructPrepared(
  * The graph has no subscribers, a module's own hold included. Each module that holds nodes from
  * construction gives them back through its entry, `<module>Of(graph, name)` (`cqrsOf`,
  * `processBundleOf`, `reactiveMapOf` and the others, graphrefly-ts:D215), which takes that hold
- * and gives the module's handle (on a graph restoreGraph did not build, an entry is refused); a
- * module inside a mounted graph has none yet, since no public API gives the restored mounted
- * graph. Write through the handle after the entry: a write that bypasses it (a write to the
+ * and gives the module's handle (on a graph restoreGraph did not build, an entry is refused, and
+ * so is a call made while the first call for the same instance is still taking the hold,
+ * graphrefly-ts:D218 (1)); a module inside a mounted graph has none yet, since no public API gives
+ * the restored mounted graph. Write through the handle after the entry: a write that bypasses it (a write to the
  * module's input found with `find`) before the hold is not refused, but until a restored node's
  * first activation it receives no waves, so its first run takes only the last such write, and
  * what it sends in that run reaches only the nodes already active: a node activating with it sees

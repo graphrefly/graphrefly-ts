@@ -3,7 +3,8 @@
  * RESTORED-MODULE-HOLD-TS). restoreGraph marks each graph it builds with the ids it restored;
  * a module's `<module>Of(graph, name)` finds its instance among them, takes the hold its
  * constructor takes and keeps the handle, so a second call gives the same handle and a call after
- * the module's release is refused.
+ * the module's release is refused. A call made while the first is still taking the hold, as from
+ * a handler that hold runs, is refused too (graphrefly-ts:D218 (1)).
  */
 import type { Graph } from "./graph.js";
 
@@ -18,9 +19,13 @@ export function markRestoredGraph(graph: Graph, ids: Iterable<string>): void {
 	restoredIds.set(graph, new Set(ids));
 }
 
-/** One restored instance a module entry handed out: its handle, and whether it was released. */
+/**
+ * One restored instance a module entry handed out: its handle, whether the first lookup is still
+ * taking its hold, and whether it was released.
+ */
 interface RestoredModuleSlot {
 	handle: unknown;
+	taking: boolean;
 	released: boolean;
 }
 
@@ -44,7 +49,8 @@ export interface RestoredModuleLookup {
  * @internal Give the restored instance's handle: the one handed out before, or a new one from
  * `take`, which takes the module's hold. `take` gets the callback the handle's release calls.
  * Refused for a graph restoreGraph did not build, a name that is not a restored instance of the
- * module, and an instance whose handle was released.
+ * module, an instance whose handle was released, and an instance whose first lookup has not
+ * returned: there is no handle to give before the hold is taken (graphrefly-ts:D218 (1)).
  */
 export function restoredModuleHandle<H>(
 	lookup: RestoredModuleLookup,
@@ -61,19 +67,26 @@ export function restoredModuleHandle<H>(
 	const key = `${module}\u0000${String(name)}`;
 	const existing = slots.get(key);
 	if (existing !== undefined) {
+		if (existing.taking) throw new Error(`${entry}: the first lookup of '${name}' is in progress`);
 		if (existing.released || lookup.disposed?.(existing.handle) === true)
 			throw new Error(`${entry}: '${name}' was released`);
 		return existing.handle as H;
 	}
 	if (typeof name !== "string" || !lookup.found(ids))
 		throw new Error(`${entry}: no restored ${module} named '${String(name)}'`);
-	const slot: RestoredModuleSlot = { handle: undefined, released: false };
-	const handle = take(() => {
-		slot.released = true;
-	});
-	slot.handle = handle;
+	const slot: RestoredModuleSlot = { handle: undefined, taking: true, released: false };
 	slots.set(key, slot);
-	return handle;
+	try {
+		slot.handle = take(() => {
+			slot.released = true;
+		});
+	} catch (error) {
+		// A first lookup that failed handed nothing out: the next one starts again.
+		slots.delete(key);
+		throw error;
+	}
+	slot.taking = false;
+	return slot.handle as H;
 }
 
 /** @internal Whether `id` was restored and carries the recipe `ref`. */
