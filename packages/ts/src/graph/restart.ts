@@ -1,5 +1,5 @@
 /**
- * Restart as a module (R-restart@2), re-ported from graphrefly reference/modules/restart.mjs and
+ * Restart as a module (R-restart@3), re-ported from graphrefly reference/modules/restart.mjs and
  * the owner of reference/operators/recover.mjs (graphrefly:D817, graphrefly-ts:D194 (3),
  * graphrefly-ts:D197).
  *
@@ -127,9 +127,11 @@ export function restartOwner(
 		return declared;
 	};
 	const innerNode = () => owned()[n] as Node<unknown>;
-	// No attempt when a fresh inner would end at once on its dependencies' snapshots: under its
-	// auto policies, when every dependency has ended or one has ended with ERROR.
-	const wouldEndAtOnce = () => {
+	// R-restart@3 (graphrefly:D834): no attempt once every dependency the owner holds for its
+	// inner has ended, or one of them has ended with ERROR, whatever the inner's terminal policies.
+	// An inner without dependencies is not stopped so, nor one with a completed dependency among
+	// open ones.
+	const noAttempt = () => {
 		const outputs = owned()
 			.slice(0, n)
 			.map((d) => d.status.output);
@@ -166,7 +168,7 @@ export function restartOwner(
 			if (signal.aborted || st.attempt !== attempt) return;
 			st.waiting = false;
 			// An upstream may have ended while the retry waited; the ended inner no longer hears it.
-			if (wouldEndAtOnce()) {
+			if (noAttempt()) {
 				if (end) ctx.down([end]);
 				return;
 			}
@@ -196,7 +198,7 @@ export function restartOwner(
 		for (const w of inner.waves) if (w.length > 0) ctx.down(w.map((v) => ["DATA", v] as Message));
 		const end = terminalMessage(inner);
 		let delay = 0;
-		const restartable = !wouldEndAtOnce();
+		const restartable = !noAttempt();
 		let again = restartable && requested !== st.seen;
 		st.seen = requested;
 		if (restartable && !again && end?.[0] === "COMPLETE" && st.round < rounds) {
@@ -281,7 +283,7 @@ const ownerPolicies = Object.freeze({
 	invalidate: "manual",
 } as const);
 
-/** An owner and its inner over `deps` (R-restart@2). */
+/** An owner and its inner over `deps` (R-restart@3). */
 export function restartable<T>(graph: Graph, opts: RestartableOptions<T>): Restartable<T> {
 	const name = moduleName(graph, opts.name, "restartable");
 	return ownedInner<T>(graph, name, opts.deps, {

@@ -4,7 +4,7 @@
  * the restart module.
  *
  * TS harness for the root scenarios C-43, C-46 (its restart clauses) and C-60 (2), (3) in
- * ~/src/graphrefly/spec/conformance.jsonl, against R-restart@2 (graphrefly:D830) with
+ * ~/src/graphrefly/spec/conformance.jsonl, against R-restart@3 (graphrefly:D830, D834) with
  * R-request-order@7, R-lifetime@2, R-terminals@2 and R-checkpoint@3. The cases follow the scenario
  * first and reference/modules/restart.test.mjs and the restart clauses of
  * reference/modules/checkpoint.test.mjs second; those are candidate evidence only. Time is a manual
@@ -12,7 +12,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { NodeFn } from "../ctx/types.js";
-import { restartable, restartableOf } from "../graph/restart.js";
+import { ownedInner, restartable, restartableOf } from "../graph/restart.js";
 import {
 	defaultRestoreRegistry,
 	type Graph,
@@ -178,7 +178,7 @@ function restoreC43(checkpoint: ReturnType<Graph["checkpoint"]>) {
 	};
 }
 
-describe("C-43 (R-restart@2): one face downstream across rounds and retries", () => {
+describe("C-43 (R-restart@3): one face downstream across rounds and retries", () => {
 	it("s gets both rounds' values and one COMPLETE; u opens once and closes when r ends; t sees START at each attempt", () => {
 		const f = c43();
 		const before = JSON.stringify(f.g.describe());
@@ -329,7 +329,7 @@ function waitingCheckpoint(retry: RetryOpts = { maxAttempts: 3, initialMs: 100, 
 	return { f, s, checkpoint };
 }
 
-describe("C-43 (R-restart@2, R-checkpoint@3): an owner brought back as a restore does", () => {
+describe("C-43 (R-restart@3, R-checkpoint@3): an owner brought back as a restore does", () => {
 	it("restored while a retry waited, it starts no inner at activation, waits the delay in full, counts no further failure, then starts one", () => {
 		const { f, s, checkpoint } = waitingCheckpoint();
 		s.stop(); // drops the original's timer
@@ -415,7 +415,7 @@ function requestedOwner() {
 	return { f, s, checkpoint: roundTrip(f.g) };
 }
 
-describe("C-46 (R-checkpoint@3, R-restart@2): restart owners survive a checkpoint round trip", () => {
+describe("C-46 (R-checkpoint@3, R-restart@3): restart owners survive a checkpoint round trip", () => {
 	it("an owner after an outside request keeps its round and request number, and both graphs send the same arrays", () => {
 		const { f, s, checkpoint } = requestedOwner();
 		const r = restoreC43(checkpoint);
@@ -490,7 +490,7 @@ function c60(opts: { rounds?: number; retry?: RetryOpts } = {}) {
 	return { g, u, o, s, counter, clock };
 }
 
-describe("C-60 (2) (R-restart@2): an owner that can make no attempt ends with its inner's terminal", () => {
+describe("C-60 (2) (R-restart@3): an owner that can make no attempt ends with its inner's terminal", () => {
 	it("u ended in the wave of the failure: O ends at once with the inner's ERROR and starts no timer", () => {
 		const f = c60();
 		f.g.batch(() => {
@@ -527,7 +527,69 @@ describe("C-60 (2) (R-restart@2): an owner that can make no attempt ends with it
 	});
 });
 
-describe("C-60 (3) (R-restart@2): an INVALIDATE of the restart state is no request", () => {
+describe("C-60 (2) (R-restart@3, graphrefly:D834): the inner's terminal policies change none of this", () => {
+	/** An inner that sends its first dependency's values on, fails on "bad" and leaves a terminal alone. */
+	const forwardOrFail: NodeFn = (ctx) => {
+		for (const v of ctx.deps[0].waves.flat())
+			ctx.down([v === "bad" ? ["ERROR", "bad"] : ["DATA", v]]);
+	};
+	type Manual = { readonly complete?: "manual"; readonly error?: "manual" };
+	/** The owner o over `deps` with that inner under `policy`, three attempts 100 apart. */
+	function manualInner(g: Graph, deps: readonly Node<unknown>[], policy: Manual) {
+		const o = ownedInner<unknown>(g, "o", deps, {
+			retry: { maxAttempts: 3, initialMs: 100 },
+			inner: (innerDeps, name) => g.node<unknown>(innerDeps, forwardOrFail, { name, ...policy }),
+		});
+		return { o, s: record(o.node), i: record(o.inner) };
+	}
+	/** The same definition built fresh on the dependencies as they stand: what an attempt would give. */
+	function fresh(g: Graph, deps: readonly Node<unknown>[], policy: Manual) {
+		const node = g.node<unknown>(deps, forwardOrFail, { name: "fresh", ...policy });
+		const { arrays } = record(node);
+		return { values: values(arrays), output: node.status.output };
+	}
+
+	it("the fifth graph, manual ERROR: the inner goes on after u's ERROR, a request starts no attempt, and its later failure ends O at once", () => {
+		const clock = manualClock();
+		const g = graph({ timers: clock.timers });
+		const v = g.state<unknown>(1, { name: "v" });
+		const u = g.state<unknown>(0, { name: "u" });
+		const f = manualInner(g, [v, u], { error: "manual" });
+		u.error("gone");
+		expect(f.o.inner.status.output).toBe("open"); // u's ERROR is input the inner leaves alone
+		f.o.restart();
+		v.set(2);
+		expect(values(f.s.arrays)).toEqual([1, 2]);
+		expect(f.o.node.status.output).toBe("open");
+		expect(starts(f.i.arrays)).toBe(1); // the request was served without an attempt
+		v.set("bad");
+		expect(terminals(f.s.arrays)).toEqual([["ERROR", "bad"]]);
+		expect(clock.delays).toEqual([]);
+		expect(starts(f.i.arrays)).toBe(1);
+		v.set("good");
+		expect(fresh(g, [v, u], { error: "manual" })).toEqual({ values: ["good"], output: "open" });
+	});
+
+	it("the sixth graph, manual COMPLETE: u written and completed while the retry waits, O ends with the inner's ERROR when the delay has passed", () => {
+		const clock = manualClock();
+		const g = graph({ timers: clock.timers });
+		const u = g.state<unknown>(1, { name: "u" });
+		const f = manualInner(g, [u], { complete: "manual" });
+		u.set("bad");
+		u.set("good");
+		u.complete();
+		expect(values(f.s.arrays)).toEqual([1]);
+		expect(terminals(f.s.arrays)).toEqual([]);
+		expect(f.o.node.status.output).toBe("open");
+		expect(clock.armed()).toBe(1);
+		clock.advance(100);
+		expect(terminals(f.s.arrays)).toEqual([["ERROR", "bad"]]);
+		expect(starts(f.i.arrays)).toBe(1);
+		expect(fresh(g, [u], { complete: "manual" })).toEqual({ values: ["good"], output: "open" });
+	});
+});
+
+describe("C-60 (3) (R-restart@3): an INVALIDATE of the restart state is no request", () => {
 	it("the INVALIDATE starts no attempt and retracts nothing; each request after it starts one", () => {
 		const f = c60();
 		f.o.restart();
@@ -571,7 +633,7 @@ describe("C-60 (3) (R-restart@2): an INVALIDATE of the restart state is no reque
 		});
 });
 
-describe("R-restart@2: the policy and the inner's definition", () => {
+describe("R-restart@3: the policy and the inner's definition", () => {
 	it("by default one round and no retry: an inner that throws ends the owner with that ERROR", () => {
 		const g = graph();
 		const a = g.state(1, { name: "a" });

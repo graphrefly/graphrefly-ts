@@ -13,7 +13,7 @@
  *                wave of its own. Private state says whether it has switched, so a restored one is
  *                on its replacement and its handler is not called again.
  *
- *   retry,       the restart owner and its inner (R-restart@2), built by graph/restart.ts: the
+ *   retry,       the restart owner and its inner (R-restart@3), built by graph/restart.ts: the
  *   repeat       inner is the operator `of` over `deps` at `<name>/inner`, which the owner renews
  *                with a new instance of its own definition for each attempt and round. retry is an
  *                owner of one round; repeat one of `rounds`, each with a retry policy's attempts.
@@ -186,7 +186,7 @@ function owned<T>(
  * retry: start the inner again when it ends with an ERROR, after the policy's delay, while
  * attempts are left (O-retry@1). `maxAttempts` counts every attempt, the first included (default
  * 1, no retry); after attempt n failed the next waits min(initialMs * factor^(n-1), maxMs). DATA
- * already sent stays sent. It is the restart owner and inner (R-restart@2): the inner is `of` over
+ * already sent stays sent. It is the restart owner and inner (R-restart@3): the inner is `of` over
  * `deps` at `<name>/inner`, and each attempt is a new instance of it, which runs on what its
  * dependencies hold then.
  *
@@ -223,7 +223,7 @@ export function retry<T>(graph: Graph, opts: RetryOptions<T>): Restartable<T> {
  * repeat: start the inner again when it completes normally, until `rounds` are used (O-repeat@1).
  * `rounds` is a positive integer and counts every round, the first included. With a `retry`
  * policy an ERROR is retried as retry does, each round with a fresh attempt budget, counted apart
- * from the rounds. DATA already sent stays sent. It is the restart owner and inner (R-restart@2):
+ * from the rounds. DATA already sent stays sent. It is the restart owner and inner (R-restart@3):
  * each round is a new instance of `of`, which runs on what its dependencies hold then.
  *
  * An INVALIDATE of the running inner retracts the output and keeps the round; only a normal

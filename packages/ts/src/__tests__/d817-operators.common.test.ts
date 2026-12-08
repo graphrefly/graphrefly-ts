@@ -3,7 +3,7 @@
  * common reading of the operator contracts and the state, transform, accumulate, compare and
  * select families.
  *
- * TS harness for the active root contracts O-common@2, O-derived@1, O-map@1, O-filter@1, O-tap@1,
+ * TS harness for the active root contracts O-common@2, O-derived@2, O-map@1, O-filter@1, O-tap@1,
  * O-scan@1, O-reduce@1, O-distinctUntilChanged@1, O-pairwise@1, O-take@1, O-skip@1,
  * O-takeWhile@1, O-first@1 and O-last@1 (~/src/graphrefly/operators/contracts.jsonl at the pinned
  * root commit). The cases are written from the contract sentences; the canonical traces they echo
@@ -111,6 +111,15 @@ describe("O-common@2", () => {
 		});
 		expect(calls).toEqual([]);
 		expect(r.arrays.at(-1)).toEqual(pending(["ERROR", "boom"]));
+	});
+});
+
+describe("O-derived@2 (graphrefly:D835)", () => {
+	it("takes at least one dependency: one given none is refused when it is built, and nothing is registered", () => {
+		const g = graph();
+		expect(() => g.derived([], () => 7, { name: "d" })).toThrow("derived: at least one dependency");
+		expect(g.find("d")).toBeUndefined();
+		expect(g.describe()).toEqual([]);
 	});
 });
 

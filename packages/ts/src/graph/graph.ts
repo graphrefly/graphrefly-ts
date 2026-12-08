@@ -540,7 +540,7 @@ export class Graph {
 			deps,
 			sugarRecipeOpts(opts, "derived", opts.setup),
 			(nodeOpts) => {
-				// O-derived@1 under O-common@2: at least one dependency, each a distinct node.
+				// O-derived@2 under O-common@2: at least one dependency, each a distinct node.
 				if (deps.length === 0) throw new RangeError("derived: at least one dependency");
 				if (new Set(deps).size !== deps.length)
 					throw new RangeError("derived: its dependencies are distinct nodes; one was given twice");
@@ -1114,7 +1114,7 @@ function sugarGate(ctx: Ctx): unknown[] | undefined {
 }
 
 /**
- * @internal derived's sugar over a value-level callback (O-derived@1): one result per run in which
+ * @internal derived's sugar over a value-level callback (O-derived@2): one result per run in which
  * a dependency delivered DATA, once every dependency has a value. A throw, or a result that is not
  * a value (undefined), is the node's ERROR (O-common@2, R-failure@5, R-messages): the kernel turns
  * both into the ERROR.
