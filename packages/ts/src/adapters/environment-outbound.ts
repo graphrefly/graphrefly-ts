@@ -8,6 +8,7 @@ import { moduleName } from "../graph/module-naming.js";
  */
 
 import type { Ctx } from "../ctx/types.js";
+import { CHECKPOINT_REFUSAL, markNotRestorable } from "../graph/checkpoint.js";
 import type {
 	DriverCancel,
 	HttpResponse,
@@ -208,7 +209,7 @@ function outboundNode<TValue, TResult>(
 	opts: OutboundAdapterOptions,
 ): Node<OutboundEvent<TValue, TResult>> {
 	const policy = opts.retry ?? retryPolicy();
-	return graph.node<OutboundEvent<TValue, TResult>>(
+	const events = graph.node<OutboundEvent<TValue, TResult>>(
 		[assertSourceLocal(source)],
 		(ctx) => {
 			const state = initSendState(ctx);
@@ -326,6 +327,9 @@ function outboundNode<TValue, TResult>(
 		},
 		{ name, factory: name },
 	);
+	// Each send is a live connection, outside the graph (graphrefly-ts:D216 (2)).
+	markNotRestorable(events as Node<unknown>, CHECKPOINT_REFUSAL.liveConnection);
+	return events;
 }
 
 /**

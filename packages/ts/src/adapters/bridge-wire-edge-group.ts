@@ -19,6 +19,7 @@ import { assertLocalName } from "../node/naming.js";
  */
 
 import type { Ctx, Sink } from "../ctx/types.js";
+import { CHECKPOINT_REFUSAL, markNotRestorable } from "../graph/checkpoint.js";
 
 import type { Graph } from "../graph/graph.js";
 import type { Node } from "../node/node.js";
@@ -240,7 +241,7 @@ export function frameSource(
 	open: (deliver: (frame: unknown) => void) => (() => void) | undefined | void,
 	opts: { readonly name?: string } = {},
 ): Node<unknown> {
-	return graph.node<unknown>([], () => {}, {
+	const frames = graph.node<unknown>([], () => {}, {
 		name: moduleName(graph, opts.name, "frameSource"),
 		factory: "frameSource",
 		setup: (ctx) => {
@@ -248,6 +249,9 @@ export function frameSource(
 			return typeof close === "function" ? close : undefined;
 		},
 	});
+	// The transport's frames are a live connection, outside the graph (graphrefly-ts:D216 (2)).
+	markNotRestorable(frames, CHECKPOINT_REFUSAL.liveConnection);
+	return frames;
 }
 
 interface GateState {

@@ -7,6 +7,7 @@ import { execFileSync, type SpawnOptions, spawn } from "node:child_process";
 import { type Dirent, existsSync, type FSWatcher, readdirSync, statSync, watch } from "node:fs";
 import { dirname, join, relative, resolve as resolvePath } from "node:path";
 import type { Ctx } from "../ctx/types.js";
+import { CHECKPOINT_REFUSAL } from "../graph/checkpoint.js";
 import type {
 	DriverResult,
 	ProcessResult as EnvironmentProcessResult,
@@ -99,11 +100,13 @@ export interface FromGitPollOptions {
 
 function source<T>(
 	factory: string,
+	notRestorable: string,
 	setup: (ctx: Ctx) => undefined | (() => void),
 ): Operator<never, T> {
 	// R-lifetime: a source's work is its lifetime's setup, run once just before the first run in the
-	// lifetime; what it returns is the lifetime's cleanup.
-	return { factory, opts: { setup }, body: () => {} };
+	// lifetime; what it returns is the lifetime's cleanup. Its work lives outside the graph, so a
+	// capture refuses it with `notRestorable` (graphrefly-ts:D216 (2)).
+	return { factory, opts: { setup }, body: () => {}, notRestorable };
 }
 
 function normalizePath(path: string): string {
@@ -252,7 +255,7 @@ export function fromFSWatch(
 		);
 	};
 
-	return source<FSEvent>("fromFSWatch", (ctx) => {
+	return source<FSEvent>("fromFSWatch", CHECKPOINT_REFUSAL.watchState, (ctx) => {
 		let stopped = false;
 		let terminal = false;
 		let ready = initialScan === false;
@@ -406,7 +409,7 @@ export function fromSpawn(
 	}
 	const killGraceMs = opts.killGraceMs ?? 1000;
 	validateNonNegativeFinite("fromSpawn: killGraceMs", killGraceMs);
-	return source<SpawnEvent>("fromSpawn", (ctx) => {
+	return source<SpawnEvent>("fromSpawn", CHECKPOINT_REFUSAL.liveConnection, (ctx) => {
 		let alive = true;
 		let terminal = false;
 		let exitInfo: { code: number | null; signal: NodeJS.Signals | null } | undefined;
@@ -534,7 +537,7 @@ export function runProcess(
 	}
 	const killGraceMs = opts.killGraceMs ?? 1000;
 	validateNonNegativeFinite("runProcess: killGraceMs", killGraceMs);
-	return source<ProcessResult>("runProcess", (ctx) => {
+	return source<ProcessResult>("runProcess", CHECKPOINT_REFUSAL.liveConnection, (ctx) => {
 		let alive = true;
 		let terminal = false;
 		const stdoutChunks: Buffer[] = [];
@@ -829,7 +832,7 @@ export function fromGitPoll(
 		return included && !matchesAny(normalized, excludePatterns);
 	};
 
-	return source<GitEvent>("fromGitPoll", (ctx) => {
+	return source<GitEvent>("fromGitPoll", CHECKPOINT_REFUSAL.watchState, (ctx) => {
 		let done = false;
 		let lastSeen: string | undefined;
 		let consecutiveErrors = 0;

@@ -380,5 +380,11 @@ describe("collection entries", () => {
 		expect(refusal(() => reactiveListOf(r, "log"))).toBe(
 			"reactiveListOf: no restored reactiveList named 'log'",
 		);
+		// graphrefly-ts:D216 (3): an entry serves only a graph restoreGraph built.
+		const live = graph();
+		reactiveList<number>(live, [1], { name: "list" });
+		expect(refusal(() => reactiveListOf(live, "list"))).toBe(
+			"reactiveListOf: the graph was not built by restoreGraph",
+		);
 	});
 });

@@ -17,7 +17,7 @@
 import type { Ctx } from "../ctx/types.js";
 import type { Node, NodeOptions, OperatorHost } from "../node/node.js";
 import { errorPayload, type Message } from "../protocol/messages.js";
-import { type GraphCheckpointJson, toCheckpointJson } from "./checkpoint.js";
+import { CHECKPOINT_REFUSAL, type GraphCheckpointJson, toCheckpointJson } from "./checkpoint.js";
 import type {
 	DriverCancel,
 	DriverResult,
@@ -76,6 +76,11 @@ function source<T>(
 	return { factory, setup, body: () => {} };
 }
 
+/** A source whose work is a live connection: a capture refuses it (graphrefly-ts:D216 (2)). */
+function liveConnection<T>(op: Operator<never, T>): Operator<never, T> {
+	return { ...op, notRestorable: CHECKPOINT_REFUSAL.liveConnection };
+}
+
 function assertNonEmptyString(value: string, label: string): void {
 	if (typeof value !== "string" || value.length === 0) {
 		throw new TypeError(`${label} must be a non-empty string`);
@@ -117,31 +122,33 @@ function driverOneShotSource<T>(
 		callback: (result: DriverResult<T>) => void,
 	) => DriverCancel | undefined,
 ): Operator<never, T> {
-	return source<T>(factory, (ctx, host) => {
-		const active = { value: true };
-		const cancelSlot: { value: DriverCancel | undefined } = { value: undefined };
-		const callback = (result: DriverResult<T>) => {
-			if (!active.value) return;
-			cleanupDriverWork(active, cancelSlot);
-			if (result.ok) ctx.down([["DATA", result.value], ["COMPLETE"]]);
-			else ctx.down([["ERROR", errorPayload(result.error)]]);
-		};
-		let cancel: DriverCancel | undefined;
-		try {
-			cancel = start(host, callback);
-		} catch (e) {
-			active.value = false;
-			ctx.down([["ERROR", errorPayload(e)]]);
-			return;
-		}
-		if (cancel === undefined) {
-			active.value = false;
-			ctx.down([["ERROR", missing]]);
-			return;
-		}
-		installDriverCancel(active, cancelSlot, cancel);
-		return () => cleanupDriverWork(active, cancelSlot);
-	});
+	return liveConnection(
+		source<T>(factory, (ctx, host) => {
+			const active = { value: true };
+			const cancelSlot: { value: DriverCancel | undefined } = { value: undefined };
+			const callback = (result: DriverResult<T>) => {
+				if (!active.value) return;
+				cleanupDriverWork(active, cancelSlot);
+				if (result.ok) ctx.down([["DATA", result.value], ["COMPLETE"]]);
+				else ctx.down([["ERROR", errorPayload(result.error)]]);
+			};
+			let cancel: DriverCancel | undefined;
+			try {
+				cancel = start(host, callback);
+			} catch (e) {
+				active.value = false;
+				ctx.down([["ERROR", errorPayload(e)]]);
+				return;
+			}
+			if (cancel === undefined) {
+				active.value = false;
+				ctx.down([["ERROR", missing]]);
+				return;
+			}
+			installDriverCancel(active, cancelSlot, cancel);
+			return () => cleanupDriverWork(active, cancelSlot);
+		}),
+	);
 }
 
 function driverStreamSource<T, E extends { readonly kind: string }>(
@@ -151,38 +158,40 @@ function driverStreamSource<T, E extends { readonly kind: string }>(
 	dataOf: (event: E) => T | undefined,
 	errorOf: (event: E) => unknown,
 ): Operator<never, T> {
-	return source<T>(factory, (ctx, host) => {
-		const active = { value: true };
-		const cancelSlot: { value: DriverCancel | undefined } = { value: undefined };
-		const callback = (event: E) => {
-			if (!active.value) return;
-			if (event.kind === "event") {
-				const value = dataOf(event);
-				if (value !== undefined) ctx.down([["DATA", value]]);
-			} else if (event.kind === "error") {
-				cleanupDriverWork(active, cancelSlot);
-				ctx.down([["ERROR", errorPayload(errorOf(event))]]);
-			} else if (event.kind === "complete") {
-				cleanupDriverWork(active, cancelSlot);
-				ctx.down([["COMPLETE"]]);
+	return liveConnection(
+		source<T>(factory, (ctx, host) => {
+			const active = { value: true };
+			const cancelSlot: { value: DriverCancel | undefined } = { value: undefined };
+			const callback = (event: E) => {
+				if (!active.value) return;
+				if (event.kind === "event") {
+					const value = dataOf(event);
+					if (value !== undefined) ctx.down([["DATA", value]]);
+				} else if (event.kind === "error") {
+					cleanupDriverWork(active, cancelSlot);
+					ctx.down([["ERROR", errorPayload(errorOf(event))]]);
+				} else if (event.kind === "complete") {
+					cleanupDriverWork(active, cancelSlot);
+					ctx.down([["COMPLETE"]]);
+				}
+			};
+			let cancel: DriverCancel | undefined;
+			try {
+				cancel = start(host, callback);
+			} catch (e) {
+				active.value = false;
+				ctx.down([["ERROR", errorPayload(e)]]);
+				return;
 			}
-		};
-		let cancel: DriverCancel | undefined;
-		try {
-			cancel = start(host, callback);
-		} catch (e) {
-			active.value = false;
-			ctx.down([["ERROR", errorPayload(e)]]);
-			return;
-		}
-		if (cancel === undefined) {
-			active.value = false;
-			ctx.down([["ERROR", missing]]);
-			return;
-		}
-		installDriverCancel(active, cancelSlot, cancel);
-		return () => cleanupDriverWork(active, cancelSlot);
-	});
+			if (cancel === undefined) {
+				active.value = false;
+				ctx.down([["ERROR", missing]]);
+				return;
+			}
+			installDriverCancel(active, cancelSlot, cancel);
+			return () => cleanupDriverWork(active, cancelSlot);
+		}),
+	);
 }
 
 function isNode(x: unknown): x is Node {
@@ -529,7 +538,7 @@ export function fromCron(
 	if (!Number.isFinite(tickMs) || tickMs <= 0) {
 		throw new RangeError("fromCron: tickMs must be a positive finite number");
 	}
-	return source<Date | number | string>("fromCron", (ctx, host) => {
+	const op = source<Date | number | string>("fromCron", (ctx, host) => {
 		// The poll runs on the graph's timers (graphrefly-ts:D197); the time it matches is the wall
 		// clock's.
 		const { timers } = host;
@@ -589,6 +598,8 @@ export function fromCron(
 		if (!done) poll = { handle: timers.set(next, tickMs) };
 		return cleanup;
 	});
+	// The poll and what it has fired live in the lifetime, outside the graph (graphrefly-ts:D216 (2)).
+	return { ...op, notRestorable: CHECKPOINT_REFUSAL.watchState };
 }
 
 /**

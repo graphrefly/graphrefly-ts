@@ -243,7 +243,18 @@ and `cqrs` bundles (with their user functions named by ref), and
 `admissionHandoff`. Add each one's registry fragment to the registry, for
 example `{ ...defaultRestoreRegistry, ...admissionHandoffRestoreRegistry }`.
 `messageBus`, `workQueue`, the wire bridges, and the solutions projectors and
-layout bundles are refused at capture.
+layout bundles are refused at capture. A source whose work lives outside the
+graph is refused with its own reason: the transport sources and outbound
+adapters (`fromHttp`, `fromSSE`, `fromWebSocket`, `fromWebhook`, the process
+sources, `toHttp`, `toProcess`, `toWebSocket`, `webSocketSession`,
+`frameSource`) as `a live connection is not restored`, `workerDerived` as `a
+running worker is not restored`, and `fromCron`, `fromFSWatch` and `fromGitPoll`
+as `its watch state is held outside the graph`. None of their requests, URLs or
+arguments is saved. The reason holds only while the node has no recipe: a recipe
+given when it is built is saved instead, and a `replace` with a different
+function makes it local-only (a `replace` with the node's own
+`definition(id).fn` keeps the reason). The reason is not a recipe, so a
+`requireRecipe` graph still refuses these sources when they are built.
 
 A checkpoint holds no retain: a restored graph has no subscribers, a module's
 own hold included. Each module that holds nodes from construction has an entry
@@ -265,13 +276,15 @@ bank.dispatch({ id: "c2", type: "deposit", payload: { amount: 5 } });
 ```
 
 A second call gives the same handle and takes no second hold; a call after the
-module's `release()` or `dispose()` is refused. A module inside a mounted graph
-has no entry yet: no public API gives a restored mounted graph, and the parent's
-entries and `retain` do not reach into it. Write through the handle after
-the entry. A write that bypasses it, to a module input found with `find`,
-before the hold is not refused, but it is not reliably seen: until a restored
-node's first activation it receives no waves, so its first run takes only the
-last such write, and what it sends then reaches only the nodes already active.
+module's `release()` or `dispose()` is refused, and so is a call on a graph
+`restoreGraph` did not build (its constructor already gave the handle). A module
+inside a mounted graph has no entry yet: no public API gives a restored mounted
+graph, and the parent's entries and `retain` do not reach into it. Write through
+the handle after the entry. A write that bypasses it, to a module input found
+with `find`, before the hold is not refused, but it is not reliably seen: until
+a restored node's first activation it receives no waves, so its first run takes
+only the last such write, and what it sends then reaches only the nodes already
+active.
 
 ### Batch
 

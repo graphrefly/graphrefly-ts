@@ -6,6 +6,7 @@
  * module constructor is either restorable or refused as `not restorable: <id>: <reason>`.
  */
 import { describe, expect, it } from "vitest";
+import { frameSource } from "../adapters/bridge-wire-edge-group.js";
 import { cqrsRestoreRegistry } from "../cqrs/index.js";
 import { cqrsMessagingRestoreRegistry } from "../cqrs/messaging.js";
 import type { GraphCheckpoint } from "../graph/checkpoint.js";
@@ -13,9 +14,19 @@ import { stratify } from "../graph/composition.js";
 import { reactiveIndex } from "../graph/data-structures/reactive-index.js";
 import { reactiveLog } from "../graph/data-structures/reactive-log.js";
 import { type Graph, graph } from "../graph/graph.js";
-import { define, filter, scan } from "../graph/operators.js";
+import { define, filter, type Operator, scan } from "../graph/operators.js";
 import { defaultRestoreRegistry, restoreGraph } from "../graph/restore.js";
-import { timer } from "../graph/sources.js";
+import {
+	fromCron,
+	fromHttp,
+	fromHttpWithOptions,
+	fromProcess,
+	fromSSE,
+	fromWebhook,
+	fromWebSocket,
+	runProcess,
+	timer,
+} from "../graph/sources.js";
 import { messageBus } from "../messaging/index.js";
 import type { Node } from "../node/node.js";
 import { breakerRestoreRegistry, processRestoreRegistry } from "../orchestration/index.js";
@@ -30,6 +41,12 @@ import {
 	localFixedWindowRateLimitRestoreRegistry,
 } from "../rate-limit/index.js";
 import { solutionOccurrenceJoin } from "../solutions/occurrence.js";
+import {
+	fromFSWatch,
+	fromGitPoll,
+	fromSpawn,
+	runProcess as nodeRunProcess,
+} from "../sources/node.js";
 import { workQueue } from "../work-queue/index.js";
 import { asState } from "./helpers/as-state.js";
 import { constructors, type Input } from "./helpers/module-constructors.js";
@@ -352,7 +369,7 @@ const CATALOGUE_OUTCOMES: Readonly<Record<string, string>> = {
 		"not restorable: executorOutcomeViews/runtime: local-only, built or replaced without a recipe",
 	executorWorkQueueRecipe:
 		"not restorable: executorWorkQueue/runtime: local-only, built or replaced without a recipe",
-	frameSource: "not restorable: frameSource: local-only, built or replaced without a recipe",
+	frameSource: "not restorable: frameSource: a live connection is not restored",
 	httpToolProviderRuntime:
 		"not restorable: httpToolProviderRuntime/runs/runtime: its private state is not JSON",
 	imageSizeMeasurements:
@@ -425,7 +442,7 @@ const CATALOGUE_OUTCOMES: Readonly<Record<string, string>> = {
 	textMeasurementProvider:
 		"not restorable: text/measurements: local-only, built or replaced without a recipe",
 	timeoutBundle: "not restorable: timeout/status: local-only, built or replaced without a recipe",
-	toHttp: "not restorable: toHttp: local-only, built or replaced without a recipe",
+	toHttp: "not restorable: toHttp: a live connection is not restored",
 	toolProviderAdapterInputProjector:
 		"not restorable: toolProviderAdapterInput/runtime: local-only, built or replaced without a recipe",
 	toolProviderExecutionRecipe:
@@ -436,17 +453,16 @@ const CATALOGUE_OUTCOMES: Readonly<Record<string, string>> = {
 		"not restorable: toolProviderRunAdmission/runtime: its retained values are not JSON",
 	toolProviderRunRetryProjector:
 		"not restorable: toolProviderRunRetry/runtime: local-only, built or replaced without a recipe",
-	toProcess: "not restorable: toProcess: local-only, built or replaced without a recipe",
+	toProcess: "not restorable: toProcess: a live connection is not restored",
 	toTopic: "not restorable: messageBus/commands: local-only, built or replaced without a recipe",
-	toWebSocket: "not restorable: toWebSocket: local-only, built or replaced without a recipe",
-	webSocketSession:
-		"not restorable: webSocketSession/events: local-only, built or replaced without a recipe",
+	toWebSocket: "not restorable: toWebSocket: a live connection is not restored",
+	webSocketSession: "not restorable: webSocketSession/events: a live connection is not restored",
 	wireBridge: "not restorable: wireBridge/events: its private state is not JSON",
 	wireBridgeAckDriver: "not restorable: wireBridge/events: its private state is not JSON",
 	wireBridgeProtobuf: "not restorable: wireBridge/events: its private state is not JSON",
 	wireEdgeGroupIn: "not restorable: g/in: local-only, built or replaced without a recipe",
 	wireEdgeGroupOut: "not restorable: g/out: local-only, built or replaced without a recipe",
-	workerDerived: "not restorable: workerDerived: local-only, built or replaced without a recipe",
+	workerDerived: "not restorable: workerDerived: a running worker is not restored",
 	workItemAuthoringProjector:
 		"not restorable: workItemAuthoring/runtime: local-only, built or replaced without a recipe",
 	workItemDomainActionAdmissionProjector:
@@ -655,5 +671,95 @@ describe("refused classes, while they run", () => {
 		// The collection comes back; its views beside it do not (the host builds them again).
 		expect(restored.find("log/delta")).toBeDefined();
 		expect(restored.find("log/tail")).toBeUndefined();
+	});
+});
+
+describe("sources whose work lives outside the graph give their own reason (graphrefly-ts:D216 (2))", () => {
+	const LIVE = "a live connection is not restored";
+	const WATCH = "its watch state is held outside the graph";
+	const cases: readonly [string, () => Operator<never, unknown>, string][] = [
+		["fromHttp", () => fromHttp("https://example.test/secret?token=t"), LIVE],
+		[
+			"fromHttpWithOptions",
+			() =>
+				fromHttpWithOptions({
+					method: "POST",
+					url: "https://example.test",
+					headers: [["authorization", "Bearer t"]],
+				}),
+			LIVE,
+		],
+		["fromSSE", () => fromSSE("https://example.test/events"), LIVE],
+		["fromWebSocket", () => fromWebSocket("wss://example.test"), LIVE],
+		["fromWebhook", () => fromWebhook("hook"), LIVE],
+		["fromProcess", () => fromProcess("echo", ["x"]), LIVE],
+		["runProcess", () => runProcess("echo", ["x"]), LIVE],
+		["nodeRunProcess", () => nodeRunProcess("echo", ["x"]), LIVE],
+		["fromSpawn", () => fromSpawn("echo", ["x"]), LIVE],
+		["fromCron", () => fromCron("* * * * *"), WATCH],
+		["fromFSWatch", () => fromFSWatch("."), WATCH],
+		["fromGitPoll", () => fromGitPoll("."), WATCH],
+	];
+	for (const [id, make, reason] of cases)
+		it(`${id}: refused at capture as '${reason}'; nothing of its request is saved`, () => {
+			const g = graph();
+			g.initNode(make(), [], { name: id });
+			expect(refusal(() => g.checkpoint())).toBe(`not restorable: ${id}: ${reason}`);
+		});
+
+	it("a recipe the caller gives the node sets the reason aside", () => {
+		const g = graph();
+		g.initNode(fromHttp("https://example.test"), [], {
+			name: "h",
+			recipe: { ref: "host.http" },
+		});
+		const checkpoint = g.checkpoint();
+		expect(checkpoint.nodes.find((n) => n.id === "h")?.recipe).toEqual({ ref: "host.http" });
+		expect(JSON.stringify(checkpoint)).not.toContain("example.test");
+	});
+
+	it("the reason is not a recipe: definition shows none, and a requireRecipe graph refuses the source when it is built", () => {
+		const g = graph();
+		g.initNode(fromHttp("https://example.test"), [], { name: "h" });
+		expect(g.definition("h").recipe).toBeUndefined();
+		const requiring = graph({ requireRecipe: true });
+		expect(
+			refusal(() => requiring.initNode(fromHttp("https://example.test"), [], { name: "h" })),
+		).toBe("node: h: this graph requires a recipe on every computed node (R-node)");
+	});
+
+	it("a profiled graph gives the same reasons", () => {
+		const g = graph({ profile: true });
+		g.initNode(fromHttp("https://example.test"), [], { name: "h" });
+		expect(refusal(() => g.checkpoint())).toBe(`not restorable: h: ${LIVE}`);
+		const cron = graph({ profile: true });
+		cron.initNode(fromCron("* * * * *"), [], { name: "c" });
+		expect(refusal(() => cron.checkpoint())).toBe(`not restorable: c: ${WATCH}`);
+	});
+
+	it("a replace with the node's own function keeps the reason, profiled or not", () => {
+		// frameSource marks its node after the graph has wrapped the function; initNode before.
+		const builds: readonly [string, (g: Graph) => void][] = [
+			["f", (g) => frameSource(g, () => undefined, { name: "f" })],
+			["h", (g) => g.initNode(fromHttp("https://example.test"), [], { name: "h" })],
+		];
+		for (const profile of [false, true])
+			for (const [id, build] of builds) {
+				const g = graph({ profile });
+				build(g);
+				const own = g.definition(id).fn;
+				if (own === null) throw new Error("no function");
+				g.replace(id, [], own);
+				expect(refusal(() => g.checkpoint())).toBe(`not restorable: ${id}: ${LIVE}`);
+			}
+	});
+
+	it("a node replaced with a function of its own is local-only again", () => {
+		const g = graph();
+		g.initNode(fromHttp("https://example.test"), [], { name: "h" });
+		g.replace("h", [], () => {});
+		expect(refusal(() => g.checkpoint())).toBe(
+			"not restorable: h: local-only, built or replaced without a recipe",
+		);
 	});
 });

@@ -34,7 +34,7 @@ import {
 	type OperatorHost,
 } from "../node/node.js";
 import type { Message } from "../protocol/messages.js";
-import { type GraphCheckpointJson, toCheckpointJson } from "./checkpoint.js";
+import { type GraphCheckpointJson, markNotRestorable, toCheckpointJson } from "./checkpoint.js";
 import type {
 	DefinedFn,
 	GraphRestoreDefinition,
@@ -88,6 +88,12 @@ export interface Operator<TIn = unknown, TOut = unknown> {
 		ref: string;
 		config?: GraphCheckpointJson;
 	};
+	/**
+	 * The reason a capture refuses the operator's node with when it has no recipe, for an operator
+	 * whose work lives outside the graph (graphrefly-ts:D216 (2)); without one it is local-only.
+	 * @internal
+	 */
+	readonly notRestorable?: string;
 	/** @internal phantom — never set; carries the dep element type for `g.initNode` inference. */
 	readonly __in?: TIn;
 	/** @internal phantom — never set; carries the output value type. */
@@ -324,6 +330,8 @@ function makeInitNode<TIn, TOut>(
 	try {
 		made = host.node<TOut>([...instance.deps], body, merged);
 		bindOperatorNode(nodeHost, made as Node<unknown>);
+		if (op.notRestorable !== undefined && merged.recipe === undefined)
+			markNotRestorable(made as Node<unknown>, op.notRestorable);
 		return made;
 	} finally {
 		constructionAcquisitions.delete(merged);

@@ -8,6 +8,7 @@ import { moduleName } from "../graph/module-naming.js";
  */
 
 import type { Ctx } from "../ctx/types.js";
+import { CHECKPOINT_REFUSAL, markNotRestorable } from "../graph/checkpoint.js";
 import type {
 	DriverCancel,
 	WebSocketRequest,
@@ -182,7 +183,7 @@ function webSocketSessionEventNode(
 	policy: RetryPolicy,
 	sendPolicy: ReturnType<typeof normalizeWebSocketSessionSendPolicy>,
 ): Node<WebSocketSessionEvent> {
-	return graph.node<WebSocketSessionEvent>(
+	const events = graph.node<WebSocketSessionEvent>(
 		[command],
 		(ctx) => {
 			const state = initWebSocketSessionState(ctx);
@@ -478,6 +479,9 @@ function webSocketSessionEventNode(
 		},
 		{ name: `${name}/events`, factory: "webSocketSessionEvents" },
 	);
+	// The session is a live connection, outside the graph (graphrefly-ts:D216 (2)).
+	markNotRestorable(events as Node<unknown>, CHECKPOINT_REFUSAL.liveConnection);
+	return events;
 }
 
 function webSocketSessionNodes(

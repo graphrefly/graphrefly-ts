@@ -8,6 +8,7 @@
  */
 
 import { type StrictJsonValue, strictJsonCodec } from "../json/codec.js";
+import { kOf } from "../node/kernel.js";
 import type { Node } from "../node/node.js";
 import { nodeBackendContributor, setNodeBackendContributor } from "../node/runtime-accessors.js";
 
@@ -134,9 +135,47 @@ export const CHECKPOINT_REFUSAL = {
 	meta: "its meta is not JSON",
 	/** R-checkpoint@2: a computed node whose instance carries no recipe, refused at capture. */
 	localOnly: "local-only, built or replaced without a recipe",
+	/**
+	 * graphrefly-ts:D216 (2), the same words as graphrefly-rs:D25 (4): a built-in factory whose
+	 * work lives outside the graph refuses its node, when it has no recipe, with its own reason.
+	 */
+	liveConnection: "a live connection is not restored",
+	runningWorker: "a running worker is not restored",
+	watchState: "its watch state is held outside the graph",
 	missingRecipe: "missing recipe",
 	missingReceived: "missing received records",
 } as const;
+
+/** The reason a built-in factory gave its node, and the function the node was built with. */
+const factoryRefusals = new WeakMap<
+	Node<unknown>,
+	{ readonly reason: string; readonly fn: unknown }
+>();
+
+/**
+ * @internal graphrefly-ts:D216 (2): mark `node`, built by a factory whose work lives outside the
+ * graph, so a capture refuses it with `reason` rather than as local-only. A recipe the caller
+ * gives the node, or a replace with a different function, sets the mark aside.
+ */
+export function markNotRestorable(node: Node<unknown>, reason: string): void {
+	factoryRefusals.set(node, { reason, fn: kOf(node).fn });
+}
+
+/**
+ * @internal The reason a capture refuses `node` with when it has no recipe. `unwrap` gives the
+ * function a profiled graph wrapped, so the mark holds alike whether a factory marked the node
+ * before the graph wrapped its function or after.
+ */
+export function localOnlyReason(
+	node: Node<unknown>,
+	fn: unknown,
+	unwrap: (fn: unknown) => unknown,
+): string {
+	const marked = factoryRefusals.get(node);
+	return marked !== undefined && unwrap(marked.fn) === unwrap(fn)
+		? marked.reason
+		: CHECKPOINT_REFUSAL.localOnly;
+}
 
 /** Convert a value a capture saves for node `id`, refusing it for `reason` when it is not JSON. */
 export function checkpointJsonOf(id: string, reason: string, value: unknown): GraphCheckpointJson {

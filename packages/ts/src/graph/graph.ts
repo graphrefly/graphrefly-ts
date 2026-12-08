@@ -58,6 +58,7 @@ import {
 	type GraphCheckpointNode,
 	type GraphCheckpointRecipe,
 	type GraphCheckpointSugar,
+	localOnlyReason,
 	notRestorable,
 	toCheckpointJson,
 } from "./checkpoint.js";
@@ -952,7 +953,11 @@ export class Graph {
 			};
 		// R-checkpoint@2: a computed node that cannot be rebuilt is refused at capture, after what is
 		// not JSON: no recipe is local-only, a recipe without a reference is a missing recipe.
-		if (!isState && recipe === undefined) throw notRestorable(id, CHECKPOINT_REFUSAL.localOnly);
+		if (!isState && recipe === undefined)
+			throw notRestorable(
+				id,
+				localOnlyReason(node, slot.fn, (fn) => profiledFns.get(fn as NodeFn) ?? fn),
+			);
 		if (recipe === MISSING_REFERENCE) throw notRestorable(id, CHECKPOINT_REFUSAL.missingRecipe);
 		return out;
 	}

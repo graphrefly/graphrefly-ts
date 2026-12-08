@@ -4,6 +4,7 @@ import { assertLocalName } from "../node/naming.js";
 import type { Node, StateNode } from "../node/node.js";
 import { terminalOfNode } from "../node/node.js";
 import type { NodeAcquisition } from "../node/owned-acquisition.js";
+import { markNotRestorable } from "./checkpoint.js";
 import type { RenderSnapshot } from "./describe.js";
 import type { Graph } from "./graph.js";
 import { type GraphLifecycleRegistrar, graphRegistrations } from "./graph-lifecycle.js";
@@ -182,14 +183,18 @@ export class ConstructionScope {
 		checkOperatorInputs(op, deps);
 		if (opts.name !== undefined) op.checkId?.(opts.name, host);
 		const instance = operatorInstance(op, deps);
-		made = this.node(instance.deps, operatorNodeFn(op, host), {
+		const merged: SugarOpts<TOut> = {
 			factory: op.factory,
 			...op.opts,
 			...(instance.recipe === undefined ? {} : { recipe: instance.recipe }),
 			...(setup === undefined ? {} : { setup }),
 			...opts,
-		});
+		};
+		made = this.node(instance.deps, operatorNodeFn(op, host), merged);
 		bindOperatorNode(host, made as Node<unknown>);
+		// As makeInitNode does (graphrefly-ts:D216 (2)): the reason holds only when no recipe was given.
+		if (op.notRestorable !== undefined && merged.recipe === undefined)
+			markNotRestorable(made as Node<unknown>, op.notRestorable);
 		return made;
 	}
 

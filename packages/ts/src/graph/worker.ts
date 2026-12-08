@@ -8,6 +8,7 @@ import { moduleName } from "../graph/module-naming.js";
  */
 
 import type { Ctx, NodeFn } from "../ctx/types.js";
+import { CHECKPOINT_REFUSAL, markNotRestorable } from "../graph/checkpoint.js";
 import type { Graph } from "../graph/graph.js";
 import type { Node } from "../node/node.js";
 import { errorPayload } from "../protocol/messages.js";
@@ -161,7 +162,7 @@ export function workerDerived<TInput, TResult>(
 			if (cancelActive === cancelThis) cancelActive = undefined;
 		}
 	};
-	return graph.node<TResult>(deps, fn, {
+	const node = graph.node<TResult>(deps, fn, {
 		name: moduleName(graph, opts.name, "workerDerived"),
 		factory: "workerDerived",
 		complete: "manual",
@@ -172,6 +173,9 @@ export function workerDerived<TInput, TResult>(
 			cancelActive = undefined;
 		},
 	});
+	// The run lives in the backend, outside the graph (graphrefly-ts:D216 (2)).
+	markNotRestorable(node as Node<unknown>, CHECKPOINT_REFUSAL.runningWorker);
+	return node;
 }
 
 type CloneWorkerInputResult<TInput> =
