@@ -389,7 +389,18 @@ function sortJsonValue(value: unknown, seen: WeakSet<object> = new WeakSet()): u
 	}
 	const obj = value as Record<string, unknown>;
 	const out: Record<string, unknown> = {};
-	for (const key of Object.keys(obj).sort(compareText)) out[key] = sortJsonValue(obj[key], seen);
+	for (const key of Object.keys(obj).sort(compareText)) {
+		const sorted = sortJsonValue(obj[key], seen);
+		if (key !== "__proto__") out[key] = sorted;
+		// An own key named __proto__ is defined: assigning it would lose the key.
+		else
+			Object.defineProperty(out, key, {
+				value: sorted,
+				writable: true,
+				enumerable: true,
+				configurable: true,
+			});
+	}
 	seen.delete(value);
 	return out;
 }

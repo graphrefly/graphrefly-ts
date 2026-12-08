@@ -129,7 +129,18 @@ function cloneTopologyValue(value: unknown, seen: WeakMap<object, unknown>): unk
 	}
 	const out: Record<string, unknown> = {};
 	seen.set(objectValue, out);
-	for (const [key, item] of Object.entries(value as Record<string, unknown>))
-		out[key] = cloneTopologyValue(item, seen);
+	for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+		const copied = cloneTopologyValue(item, seen);
+		if (key !== "__proto__") out[key] = copied;
+		// JSON.parse gives an own key named __proto__; assigning it would set the copy's prototype and
+		// lose the key, so that one key is defined (as the kernel's copyData does).
+		else
+			Object.defineProperty(out, key, {
+				value: copied,
+				writable: true,
+				enumerable: true,
+				configurable: true,
+			});
+	}
 	return out;
 }

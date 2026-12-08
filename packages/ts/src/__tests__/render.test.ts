@@ -196,6 +196,26 @@ describe("inspect renderers (D39/D40)", () => {
 		);
 	});
 
+	it("renders a value's and a meta's own key named __proto__ as JSON", () => {
+		const snap: RenderSnapshot = {
+			nodes: [
+				{
+					id: "s",
+					factory: "state",
+					status: settled,
+					deps: [],
+					meta: JSON.parse('{"__proto__":"m"}'),
+					value: JSON.parse('{"__proto__":{"a":1},"k":2}'),
+				},
+			],
+			edges: [],
+		};
+
+		expect(renderToJson(snap, { indent: 0 })).toBe(
+			'{"edges":[],"nodes":[{"deps":[],"factory":"state","id":"s","meta":{"__proto__":"m"},"status":{"cache":"ready","lifecycle":"active","output":"open"},"value":{"__proto__":{"a":1},"k":2}}]}',
+		);
+	});
+
 	it("smoke-renders duplicate edges without crashing and dedupes deterministically", () => {
 		const snap: RenderSnapshot = {
 			name: "duplicate edges",

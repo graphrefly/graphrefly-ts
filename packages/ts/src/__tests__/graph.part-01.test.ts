@@ -219,6 +219,17 @@ describe("graphTopology — pure structure snapshot (D173)", () => {
 		);
 	});
 
+	it("keeps a metadata key named __proto__ in a topology snapshot and a blueprint", () => {
+		const g = graph();
+		const text = '{"__proto__":{"a":1},"k":{"__proto__":"x","z":2}}';
+		g.state(0, { name: "s", meta: JSON.parse(text) });
+
+		const meta = graphTopology(g).nodes[0]?.meta;
+		expect(JSON.stringify(meta)).toBe(text);
+		expect(Object.getPrototypeOf(meta)).toBe(Object.prototype);
+		expect(JSON.stringify(graphBlueprint(g).topology.nodes[0]?.meta)).toBe(text);
+	});
+
 	it("rejects sparse metadata arrays instead of normalizing holes", () => {
 		const g = graph();
 		const xs = new Array<string>(2);
