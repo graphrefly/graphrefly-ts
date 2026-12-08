@@ -252,9 +252,10 @@ running worker is not restored`, and `fromCron`, `fromFSWatch` and `fromGitPoll`
 as `its watch state is held outside the graph`. None of their requests, URLs or
 arguments is saved. The reason holds only while the node has no recipe: a recipe
 given when it is built is saved instead, and a `replace` with a different
-function makes it local-only (a `replace` with the node's own
-`definition(id).fn` keeps the reason). The reason is not a recipe, so a
-`requireRecipe` graph still refuses these sources when they are built.
+function makes it local-only for good, also when the first function is given
+back later (a `replace` with the node's own `definition(id).fn` keeps the
+reason). The reason is not a recipe, so a `requireRecipe` graph still refuses
+these sources when they are built.
 
 A checkpoint holds no retain: a restored graph has no subscribers, a module's
 own hold included. Each module that holds nodes from construction has an entry

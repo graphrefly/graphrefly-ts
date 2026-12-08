@@ -155,26 +155,37 @@ const factoryRefusals = new WeakMap<
 /**
  * @internal graphrefly-ts:D216 (2): mark `node`, built by a factory whose work lives outside the
  * graph, so a capture refuses it with `reason` rather than as local-only. A recipe the caller
- * gives the node, or a replace with a different function, sets the mark aside.
+ * gives the node sets the mark aside; a replace with a different function takes it away.
  */
 export function markNotRestorable(node: Node<unknown>, reason: string): void {
 	factoryRefusals.set(node, { reason, fn: kOf(node).fn });
 }
 
+/** @internal Whether a factory's mark is on `node`. */
+export function isMarkedNotRestorable(node: Node<unknown>): boolean {
+	return factoryRefusals.has(node);
+}
+
 /**
- * @internal The reason a capture refuses `node` with when it has no recipe. `unwrap` gives the
- * function a profiled graph wrapped, so the mark holds alike whether a factory marked the node
- * before the graph wrapped its function or after.
+ * @internal Called once a replace of `node` has taken its place in request order. The node's own
+ * function keeps the mark (graphrefly-ts:D216 (2)); another function takes it away for good, so
+ * the factory's function given back later does not bring the reason back (graphrefly-ts:D218
+ * (2)). A replace that was refused or discarded left the function, and so the mark. `unwrap`
+ * gives the function a profiled graph wrapped, so this holds alike whether a factory marked the
+ * node before the graph wrapped its function or after.
  */
-export function localOnlyReason(
+export function afterReplaceNotRestorable(
 	node: Node<unknown>,
-	fn: unknown,
 	unwrap: (fn: unknown) => unknown,
-): string {
+): void {
 	const marked = factoryRefusals.get(node);
-	return marked !== undefined && unwrap(marked.fn) === unwrap(fn)
-		? marked.reason
-		: CHECKPOINT_REFUSAL.localOnly;
+	if (marked !== undefined && unwrap(marked.fn) !== unwrap(kOf(node).fn))
+		factoryRefusals.delete(node);
+}
+
+/** @internal The reason a capture refuses `node` with when it has no recipe. */
+export function localOnlyReason(node: Node<unknown>): string {
+	return factoryRefusals.get(node)?.reason ?? CHECKPOINT_REFUSAL.localOnly;
 }
 
 /** Convert a value a capture saves for node `id`, refusing it for `reason` when it is not JSON. */

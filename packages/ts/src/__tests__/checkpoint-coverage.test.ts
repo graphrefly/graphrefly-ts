@@ -762,4 +762,59 @@ describe("sources whose work lives outside the graph give their own reason (grap
 			"not restorable: h: local-only, built or replaced without a recipe",
 		);
 	});
+
+	it("a replace with another function takes the reason away for good: the factory's function back is local-only, profiled or not (graphrefly-ts:D218 (2))", () => {
+		const LOCAL = "local-only, built or replaced without a recipe";
+		const builds: readonly [string, (g: Graph) => void][] = [
+			["f", (g) => frameSource(g, () => undefined, { name: "f" })],
+			["h", (g) => g.initNode(fromHttp("https://example.test"), [], { name: "h" })],
+		];
+		for (const profile of [false, true])
+			for (const [id, build] of builds)
+				for (const captureBetween of [false, true]) {
+					const g = graph({ profile });
+					build(g);
+					const first = g.definition(id);
+					if (first.fn === null) throw new Error("no function");
+					g.replace(id, [], () => {});
+					if (captureBetween)
+						expect(refusal(() => g.checkpoint())).toBe(`not restorable: ${id}: ${LOCAL}`);
+					g.replace(id, [], first.fn);
+					expect(refusal(() => g.checkpoint())).toBe(`not restorable: ${id}: ${LOCAL}`);
+					// The factory's function and setup together change nothing: the mark is gone.
+					g.replace(id, [], first.fn, first.setup === undefined ? {} : { setup: first.setup });
+					expect(refusal(() => g.checkpoint())).toBe(`not restorable: ${id}: ${LOCAL}`);
+				}
+	});
+
+	it("a replace that is refused or discarded leaves the reason (graphrefly-ts:D218 (2))", () => {
+		const g = graph();
+		const h = g.initNode(fromHttp("https://example.test"), [], { name: "h" });
+		expect(refusal(() => g.replace(h, [h], () => {}))).toContain("replace");
+		expect(refusal(() => g.checkpoint())).toBe(`not restorable: h: ${LIVE}`);
+		// A batch whose body throws discards the replace it asked for.
+		expect(
+			refusal(() =>
+				g.batch(() => {
+					g.replace(h, [], () => {});
+					throw new Error("the batch is dropped");
+				}),
+			),
+		).toBe("the batch is dropped");
+		expect(refusal(() => g.checkpoint())).toBe(`not restorable: h: ${LIVE}`);
+	});
+
+	it("replaces that wait for a batch take the reason away when they take effect (graphrefly-ts:D218 (2))", () => {
+		const g = graph();
+		const h = g.initNode(fromHttp("https://example.test"), [], { name: "h" });
+		const own = g.definition(h).fn;
+		if (own === null) throw new Error("no function");
+		g.batch(() => {
+			g.replace(h, [], () => {});
+			g.replace(h, [], own);
+		});
+		expect(refusal(() => g.checkpoint())).toBe(
+			"not restorable: h: local-only, built or replaced without a recipe",
+		);
+	});
 });

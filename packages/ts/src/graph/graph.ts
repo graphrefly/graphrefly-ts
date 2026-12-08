@@ -18,6 +18,7 @@ import {
 	idle,
 	Kernel,
 	batch as kernelBatch,
+	request as kernelRequest,
 	kOf,
 	observeFailures,
 	replacedInputs,
@@ -47,6 +48,7 @@ import type { NodeDefinition, NodeSeed, ReplaceOptions } from "../node/types.js"
 import { SENTINEL } from "../protocol/messages.js";
 import { normalizeTopologyMeta } from "./blueprint.js";
 import {
+	afterReplaceNotRestorable,
 	CHECKPOINT_REFUSAL,
 	checkpointBackendStateOfNode,
 	checkpointJsonOf,
@@ -58,6 +60,7 @@ import {
 	type GraphCheckpointNode,
 	type GraphCheckpointRecipe,
 	type GraphCheckpointSugar,
+	isMarkedNotRestorable,
 	localOnlyReason,
 	notRestorable,
 	toCheckpointJson,
@@ -581,6 +584,12 @@ export class Graph {
 		const node = this._resolveTarget(target, "replace");
 		this._assertDepsLocal(deps, `dep of replaced '${node.name ?? "node"}'`);
 		nodeReplace(node, [...deps], this._profiled(node, fn), opts);
+		// graphrefly-ts:D218 (2): looked at where the replace takes effect, so one that waits for a
+		// wave or a batch and is then refused or discarded leaves the factory's mark.
+		if (isMarkedNotRestorable(node))
+			kernelRequest(this._core, () =>
+				afterReplaceNotRestorable(node, (given) => profiledFns.get(given as NodeFn) ?? given),
+			);
 	}
 
 	/** R-node: a node's current definition (declared dependencies, function, setup, recipe). */
@@ -953,11 +962,7 @@ export class Graph {
 			};
 		// R-checkpoint@2: a computed node that cannot be rebuilt is refused at capture, after what is
 		// not JSON: no recipe is local-only, a recipe without a reference is a missing recipe.
-		if (!isState && recipe === undefined)
-			throw notRestorable(
-				id,
-				localOnlyReason(node, slot.fn, (fn) => profiledFns.get(fn as NodeFn) ?? fn),
-			);
+		if (!isState && recipe === undefined) throw notRestorable(id, localOnlyReason(node));
 		if (recipe === MISSING_REFERENCE) throw notRestorable(id, CHECKPOINT_REFUSAL.missingRecipe);
 		return out;
 	}
