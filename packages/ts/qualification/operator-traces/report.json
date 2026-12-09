@@ -1,9 +1,9 @@
 {
 	"format": "graphrefly-ts.operator-trace-report.v1",
-	"rootCommit": "e860397b6a9851bad091556534adc92d0203eb4b",
+	"rootCommit": "1830c0092e4205c0bf3d40f1cca3ae1b1319a06b",
 	"tracesSha256": "6e4cf4e2abf2805d6a215c2d7b3a044ba3132d361b306bbfc3df4300e4079877",
 	"packageRevision": "graphrefly-ts:0.10.0",
-	"sourceRevision": "8357d934a8a93e4082478eca77cd26e8dab1437a",
+	"sourceRevision": "a4fac67c21395e3e7efdd55febe0031f7ff666a9",
 	"clock": "the runner's own clock (a port of reference/operators/clock.mjs): its timers { set, clear } are the trace's graph's, and a restored graph's, so the time operators and retry's and repeat's delays run on them (graphrefly-ts:D197), only advance steps move it, and two timers due at once fire in the order they were set; no host timer is faked, and a trace that sets one with a delay fails",
 	"hostTimersSet": 0,
 	"ships": [
