@@ -683,8 +683,9 @@ describe("checkpoint and restore: ported cases (TS layout, graphrefly-ts:D178)",
 		const snapshot = checkpoint.nodes.find((n) => n.id === "list/snapshot");
 		if (snapshot === undefined) throw new Error("missing list snapshot");
 		snapshot.deps = ["list/snapshotRequest", "list/delta"];
+		// R-checkpoint@4 (graphrefly:D836): the shared reason, since the re-review of 2026-12-09.
 		expect(() => restoreGraph(checkpoint, { registry: defaultRestoreRegistry })).toThrow(
-			/dependencies that do not match/,
+			"not restorable: list/snapshot: its dependencies are not those building it would give",
 		);
 	});
 });
