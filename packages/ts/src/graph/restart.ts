@@ -151,11 +151,13 @@ export function restartOwner(
 	// made. While the timer runs st.waiting records the retry, so a checkpoint saves it.
 	// The delay that waits in each lifetime, with the abort listener that clears it.
 	const waits = new WeakMap<AbortSignal, { timer: unknown; onAbort: () => void }>();
-	const dropWait = (signal: AbortSignal) => {
+	// A delay that has fired is dropped without clearing its handle, which the host may already
+	// have given to another timer (graphrefly-ts:D223).
+	const dropWait = (signal: AbortSignal, fired = false) => {
 		const wait = waits.get(signal);
 		if (wait === undefined) return;
 		waits.delete(signal);
-		timers.clear(wait.timer);
+		if (!fired) timers.clear(wait.timer);
 		signal.removeEventListener("abort", wait.onAbort);
 	};
 	const schedule = (ctx: Ctx, st: OwnerState, delay: number, end: Message | undefined) => {
@@ -165,7 +167,7 @@ export function restartOwner(
 		dropWait(signal);
 		let mine: { timer: unknown; onAbort: () => void } | undefined;
 		const replace = () => {
-			if (mine !== undefined && waits.get(signal) === mine) dropWait(signal);
+			if (mine !== undefined && waits.get(signal) === mine) dropWait(signal, true);
 			if (signal.aborted || st.attempt !== attempt) return;
 			st.waiting = false;
 			// An upstream may have ended while the retry waited; the ended inner no longer hears it.

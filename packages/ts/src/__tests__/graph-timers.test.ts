@@ -362,3 +362,46 @@ describe("a restore gives its timers (graphrefly-ts:D197 (2), (3))", () => {
 		).toThrow(TypeError);
 	});
 });
+
+// Codex's second re-review of 2026-12-09, the F5 remainder: restartable's retry timer, once it has
+// fired, gives its handle back to the host; the owner does not clear it (graphrefly-ts:D223).
+describe("restartable leaves a fired retry handle alone", () => {
+	it("clears no handle whose timer has fired", () => {
+		const clock = manualClock({ reuse: true });
+		const fired = new Set<unknown>();
+		const clearedAfterFiring: unknown[] = [];
+		const spied: Timers = {
+			set(fn, ms) {
+				const handle: unknown = clock.timers.set(() => {
+					fired.add(handle);
+					fn();
+				}, ms);
+				fired.delete(handle);
+				return handle;
+			},
+			clear(handle) {
+				if (fired.has(handle)) clearedAfterFiring.push(handle);
+				clock.timers.clear(handle);
+			},
+		};
+		const g = graph({ timers: spied });
+		const s = g.state<number>(none<number>());
+		const owner = restartable(g, {
+			deps: [s],
+			fn: (ctx) => {
+				const v = ctx.deps[0]?.waves.flat().at(-1) as number | undefined;
+				if (v === 3) ctx.down([["ERROR", "three"]]);
+				else if (v !== undefined) ctx.down([["DATA", v]]);
+			},
+			retry: { maxAttempts: 3, initialMs: 100 },
+		});
+		const b = record(owner.node);
+		s.set(3);
+		expect(clock.running).toBe(1);
+		clock.advance(1_000);
+		expect(fired.size).toBeGreaterThan(0);
+		expect(clearedAfterFiring).toEqual([]);
+		b.stop();
+		expect(clearedAfterFiring).toEqual([]);
+	});
+});
