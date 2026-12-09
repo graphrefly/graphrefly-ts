@@ -146,6 +146,7 @@ export function moduleClosing(opts: ModuleClosingOptions): ModuleClosing {
 	 */
 	const bounded = async (step: string, run: () => unknown, boundMs: number): Promise<boolean> => {
 		let timer: unknown;
+		let fired = false;
 		const work = Promise.resolve()
 			.then(run)
 			.then(
@@ -156,12 +157,16 @@ export function moduleClosing(opts: ModuleClosingOptions): ModuleClosing {
 				},
 			);
 		const expired = new Promise<false>((resolve) => {
-			timer = timers.set(() => resolve(false), boundMs);
+			timer = timers.set(() => {
+				fired = true;
+				resolve(false);
+			}, boundMs);
 		});
 		try {
 			return await Promise.race([work, expired]);
 		} finally {
-			timers.clear(timer);
+			// A handle that fired may be another timer's by now: only a pending one is cleared.
+			if (!fired) timers.clear(timer);
 		}
 	};
 	const settlePending = async () => {

@@ -275,3 +275,20 @@ it("managed-untrusted-js-compute: an execution's timeout fires when the graph's 
 	expect(built.calls.filter((call) => call.startsWith("kill:"))).toHaveLength(1);
 	await built.dispose();
 });
+
+// The re-review of 2026-12-09, finding F5: a host clock may give a released handle to the next
+// timer set, so an execution timer that has fired is never cleared.
+it("managed-untrusted-js-compute: an execution timer that fired leaves a timer set after it with its handle (graphrefly-ts:D223 (1))", async () => {
+	const clock = manualClock({ reuse: true });
+	const built = await build({ executionTimeoutMs: 20, timers: clock.timers });
+	clock.advance(20); // the execution timer fires and its handle is released
+	let fired = false;
+	clock.timers.set(() => {
+		fired = true;
+	}, 5);
+	await settle();
+	expect(built.statuses.map((status) => status.status)).toContain("timeout");
+	clock.advance(5);
+	expect(fired).toBe(true);
+	await built.dispose();
+});

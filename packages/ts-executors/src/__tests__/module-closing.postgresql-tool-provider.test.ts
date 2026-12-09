@@ -399,3 +399,27 @@ it("postgresql-tool-provider: a statement's timeout fires when the graph's timer
 	await settle();
 	await built.dispose();
 });
+
+// The re-review of 2026-12-09, finding F5: a host clock may give a released handle to the next
+// timer set, so a statement timer that has fired is never cleared.
+it("postgresql-tool-provider: a statement timer that fired leaves a timer set after it with its handle (graphrefly-ts:D223 (1))", async () => {
+	const clock = manualClock({ reuse: true });
+	const { built, outcomes, admitted, replyQuery } = await harness({
+		statementTimeoutMs: 20,
+		timers: clock.timers,
+	});
+	admitted.set(run({ runId: "run:reused-handle" }));
+	await settle();
+	clock.advance(20); // the statement timer fires and its handle is released
+	let fired = false;
+	clock.timers.set(() => {
+		fired = true;
+	}, 5);
+	await settle();
+	expect(outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
+	replyQuery(); // the query ends after its timeout
+	await settle();
+	clock.advance(5);
+	expect(fired).toBe(true);
+	await built.dispose();
+});

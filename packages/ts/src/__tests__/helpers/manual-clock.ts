@@ -7,7 +7,8 @@
  * A timer fires when the clock reaches its due time, and a timer started by a firing is due from
  * that firing's time, so one advance over several periods fires each. Two timers due at the same
  * instant fire in the order they were set, or, with `reverse`, the later one first: no rule gives
- * that order, so an operator must not rest on it.
+ * that order, so an operator must not rest on it. With `reuse`, a handle is the least one not
+ * held, so a timer that fired or was cleared gives its handle to the next one set, as a host may.
  */
 import type { Timers } from "../../index.js";
 
@@ -25,7 +26,13 @@ export interface ManualClock {
 	readonly running: number;
 }
 
-export function manualClock({ reverse = false }: { reverse?: boolean } = {}): ManualClock {
+export function manualClock({
+	reverse = false,
+	reuse = false,
+}: {
+	reverse?: boolean;
+	reuse?: boolean;
+} = {}): ManualClock {
 	let now = 0;
 	let last = 0;
 	let advancing = false;
@@ -36,7 +43,10 @@ export function manualClock({ reverse = false }: { reverse?: boolean } = {}): Ma
 			if (typeof fn !== "function") throw new TypeError("a timer is given a function");
 			if (!Number.isFinite(ms) || ms < 0)
 				throw new RangeError(`a timer's time is a number that is not negative, not ${ms}`);
-			last += 1;
+			if (reuse) {
+				last = 1;
+				while (running.has(last)) last += 1;
+			} else last += 1;
 			running.set(last, { at: now + ms, fn });
 			return last;
 		},

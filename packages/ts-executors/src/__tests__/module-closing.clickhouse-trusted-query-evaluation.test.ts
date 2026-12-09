@@ -272,3 +272,21 @@ it("clickhouse-trusted-query-evaluation: a run's own timeout fires when the grap
 	expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout", timeoutMs: 20 })]);
 	await built.dispose();
 });
+
+// The re-review of 2026-12-09, finding F5: a host clock may give a released handle to the next
+// timer set, so a run timer that has fired is never cleared.
+it("clickhouse-trusted-query-evaluation: a run timer that fired leaves a timer set after it with its handle (graphrefly-ts:D223 (1))", async () => {
+	const clock = manualClock({ reuse: true });
+	const built = await build({ timeoutMs: 20, timers: clock.timers });
+	await built.inFlight!();
+	clock.advance(20); // the run's timer fires and its handle is released
+	let fired = false;
+	clock.timers.set(() => {
+		fired = true;
+	}, 5);
+	await settle();
+	expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout", timeoutMs: 20 })]);
+	clock.advance(5);
+	expect(fired).toBe(true);
+	await built.dispose();
+});

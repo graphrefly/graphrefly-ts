@@ -1158,11 +1158,13 @@ async function runClickHouseCapability(
 ): Promise<ExecutorOutcome<ClickHouseTrustedQueryHostSettlement>> {
 	// The run's own limit runs on the graph's timers (graphrefly-ts:D223 (1)).
 	let timer: unknown;
-	let timerSet = false;
+	// True until the timer fires: a handle that fired may be another's.
+	let timerPending = false;
 	let abortListener: (() => void) | undefined;
 	try {
-		timerSet = true;
+		timerPending = true;
 		timer = timers.set(() => {
+			timerPending = false;
 			if (run.cancelKind === undefined) {
 				run.cancelKind = "timeout";
 				run.controller.abort();
@@ -1216,7 +1218,7 @@ async function runClickHouseCapability(
 			issues: Object.freeze([issue]),
 		});
 	} finally {
-		if (timerSet) timers.clear(timer);
+		if (timerPending) timers.clear(timer);
 		if (abortListener !== undefined)
 			run.controller.signal.removeEventListener("abort", abortListener);
 	}

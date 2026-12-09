@@ -1115,10 +1115,12 @@ export function managedUntrustedJsComputeRuntime(
 		let timedOut = false;
 		// The execution's limit runs on the graph's timers (graphrefly-ts:D223 (1)).
 		let timeout: unknown;
-		let timeoutSet = false;
+		// True until the timer fires: a handle that fired may be another's.
+		let timeoutPending = false;
 		const timeoutSignal = new Promise<"timeout">((resolve) => {
-			timeoutSet = true;
+			timeoutPending = true;
 			timeout = timers.set(() => {
+				timeoutPending = false;
 				timedOut = true;
 				record.timedOut = true;
 				record.killRequired = true;
@@ -1270,7 +1272,7 @@ export function managedUntrustedJsComputeRuntime(
 			if (!cancellationObserved) issue(problem.code, problem.message);
 			void caught;
 		} finally {
-			if (timeoutSet) timers.clear(timeout);
+			if (timeoutPending) timers.clear(timeout);
 			// Once closing has begun, the close's sandbox steps kill and destroy this attempt's sandbox.
 			if (!closing.closing) await destroy(record);
 			if (!closing.closing)

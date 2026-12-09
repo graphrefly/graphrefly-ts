@@ -1,7 +1,8 @@
 /**
  * A clock a test owns, for a graph given its own timers (graphrefly-ts:D197): no timer fires but
  * by advance(ms). A short form of @graphrefly/ts's test clock, for the modules' run timeouts
- * (graphrefly-ts:D223). Test-only.
+ * (graphrefly-ts:D223). With `reuse`, a handle is the least one not held, so a timer that fired or
+ * was cleared gives its handle to the next one set, as a host may. Test-only.
  */
 import type { Timers } from "@graphrefly/ts";
 
@@ -13,13 +14,16 @@ export interface ManualClock {
 	readonly running: number;
 }
 
-export function manualClock(): ManualClock {
+export function manualClock({ reuse = false }: { reuse?: boolean } = {}): ManualClock {
 	let now = 0;
 	let last = 0;
 	const running = new Map<number, { at: number; fn: () => void }>();
 	const timers: Timers = Object.freeze({
 		set(fn: () => void, ms: number): unknown {
-			last += 1;
+			if (reuse) {
+				last = 1;
+				while (running.has(last)) last += 1;
+			} else last += 1;
 			running.set(last, { at: now + ms, fn });
 			return last;
 		},

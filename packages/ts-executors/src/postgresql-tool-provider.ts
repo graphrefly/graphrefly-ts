@@ -983,19 +983,27 @@ async function runQuery(
 ): Promise<ExecutorOutcome<PostgresqlQueryToolResult>> {
 	// The statement's limit runs on the graph's timers (graphrefly-ts:D223 (1)).
 	let timer: unknown;
+	// True until the timer fires or is cleared: a handle no longer pending may be another's.
+	let timerPending = false;
 	let client: PostgresqlToolProviderClient | undefined;
 	// Once the run is aborted (an admitted cancellation, the module's close) its statement timer
 	// no longer fires: a timeout never overwrites the cancellation that came first.
-	const stopTimer = () => timers.clear(timer);
+	const stopTimer = () => {
+		if (!timerPending) return;
+		timerPending = false;
+		timers.clear(timer);
+	};
 	run.controller.signal.addEventListener("abort", stopTimer, { once: true });
 	try {
 		timer = timers.set(() => {
+			timerPending = false;
 			if (run.cancelKind === undefined) run.cancelKind = "timeout";
 			run.controller.abort();
 			// The run's own limit ends it at once, whether or not its query settles
 			// (graphrefly-ts:D203 (2)).
 			run.onTimeout?.();
 		}, limits.statementTimeoutMs);
+		timerPending = true;
 		const resolved = await opts.resolvePlan(args, {
 			runId: run.request.runId,
 			attempt: run.request.attempt,

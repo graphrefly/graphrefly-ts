@@ -444,3 +444,40 @@ describe("http-tool-provider-runtime: its time limits run on the graph's timers 
 		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "canceled" })]);
 	});
 });
+
+// The re-review of 2026-12-09, finding F5: a host clock may give a released handle to the next
+// timer set (graphrefly-ts:D197 asks no more of it), so a timer that has fired is never cleared.
+describe("http-tool-provider-runtime: a timer that has fired is not cleared (graphrefly-ts:D223)", () => {
+	it("a close step's bound that expired leaves a timer set after it with its handle", async () => {
+		const clock = manualClock({ reuse: true });
+		const built = await build({ closeStepBoundMs: 30, timers: clock.timers });
+		await built.inFlight!();
+		const disposing = Promise.resolve(built.dispose()).catch((error: unknown) => error);
+		await settle();
+		clock.advance(30); // the bound expires and its handle is released
+		let fired = false;
+		clock.timers.set(() => {
+			fired = true;
+		}, 5); // takes the released handle, before the close goes on
+		expect(await disposing).toBeInstanceOf(Error);
+		clock.advance(5);
+		expect(fired).toBe(true);
+	});
+
+	it("a run whose own timer fired leaves a timer set after it with its handle, when its fetch ends later", async () => {
+		const clock = manualClock({ reuse: true });
+		const built = await build({ timeoutMs: 20, timers: clock.timers });
+		const work = await built.inFlight!();
+		clock.advance(20); // the run's own timer fires and its handle is released
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
+		let fired = false;
+		clock.timers.set(() => {
+			fired = true;
+		}, 5);
+		work.abortReply(); // the fetch the timer aborted ends now
+		await settle();
+		clock.advance(5);
+		expect(fired).toBe(true);
+		await built.dispose();
+	});
+});

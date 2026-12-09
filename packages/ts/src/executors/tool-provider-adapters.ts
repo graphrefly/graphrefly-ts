@@ -220,6 +220,8 @@ interface HttpRun {
 	readonly request: ToolProviderAdapterRunRequested;
 	/** The run's own limit: a handle of the graph's timers (graphrefly-ts:D223 (1)). */
 	readonly timeout: unknown;
+	/** True until that timer fires or is cleared: a handle no longer pending may be another's. */
+	timeoutPending: boolean;
 	/** True once the run's own timer aborted its fetch. */
 	timedOut: boolean;
 	settled: boolean;
@@ -747,7 +749,7 @@ export function httpToolProviderRuntime(
 	 * error its fetch rejected with, when one did (graphrefly-ts:D201 (2)).
 	 */
 	function stoppedByClose(run: HttpRun, failure?: { readonly error: unknown }): void {
-		timers.clear(run.timeout);
+		clearRunTimeout(run);
 		active.delete(run);
 		if (run.settled) return;
 		run.settled = true;
@@ -776,6 +778,11 @@ export function httpToolProviderRuntime(
 	// before closing began.
 	// A run's own limit runs on the graph's timers (graphrefly-ts:D223 (1)).
 	const timers = timersOfGraph(graph);
+	const clearRunTimeout = (run: HttpRun) => {
+		if (!run.timeoutPending) return;
+		run.timeoutPending = false;
+		timers.clear(run.timeout);
+	};
 	const closing = moduleClosing({
 		graph,
 		group: topology,
@@ -791,7 +798,7 @@ export function httpToolProviderRuntime(
 			for (const run of [...active]) stoppedByClose(run);
 		},
 		onClosed: () => {
-			for (const run of active) timers.clear(run.timeout);
+			for (const run of active) clearRunTimeout(run);
 			active.clear();
 			inputs.clear();
 			executions.clear();
@@ -888,6 +895,7 @@ export function httpToolProviderRuntime(
 			input,
 			request,
 			timeout: timers.set(() => {
+				run.timeoutPending = false;
 				// A timer that fires after the close's abort is not the run's timeout.
 				if (controller.signal.aborted) return;
 				run.timedOut = true;
@@ -896,6 +904,7 @@ export function httpToolProviderRuntime(
 				// (graphrefly-ts:D203 (2)); a later answer from the fetch records nothing.
 				settle(timedOutResult);
 			}, config.timeoutMs),
+			timeoutPending: true,
 			timedOut: false,
 			settled: false,
 		};
@@ -913,7 +922,7 @@ export function httpToolProviderRuntime(
 		// timeout whatever its fetch returns later; otherwise its response or failure, and canceled
 		// when the close's abort ended it.
 		const settle = (result: () => ToolProviderAdapterRunResult<HttpToolResult>) => {
-			timers.clear(run.timeout);
+			clearRunTimeout(run);
 			active.delete(run);
 			if (run.settled) return;
 			run.settled = true;
