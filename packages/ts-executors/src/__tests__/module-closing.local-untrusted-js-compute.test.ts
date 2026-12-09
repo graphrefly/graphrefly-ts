@@ -187,13 +187,13 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 				cancellationId: "cancellation:1",
 				state: "admitted",
 				runId: request.runId,
-				adapterInputId: request.adapterInputId,
-				requestId: request.requestId,
-				operationId: request.operationId,
-				routeId: request.routeId,
-				providerId: request.providerId,
-				executorId: request.executorId,
-				profileId: request.profileId,
+				adapterInputId: request.adapterInputId as string,
+				requestId: request.requestId as string,
+				operationId: request.operationId as string,
+				routeId: request.routeId as string,
+				providerId: request.providerId as string,
+				executorId: request.executorId as string,
+				profileId: request.profileId as string,
 				runAdmissionId: runAdmission().admissionId,
 				attempt: request.attempt,
 				epoch: "epoch:1",
@@ -410,7 +410,7 @@ describe("local-untrusted-js-compute: the first stop names the outcome (graphref
 		await built.driverEntered();
 		clock.advance(1_000);
 		await settle();
-		const disposing = built.dispose().then(
+		const disposing = Promise.resolve(built.dispose()).then(
 			() => undefined,
 			(error: unknown) => error,
 		);
