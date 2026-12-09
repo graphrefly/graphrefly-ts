@@ -66,6 +66,11 @@ interface WebSocketSessionState {
 	pendingOutbound: PendingWebSocketOutbound[];
 	/** The reconnect delays that wait, each a handle of the graph's timers. */
 	timers: Map<number, unknown>;
+	/**
+	 * Moves on at each start and close: a connection's callbacks act only while it is the one they
+	 * began with (R-lifetime@2). A lifetime's end drops the state, and its callbacks see it inactive.
+	 */
+	generation: number;
 	seq: number;
 	outboundSeq: number;
 }
@@ -88,6 +93,7 @@ function initWebSocketSessionState(ctx: Ctx, clock: Timers): WebSocketSessionSta
 			liveSends: new Map(),
 			pendingOutbound: [],
 			timers: new Map(),
+			generation: 0,
 			seq: 0,
 			outboundSeq: 0,
 		};
@@ -133,6 +139,7 @@ function closeWebSocketSessionState(
 	const timers = [...state.timers.values()];
 	const sendCancels = [...state.sendCancels.values()];
 	const canceled = [...state.pendingOutbound, ...state.liveSends.values()];
+	state.generation += 1;
 	state.connected = false;
 	state.currentAttempt = 0;
 	state.currentSession = undefined;
@@ -231,10 +238,12 @@ function webSocketSessionEventNode(
 				}
 			};
 
-			const retryOrExhaust = (attempt: number, error: unknown) => {
+			const retryOrExhaust = (generation: number, attempt: number, error: unknown) => {
 				const payload = errorPayload(error);
 				const canceled = cleanupWebSocketConnection(state);
 				emitOutboundCanceled(canceled, `${name}: connection cleanup`);
+				// A start, close or end of the lifetime made while the notices went out ends this one.
+				if (!state.active || state.generation !== generation) return;
 				if (shouldRetry(policy, attempt)) {
 					const nextAttempt = attempt + 1;
 					const delayMs = nextRetryDelayMs(policy, nextAttempt) ?? 0;
@@ -256,6 +265,7 @@ function webSocketSessionEventNode(
 				} else {
 					emitOutboundRejected(state.pendingOutbound, payload);
 					state.pendingOutbound = [];
+					if (!state.active || state.generation !== generation) return;
 					emitEvent({ kind: "exhausted", attempt, error: payload });
 				}
 			};
@@ -271,25 +281,32 @@ function webSocketSessionEventNode(
 				}
 				const driver = environmentOfGraph(graph).webSocketDriver();
 				state.currentAttempt = attempt;
+				state.generation += 1;
+				const generation = state.generation;
+				// Whether this connection is still the session's: each notice below may start, close or
+				// end it.
+				const live = () => state.active && state.generation === generation;
 				emitEvent({
 					kind: "attempt",
 					attempt,
 					maxAttempts: policy.maxAttempts,
 				});
+				if (!live()) return;
 				const connectSession = driver?.connectSession;
 				if (connectSession === undefined) {
-					retryOrExhaust(attempt, `${name}: missing WebSocket session capability`);
+					retryOrExhaust(generation, attempt, `${name}: missing WebSocket session capability`);
 					return;
 				}
 				let session: WebSocketSessionHandle | undefined;
 				try {
 					session = connectSession.call(driver, request, (event) => {
-						if (!state.active || state.currentAttempt !== attempt) return;
+						if (!live() || state.currentAttempt !== attempt) return;
 						if (event.kind === "event") {
 							const ws = event.event;
 							if (ws.kind === "open") {
 								state.connected = true;
 								emitEvent({ kind: "open", attempt });
+								if (!live()) return;
 								flushPending();
 							} else if (ws.kind === "text" || ws.kind === "binary") {
 								emitEvent({
@@ -300,13 +317,15 @@ function webSocketSessionEventNode(
 								const normalClose = ws.code === 1000;
 								const canceled = cleanupWebSocketConnection(state);
 								emitOutboundCanceled(canceled, `${name}: session closed`);
+								if (!live()) return;
 								emitEvent({
 									kind: "closed",
 									code: ws.code,
 									reason: ws.reason,
 								});
+								if (!live()) return;
 								if (!normalClose) {
-									retryOrExhaust(attempt, {
+									retryOrExhaust(generation, attempt, {
 										kind: "close",
 										code: ws.code,
 										reason: ws.reason,
@@ -314,20 +333,21 @@ function webSocketSessionEventNode(
 								}
 							}
 						} else if (event.kind === "error") {
-							retryOrExhaust(attempt, event.error);
+							retryOrExhaust(generation, attempt, event.error);
 						} else if (event.kind === "complete") {
-							retryOrExhaust(attempt, `${name}: connection completed`);
+							retryOrExhaust(generation, attempt, `${name}: connection completed`);
 						}
 					});
 				} catch (error) {
-					retryOrExhaust(attempt, error);
+					if (live()) retryOrExhaust(generation, attempt, error);
 					return;
 				}
 				if (session === undefined) {
-					retryOrExhaust(attempt, `${name}: missing WebSocket session capability`);
+					if (live())
+						retryOrExhaust(generation, attempt, `${name}: missing WebSocket session capability`);
 					return;
 				}
-				if (state.active && state.currentAttempt === attempt) {
+				if (live() && state.currentAttempt === attempt) {
 					state.currentSession = session;
 				} else {
 					session.cancel();

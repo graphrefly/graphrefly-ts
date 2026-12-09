@@ -223,6 +223,8 @@ function outboundNode<TValue, TResult>(
 				ctx.down([
 					["DATA", { kind: "attempt", value, attempt } satisfies OutboundEvent<TValue, TResult>],
 				]);
+				// The last subscriber may leave while the attempt event is delivered (R-lifetime@2).
+				if (!state.active) return;
 				const failTerminal = (error: unknown) => {
 					const payload = errorPayload(error);
 					ctx.down([
