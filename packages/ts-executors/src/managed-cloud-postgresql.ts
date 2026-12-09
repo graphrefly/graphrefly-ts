@@ -1345,6 +1345,7 @@ export function managedCloudPostgresqlRuntime(
 	// here is message handling whose late replies the signal drops; there is no local run to mark
 	// canceled when a bound expires, so the timed-out issue is the record.
 	const closing = moduleClosing({
+		graph,
 		group,
 		name,
 		release: () => group.release({ reason: `${name}:dispose` }),

@@ -3,7 +3,7 @@
  * ClickHouse trusted-query evaluation runtime.
  */
 
-import type { Node } from "@graphrefly/ts";
+import type { Node, Timers } from "@graphrefly/ts";
 import type { DataIssue } from "@graphrefly/ts/data";
 import { graph } from "@graphrefly/ts/graph";
 import type {
@@ -28,6 +28,7 @@ import {
 	type SuiteInput,
 	spyWrites,
 } from "./helpers/closing-suite.js";
+import { manualClock } from "./helpers/manual-clock.js";
 
 const NAME = "clickhouseTrustedQuery";
 const settle = async () => {
@@ -65,9 +66,13 @@ async function build(
 		disposeThenThrow?: boolean;
 		/** The host call rejects with this error. */
 		hostError?: () => unknown;
+		/** The run's own limit. */
+		timeoutMs?: number;
+		/** The graph's own timers. */
+		timers?: Timers;
 	} = {},
 ): Promise<ClickHouseBuilt> {
-	const g = graph();
+	const g = graph(opts.timers === undefined ? {} : { timers: opts.timers });
 	const calls: string[] = [];
 	const input = adapterInput("auto");
 	const inputs = g.node<ReturnType<typeof adapterInput>>([], null, { name: "inputs" });
@@ -101,6 +106,7 @@ async function build(
 		admittedRunRequests: [admission.approvedRunRequests],
 		cancellationRequests: [cancellations],
 		now: () => 120,
+		...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
 		capability: {
 			execute() {
 				calls.push("capability.execute");
@@ -251,5 +257,18 @@ it("clickhouse-trusted-query-evaluation: a host error whose properties cannot be
 			error: expect.objectContaining({ code: "clickhouse-trusted-query-capability-unavailable" }),
 		}),
 	]);
+	await built.dispose();
+});
+
+it("clickhouse-trusted-query-evaluation: a run's own timeout fires when the graph's timers do, not with the host's time (graphrefly-ts:D223 (1))", async () => {
+	const clock = manualClock();
+	const built = await build({ timeoutMs: 20, timers: clock.timers });
+	await built.inFlight!();
+	// The host's time passes the limit several times over: the graph's clock has not moved.
+	await new Promise<void>((resolve) => setTimeout(resolve, 120));
+	expect(built.outcomes).toEqual([]);
+	clock.advance(20);
+	await settle();
+	expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout", timeoutMs: 20 })]);
 	await built.dispose();
 });

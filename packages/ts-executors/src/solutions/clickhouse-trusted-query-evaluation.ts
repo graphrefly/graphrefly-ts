@@ -1,6 +1,6 @@
 /** Focused ClickHouse trusted-query production-evaluation contracts and runtime glue (D628). */
 
-import type { Node } from "@graphrefly/ts";
+import type { Node, Timers } from "@graphrefly/ts";
 import type { DataIssue } from "@graphrefly/ts/data";
 import type { Graph } from "@graphrefly/ts/graph";
 import { topology as topologyModule } from "@graphrefly/ts/graph";
@@ -11,6 +11,7 @@ import {
 	moduleClosing,
 	moduleName,
 	moduleWrite,
+	timersOfGraph,
 } from "@graphrefly/ts/module-authoring";
 import type {
 	AgentRequestStatusChanged,
@@ -813,6 +814,7 @@ export function clickHouseTrustedQueryRuntime(
 	// No onExpired: a run races the host's reply against its abort signal, so every run ends as
 	// soon as the close aborts it and the in-flight wait cannot outlast its bound.
 	const closing = moduleClosing({
+		graph,
 		group: topology,
 		name,
 		release: () => topology.release({ reason: `${name}:dispose` }),
@@ -979,7 +981,7 @@ export function clickHouseTrustedQueryRuntime(
 		closing.start(
 			async () => {
 				try {
-					const outcome = await runClickHouseCapability(run, opts, timeoutMs);
+					const outcome = await runClickHouseCapability(run, opts, timeoutMs, timersOfGraph(graph));
 					// Open or closing, a run ends with the outcome it reached (graphrefly-ts:D199 (1)): the
 					// host's answer when it came before any abort, canceled when the close aborted it, and
 					// its timeout when its own timer fired first. A run already ended is not ended again.
@@ -1152,11 +1154,15 @@ async function runClickHouseCapability(
 	run: ClickHouseActiveRun,
 	opts: ClickHouseTrustedQueryRuntimeOptions,
 	timeoutMs: number,
+	timers: Timers,
 ): Promise<ExecutorOutcome<ClickHouseTrustedQueryHostSettlement>> {
-	let timer: ReturnType<typeof setTimeout> | undefined;
+	// The run's own limit runs on the graph's timers (graphrefly-ts:D223 (1)).
+	let timer: unknown;
+	let timerSet = false;
 	let abortListener: (() => void) | undefined;
 	try {
-		timer = setTimeout(() => {
+		timerSet = true;
+		timer = timers.set(() => {
 			if (run.cancelKind === undefined) {
 				run.cancelKind = "timeout";
 				run.controller.abort();
@@ -1210,7 +1216,7 @@ async function runClickHouseCapability(
 			issues: Object.freeze([issue]),
 		});
 	} finally {
-		if (timer !== undefined) clearTimeout(timer);
+		if (timerSet) timers.clear(timer);
 		if (abortListener !== undefined)
 			run.controller.signal.removeEventListener("abort", abortListener);
 	}

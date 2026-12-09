@@ -91,7 +91,7 @@ import {
 	operatorNodeOfHost,
 } from "./operators.js";
 import { realNodeFn, receivedInNote, restoredFirstRun } from "./restore-first-run.js";
-import { checkedTimers } from "./timers.js";
+import { checkedTimers, type Timers } from "./timers.js";
 
 export type {
 	TopologyGroup,
@@ -1214,6 +1214,28 @@ export function hostOfGraph(
 	const host = hostOfKernel((g as unknown as { _core: Kernel })._core);
 	if (deps.length === 0 && id === undefined) return host;
 	return hostWithDeps(host, deps, id === undefined ? undefined : () => id);
+}
+
+/**
+ * The timers a graph gives its nodes (graphrefly-ts:D197), for a module that bounds its own work
+ * on them: a run's own timeout, a close step's bound (graphrefly-ts:D223).
+ * For module authors: exported from `@graphrefly/ts/module-authoring` (graphrefly-ts:D209).
+ *
+ * @param g - The graph the module is built in.
+ * @returns The timers the graph was built with, or the host's.
+ * @category graph
+ * @example
+ * ```ts
+ * import { graph } from "@graphrefly/ts";
+ * import { timersOfGraph } from "@graphrefly/ts/module-authoring";
+ *
+ * const timers = timersOfGraph(graph());
+ * const handle = timers.set(() => {}, 1_000);
+ * timers.clear(handle);
+ * ```
+ */
+export function timersOfGraph(g: Graph): Timers {
+	return (g as unknown as { _core: Kernel })._core.timers;
 }
 
 /**

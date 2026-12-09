@@ -10,6 +10,7 @@ import {
 	moduleClosing,
 	moduleName,
 	moduleWrite,
+	timersOfGraph,
 } from "@graphrefly/ts/module-authoring";
 import {
 	type AgentOutputEnvelope,
@@ -665,7 +666,9 @@ export function managedUntrustedJsComputeRuntime(
 	// the sandboxes, killed and then destroyed. Each attempt's driver calls also keep their own
 	// bound, its admitted cleanup deadline, which ends them as `unverifiable` cleanup evidence.
 	// Every attempt the close stops ends canceled when closing begins, while the states are open.
+	const timers = timersOfGraph(graph);
 	const closing = moduleClosing({
+		graph,
 		group,
 		name,
 		release: () => group.release({ reason: `${name}:dispose` }),
@@ -1110,9 +1113,12 @@ export function managedUntrustedJsComputeRuntime(
 		closing.input(unsubscribe);
 	const execute = async (record: Active) => {
 		let timedOut = false;
-		let timeout: ReturnType<typeof setTimeout> | undefined;
+		// The execution's limit runs on the graph's timers (graphrefly-ts:D223 (1)).
+		let timeout: unknown;
+		let timeoutSet = false;
 		const timeoutSignal = new Promise<"timeout">((resolve) => {
-			timeout = setTimeout(() => {
+			timeoutSet = true;
+			timeout = timers.set(() => {
 				timedOut = true;
 				record.timedOut = true;
 				record.killRequired = true;
@@ -1264,7 +1270,7 @@ export function managedUntrustedJsComputeRuntime(
 			if (!cancellationObserved) issue(problem.code, problem.message);
 			void caught;
 		} finally {
-			if (timeout !== undefined) clearTimeout(timeout);
+			if (timeoutSet) timers.clear(timeout);
 			// Once closing has begun, the close's sandbox steps kill and destroy this attempt's sandbox.
 			if (!closing.closing) await destroy(record);
 			if (!closing.closing)
@@ -1283,6 +1289,8 @@ export function managedUntrustedJsComputeRuntime(
 			terminal.add(key);
 		}
 	};
+	// The cleanup deadline of a kill, a destroy and an allocation fence stays on the host's timers:
+	// graphrefly-ts:D223 (5) does not decide it.
 	const boundedProviderWork = <T>(
 		work: Promise<T>,
 		timeoutMs: number,

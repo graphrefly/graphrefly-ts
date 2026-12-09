@@ -111,6 +111,10 @@ export const apiSidebar = [
 				"link": "/api/graph"
 			},
 			{
+				"label": "timersOfGraph()",
+				"link": "/api/timersofgraph"
+			},
+			{
 				"label": "graphProfile()",
 				"link": "/api/graphprofile"
 			},
