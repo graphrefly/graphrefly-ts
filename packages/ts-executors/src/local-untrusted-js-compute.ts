@@ -15,6 +15,7 @@ import {
 	moduleClosing,
 	moduleName,
 	moduleWrite,
+	timersOfGraph,
 	topologyFromRender,
 } from "@graphrefly/ts/module-authoring";
 import type {
@@ -355,6 +356,14 @@ interface LocalUntrustedJsComputeActiveAttempt {
 	readonly startedAtMs: number;
 	cancelled: boolean;
 	settled: boolean;
+	/** The attempt's timeout on the graph's timers, set when its driver is called. */
+	timeout?: unknown;
+	/** True until the timer fires or is cleared: a handle that fired may be another's. */
+	timeoutPending: boolean;
+	/** The graph's timer fired: the attempt ends as a timeout. */
+	timedOut: boolean;
+	/** Releases a timeout the driver answered, held until the graph's timer fires. */
+	releaseHeldTimeout?: () => void;
 }
 
 /**
@@ -521,6 +530,7 @@ export function localUntrustedJsComputeRuntime(
 	// (canceled when it honoured the abort, canceled before allocation when the close stopped it
 	// before its driver call); when the bound expires first, canceled the way an attempt whose driver
 	// did not answer is, with unverifiable cleanup.
+	const timers = timersOfGraph(graph);
 	const closing = moduleClosing({
 		graph,
 		group,
@@ -534,6 +544,8 @@ export function localUntrustedJsComputeRuntime(
 			for (const record of active.values()) {
 				record.cancelled = true;
 				record.abortController.abort();
+				// Closing, an attempt ends with what its driver answered (graphrefly-ts:D199 (1)).
+				record.releaseHeldTimeout?.();
 			}
 		},
 		onExpired: () => {
@@ -593,6 +605,15 @@ export function localUntrustedJsComputeRuntime(
 			emitLifecycle(record, "running");
 			emitStatus(record.request, "started");
 			driverCalled = true;
+			// The attempt's timeout runs on the graph's timers (graphrefly-ts:D230): when it fires the
+			// attempt is aborted and ends as a timeout. The driver's own deadline only stops the work.
+			record.timeoutPending = true;
+			record.timeout = timers.set(() => {
+				record.timeoutPending = false;
+				record.timedOut = true;
+				record.abortController.abort();
+				record.releaseHeldTimeout?.();
+			}, record.manifest.executionTimeoutMs);
 			driverOutcome = await runLocalUntrustedJsComputeAttempt({
 				manifest: record.manifest,
 				readiness: record.readiness,
@@ -617,6 +638,18 @@ export function localUntrustedJsComputeRuntime(
 						cleanup: "failed",
 					});
 		}
+		// A timeout the driver answered is written when the graph's timer fires, or at once when
+		// closing has begun (graphrefly-ts:D230).
+		if (driverOutcome.outcome === "timeout" && record.timeoutPending && !closing.closing)
+			await new Promise<void>((resolve) => {
+				record.releaseHeldTimeout = resolve;
+			});
+		if (record.timedOut && driverOutcome.outcome !== "timeout")
+			driverOutcome = Object.freeze({
+				outcome: "timeout",
+				code: "local-untrusted-js-compute-timeout",
+				cleanup: driverOutcome.cleanup,
+			});
 		// One the close's expired bound already settled is not settled again.
 		if (record.settled) {
 			active.delete(runtimeAttemptKey(record.request));
@@ -652,6 +685,11 @@ export function localUntrustedJsComputeRuntime(
 		errorType?: string,
 	) => {
 		record.settled = true;
+		record.releaseHeldTimeout = undefined;
+		if (record.timeoutPending) {
+			record.timeoutPending = false;
+			timers.clear(record.timeout);
+		}
 		emitLifecycle(record, "cleaning");
 		const latencyMs = Math.max(0, now() - record.startedAtMs);
 		const executorUsage: ExecutorUsage = Object.freeze({ latencyMs });
@@ -901,6 +939,8 @@ export function localUntrustedJsComputeRuntime(
 								startedAtMs: now(),
 								cancelled: false,
 								settled: false,
+								timeoutPending: false,
+								timedOut: false,
 							};
 							active.set(key, record);
 							emitLifecycle(record, "admitted");
@@ -974,6 +1014,8 @@ export function localUntrustedJsComputeRuntime(
 						record === undefined ||
 						record.settled ||
 						record.cancelled ||
+						record.timedOut ||
+						record.releaseHeldTimeout !== undefined ||
 						consumedCancellationAdmissions.has(admission.admissionId) ||
 						!cancellationMatchesLocalAttempt(admission, record)
 					) {

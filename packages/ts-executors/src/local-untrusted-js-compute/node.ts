@@ -425,6 +425,8 @@ async function executeAttempt(
 	let binding: PodmanBinding | undefined;
 	let outcome: LocalUntrustedJsComputeDriverOutcome | undefined;
 	let createRequestSettled = true;
+	// The attempt's own deadline only stops the work; the module writes the timeout when the
+	// graph's timer fires (graphrefly-ts:D230).
 	const attemptDeadline = Date.now() + manifest.executionTimeoutMs;
 	const timeoutSignal = AbortSignal.timeout(manifest.executionTimeoutMs);
 	const attemptSignal = AbortSignal.any([context.signal, timeoutSignal]);

@@ -3,7 +3,7 @@
  * local-untrusted-js-compute.
  */
 
-import type { Node } from "@graphrefly/ts";
+import type { Node, Timers } from "@graphrefly/ts";
 import type { DataIssue } from "@graphrefly/ts/data";
 import { graph } from "@graphrefly/ts/graph";
 import type {
@@ -31,6 +31,7 @@ import {
 	runAdmission,
 	successfulDriver,
 } from "./helpers/local-untrusted-js-compute-fixtures.js";
+import { manualClock } from "./helpers/manual-clock.js";
 
 const settle = async () => {
 	for (let k = 0; k < 5; k += 1) await new Promise<void>((resolve) => setImmediate(resolve));
@@ -41,23 +42,30 @@ interface ComputeOptions extends BuildOptions {
 	readonly materialHonoursAbort?: boolean;
 	/** driver.execute waits for {@link ComputeBuilt.answerDriver}, ignoring the abort, then succeeds. */
 	readonly holdDriver?: boolean;
+	/** The graph's own timers. */
+	readonly timers?: Timers;
 }
 
 interface ComputeBuilt extends Built {
 	readonly outcomes: ExecutorOutcome[];
 	readonly statuses: { status: string }[];
 	answerDriver(): void;
+	/** Answers the held driver call with the driver's own timeout. */
+	answerDriverTimeout(): void;
+	/** Makes the held driver call answer canceled once its attempt's signal aborts. */
+	answerDriverOnAbort(): void;
 	/** Resolves once driver.execute is entered; rejects after 2 s if it is not. */
 	driverEntered(): Promise<void>;
 }
 
 async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
-	const g = graph();
+	const g = graph(opts.timers === undefined ? {} : { timers: opts.timers });
 	const calls: string[] = [];
 	let holdMaterial = false;
 	let answerMaterial: (() => void) | undefined;
 	let holdDriver = opts.holdDriver ?? false;
-	let answerDriver: ((how: "succeed" | "fail" | "throw") => void) | undefined;
+	type How = "succeed" | "fail" | "throw" | "timeout" | "on-abort";
+	let answerDriver: ((how: How) => void) | undefined;
 	const execute = successfulDriver().execute;
 	// The attempt hashes its bundle and input (crypto.subtle, on the thread pool) before its driver
 	// call, so the harness waits for the call itself, not for a count of turns: under load the
@@ -83,9 +91,27 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 			calls.push("driver.execute");
 			markDriverEntered();
 			if (holdDriver) {
-				const how = await new Promise<"succeed" | "fail" | "throw">((resolve) => {
+				const how = await new Promise<How>((resolve) => {
 					answerDriver = resolve;
 				});
+				if (how === "on-abort") {
+					const [context] = args;
+					if (!context.signal.aborted)
+						await new Promise((resolve) =>
+							context.signal.addEventListener("abort", resolve, { once: true }),
+						);
+					return {
+						outcome: "canceled",
+						code: "local-untrusted-js-compute-canceled",
+						cleanup: "succeeded",
+					};
+				}
+				if (how === "timeout")
+					return {
+						outcome: "timeout",
+						code: "local-untrusted-js-compute-timeout",
+						cleanup: "succeeded",
+					};
 				if (how === "throw")
 					throw Object.assign(new Error("runner lost"), { name: "RunnerLostError" });
 				if (how === "fail")
@@ -142,6 +168,8 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 		outcomes,
 		statuses,
 		answerDriver: () => answerDriver?.("succeed"),
+		answerDriverTimeout: () => answerDriver?.("timeout"),
+		answerDriverOnAbort: () => answerDriver?.("on-abort"),
 		driverEntered,
 		async answeredInFlight() {
 			// The attempt's driver call is underway: it answers after the close's abort.
@@ -258,5 +286,83 @@ describe("local-untrusted-js-compute: what a canceled record carries (graphrefly
 				metadata: expect.objectContaining({ errorType: "RunnerLostError" }),
 			}),
 		]);
+	});
+});
+
+// The user's choice of 2026-12-09 for F8 (“迁到图的计时器”, then “选 A”): an attempt's timeout is
+// written when the graph's timer fires; the driver's own deadline only stops the work.
+describe("local-untrusted-js-compute: an attempt's timeout runs on the graph's timers (graphrefly-ts:D230)", () => {
+	it("a timeout the driver answers is written when the graph's timer fires, not before", async () => {
+		const clock = manualClock({ reuse: true });
+		const built = await build({ holdDriver: true, timers: clock.timers });
+		built.lateInput!();
+		await built.driverEntered();
+		built.answerDriverTimeout();
+		await settle();
+		expect(built.outcomes).toEqual([]);
+		clock.advance(999);
+		await settle();
+		expect(built.outcomes).toEqual([]);
+		clock.advance(1);
+		// A timer set after the attempt's fired keeps its handle (graphrefly-ts:D227).
+		let fired = false;
+		clock.timers.set(() => {
+			fired = true;
+		}, 5);
+		await settle();
+		expect(built.outcomes).toEqual([
+			expect.objectContaining({
+				kind: "timeout",
+				metadata: expect.objectContaining({ cleanup: "succeeded" }),
+			}),
+		]);
+		expect(built.statuses.map((status) => status.status)).toContain("timeout");
+		clock.advance(5);
+		expect(fired).toBe(true);
+		await built.dispose();
+	});
+
+	it("when the graph's timer fires first, the attempt is aborted and ends as a timeout with its driver's cleanup", async () => {
+		const clock = manualClock();
+		const built = await build({ holdDriver: true, timers: clock.timers });
+		built.lateInput!();
+		await built.driverEntered();
+		built.answerDriverOnAbort();
+		await new Promise<void>((resolve) => setTimeout(resolve, 50));
+		expect(built.outcomes).toEqual([]);
+		clock.advance(1_000);
+		await settle();
+		expect(built.outcomes).toEqual([
+			expect.objectContaining({
+				kind: "timeout",
+				metadata: expect.objectContaining({ cleanup: "succeeded" }),
+			}),
+		]);
+		await built.dispose();
+	});
+
+	it("a result answered before the graph's timer fires is kept, and leaves no timer running", async () => {
+		const clock = manualClock();
+		const built = await build({ holdDriver: true, timers: clock.timers });
+		built.lateInput!();
+		await built.driverEntered();
+		built.answerDriver();
+		await settle();
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "result" })]);
+		expect(clock.running).toBe(0);
+		await built.dispose();
+	});
+
+	it("a timeout the driver answered is written at once when closing begins (graphrefly-ts:D199 (1))", async () => {
+		const clock = manualClock();
+		const built = await build({ holdDriver: true, timers: clock.timers });
+		built.lateInput!();
+		await built.driverEntered();
+		built.answerDriverTimeout();
+		await settle();
+		expect(built.outcomes).toEqual([]);
+		await built.dispose();
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
+		expect(clock.running).toBe(0);
 	});
 });
