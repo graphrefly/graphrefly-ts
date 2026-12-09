@@ -34,7 +34,12 @@ import {
 	type OperatorHost,
 } from "../node/node.js";
 import type { Message } from "../protocol/messages.js";
-import { type GraphCheckpointJson, markNotRestorable, toCheckpointJson } from "./checkpoint.js";
+import {
+	type GraphCheckpointJson,
+	markNotRestorable,
+	OperatorInputsError,
+	toCheckpointJson,
+} from "./checkpoint.js";
 import type {
 	DefinedFn,
 	GraphRestoreDefinition,
@@ -125,12 +130,16 @@ export function checkOperatorInputs<TIn, TOut>(
 ): void {
 	// A wrong input count is a programmer error: refuse it here rather than run and end in ERROR.
 	if (op.inputs !== undefined && inputs.length !== op.inputs)
-		throw new Error(`${op.factory} needs ${op.inputs} inputs, got ${inputs.length}`);
+		throw new OperatorInputsError(`${op.factory} needs ${op.inputs} inputs, got ${inputs.length}`);
 	if (op.minInputs !== undefined && inputs.length < op.minInputs)
-		throw new Error(`${op.factory} needs at least ${op.minInputs} inputs, got ${inputs.length}`);
+		throw new OperatorInputsError(
+			`${op.factory} needs at least ${op.minInputs} inputs, got ${inputs.length}`,
+		);
 	// O-common@2: an operator's inputs are distinct nodes; one given twice is refused here.
 	if (new Set(inputs).size !== inputs.length)
-		throw new Error(`${op.factory}: its inputs are distinct nodes; one was given twice`);
+		throw new OperatorInputsError(
+			`${op.factory}: its inputs are distinct nodes; one was given twice`,
+		);
 }
 
 type MutableRestoreRegistry = Map<string, GraphRestoreEntry> | Record<string, GraphRestoreEntry>;

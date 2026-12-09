@@ -1,5 +1,12 @@
 /** D808 shared probe scenarios; expected results belong to root spec/fixtures/d797-rereview.v1.json. */
-import { type Ctx, graph, type Message, restoreGraph } from "../../packages/ts/src/index.js";
+import {
+	type Ctx,
+	defaultRestoreRegistry,
+	graph,
+	type Message,
+	restoreGraph,
+	take,
+} from "../../packages/ts/src/index.js";
 
 const values = (msgs: readonly Message[]) => msgs.flatMap((m) => (m[0] === "DATA" ? [m[1]] : []));
 
@@ -255,5 +262,21 @@ export function runCheckpointReasonProbes(): Record<string, string> {
 			output[reason] = (error as Error).message;
 		}
 	}
+	output.unbuiltDependencies = unbuiltDependencies();
 	return output;
+}
+
+/** A take restored over one dependency twice (R-checkpoint@4, graphrefly:D836). */
+function unbuiltDependencies(): string {
+	const g = graph();
+	const a = g.state(1, { name: "a" });
+	g.initNode(take(2), [a], { name: "n" });
+	const input = g.checkpoint();
+	input.nodes.find((entry) => entry.id === "n")!.deps = ["a", "a"];
+	try {
+		restoreGraph(input, { registry: defaultRestoreRegistry });
+		return "accepted";
+	} catch (error) {
+		return (error as Error).message;
+	}
 }

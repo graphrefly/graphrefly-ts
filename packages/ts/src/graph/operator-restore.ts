@@ -12,7 +12,7 @@
 import { graphIdOf } from "../node/kernel.js";
 import type { OperatorHost } from "../node/node.js";
 import { type AsyncJob, latestAsync } from "./async.js";
-import type { GraphCheckpointJson } from "./checkpoint.js";
+import { CHECKPOINT_REFUSAL, type GraphCheckpointJson } from "./checkpoint.js";
 import {
 	buffer,
 	bufferCount,
@@ -269,7 +269,7 @@ export const concatRestoreDescriptor: GraphRecipeFactory<{ sources: string[] }> 
 	build(config, ctx) {
 		const first = ctx.host.deps[0];
 		if (ctx.host.deps.length !== 1 || first === undefined || graphIdOf(first) !== config.sources[0])
-			throw new Error("restoreGraph: 'concat' depends on the first of its config.sources");
+			throw new Error(CHECKPOINT_REFUSAL.unbuiltDependencies);
 		// concat declares only its first source; its sources are checked above.
 		return built(
 			concatOf(config.sources, (id) => ctx.graph.find(id)),

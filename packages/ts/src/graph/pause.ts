@@ -14,6 +14,7 @@
 import type { Ctx, CtxDep, NodeFn } from "../ctx/types.js";
 import type { Node, StateNode } from "../node/node.js";
 import type { Message } from "../protocol/messages.js";
+import { CHECKPOINT_REFUSAL } from "./checkpoint.js";
 import type { Graph } from "./graph.js";
 import { assertModuleBuild, moduleName } from "./module-naming.js";
 import type { GraphRecipeFactory } from "./restore.js";
@@ -158,9 +159,7 @@ export const pausableRestoreDescriptor: GraphRecipeFactory<undefined> = {
 		// Its inputs, as building it checks them: an input and a lock state, distinct.
 		const [input, locks] = ctx.host.deps;
 		if (ctx.host.deps.length !== 2 || input === locks)
-			throw new Error(
-				`restoreGraph: '${PAUSABLE_RECIPE.ref}' depends on an input and a lock state, distinct`,
-			);
+			throw new Error(CHECKPOINT_REFUSAL.unbuiltDependencies);
 		return { fn: pausableFn };
 	},
 };

@@ -61,6 +61,7 @@ it("uses exact node-level checkpoint refusal reasons", () => {
 		errorPayload: "not restorable: n: its ERROR payload is not JSON",
 		localOnly: "not restorable: n: local-only, built or replaced without a recipe",
 		missingReceived: "not restorable: n: missing received records",
+		unbuiltDependencies: "not restorable: n: its dependencies are not those building it would give",
 	});
 });
 

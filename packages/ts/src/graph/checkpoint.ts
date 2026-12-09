@@ -144,7 +144,18 @@ export const CHECKPOINT_REFUSAL = {
 	watchState: "its watch state is held outside the graph",
 	missingRecipe: "missing recipe",
 	missingReceived: "missing received records",
+	/**
+	 * R-checkpoint@4 (graphrefly:D836): a restore refuses a node over dependencies building it
+	 * would not give it with this one reason, the same in every package.
+	 */
+	unbuiltDependencies: "its dependencies are not those building it would give",
 } as const;
+
+/**
+ * @internal An operator built over inputs it does not take (O-common@2). Building it says so in
+ * the operator's own words; a restore gives the shared reason instead (graphrefly:D836).
+ */
+export class OperatorInputsError extends Error {}
 
 /** The reason a built-in factory gave its node, and the function the node was built with. */
 const factoryRefusals = new WeakMap<

@@ -31,7 +31,7 @@ import { type Node, type StateNode, terminalOfNode } from "../node/node.js";
 import { graphNodeIdOf } from "../node/runtime-accessors.js";
 import type { NodeOptions } from "../node/types.js";
 import type { Message } from "../protocol/messages.js";
-import type { GraphCheckpointJson } from "./checkpoint.js";
+import { CHECKPOINT_REFUSAL, type GraphCheckpointJson } from "./checkpoint.js";
 import { type Graph, hostOfGraph } from "./graph.js";
 import { assertModuleBuild, moduleName } from "./module-naming.js";
 import type { GraphRecipeBuild, GraphRecipeFactory } from "./restore.js";
@@ -393,9 +393,7 @@ export function restartRecipes(): Readonly<Record<string, GraphRecipeFactory<Res
 				const builtOver = [...config.deps, `${ctx.id}/inner`, `${ctx.id}/restart`];
 				const deps = ctx.host.deps.map((dep) => graphIdOf(dep));
 				if (deps.length !== builtOver.length || deps.some((dep, i) => dep !== builtOver[i]))
-					throw new Error(
-						`restoreGraph: '${RESTART_OWNER_REF}' depends on ${JSON.stringify(builtOver)}`,
-					);
+					throw new Error(CHECKPOINT_REFUSAL.unbuiltDependencies);
 				return restartOwner(ctx.graph, ctx.id, config);
 			},
 		},

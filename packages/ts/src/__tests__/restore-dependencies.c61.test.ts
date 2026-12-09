@@ -141,6 +141,10 @@ const builtIn = (n: GraphCheckpoint["nodes"][number]) =>
 	!n.recipe.ref.startsWith("c61.") &&
 	n.recipe.ref !== "higherOrder.inner";
 
+/** Every such refusal's reason, the same in every package (graphrefly:D836; the root's
+ * spec/fixtures/d797-rereview.v1.json, checkpointReasons.unbuiltDependencies). */
+const UNBUILT_DEPENDENCIES = "its dependencies are not those building it would give";
+
 function refused(cp: GraphCheckpoint, node: string, deps: readonly string[]): void {
 	let error: unknown;
 	try {
@@ -149,8 +153,8 @@ function refused(cp: GraphCheckpoint, node: string, deps: readonly string[]): vo
 		error = e;
 	}
 	expect(error, `${node} over ${JSON.stringify(deps)}`).toBeInstanceOf(Error);
-	expect((error as Error).message, `${node} over ${JSON.stringify(deps)}`).toMatch(
-		new RegExp(`not restorable: '?${node}'?`),
+	expect((error as Error).message, `${node} over ${JSON.stringify(deps)}`).toBe(
+		`not restorable: ${node}: ${UNBUILT_DEPENDENCIES}`,
 	);
 }
 
@@ -191,11 +195,9 @@ describe("C-61: a restore refuses a node over dependencies building it would not
 		expect(() => restore(edited(cp, "map", ["x"]))).not.toThrow();
 	});
 
-	it("refuses a restored derived over no dependency and over one twice, with derived's reasons", () => {
+	it("refuses a restored derived over no dependency and over one twice", () => {
 		const cp = everyRecipe();
-		expect(() => restore(edited(cp, "derived", []))).toThrow(/derived: at least one dependency/);
-		expect(() => restore(edited(cp, "derived", ["a", "a"]))).toThrow(
-			/derived: its dependencies are distinct nodes/,
-		);
+		refused(cp, "derived", []);
+		refused(cp, "derived", ["a", "a"]);
 	});
 });

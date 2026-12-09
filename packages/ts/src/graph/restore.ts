@@ -28,6 +28,7 @@ import {
 	type GraphCheckpointSugar,
 	type GraphCheckpointTerminal,
 	notRestorable,
+	OperatorInputsError,
 	toCheckpointJson,
 } from "./checkpoint.js";
 import type { IndexRow, ReactiveIndex } from "./data-structures/reactive-index.js";
@@ -903,6 +904,10 @@ function restoringNode<T>(id: string, run: () => T): T {
 	try {
 		return run();
 	} catch (cause) {
+		// R-checkpoint@4 (graphrefly:D836): an operator restored over inputs it does not take gives
+		// the shared reason, not its builder's words.
+		if (cause instanceof OperatorInputsError)
+			throw notRestorable(id, CHECKPOINT_REFUSAL.unbuiltDependencies, cause);
 		const message = cause instanceof Error ? cause.message : String(cause);
 		if (message.startsWith("not restorable: ")) throw cause;
 		throw notRestorable(id, message.replace(/^restoreGraph: /, ""), cause);
@@ -1042,14 +1047,9 @@ function constructPrepared(
 						);
 				} else if (item.sugar !== undefined) {
 					// R-checkpoint@4 (graphrefly:D836): a derived is refused over dependencies building it
-					// would not give it, with derived's own reasons (O-derived@2).
-					if (item.sugar === "derived" && deps.length === 0)
-						throw notRestorable(id, "derived: at least one dependency");
-					if (item.sugar === "derived" && new Set(deps).size !== deps.length)
-						throw notRestorable(
-							id,
-							"derived: its dependencies are distinct nodes; one was given twice",
-						);
+					// would not give it (O-derived@2), with the shared reason.
+					if (item.sugar === "derived" && (deps.length === 0 || new Set(deps).size !== deps.length))
+						throw notRestorable(id, CHECKPOINT_REFUSAL.unbuiltDependencies);
 					// R-checkpoint: a sugar node gets only its value-level callback from the registry and
 					// is built with the same sugar and gate; a setup from the registry is refused.
 					const build = buildRecipe(item.entry, config, recipeContext(registry, out, id, deps)) as
