@@ -340,7 +340,13 @@ interface Active {
 	destroyPromise?: Promise<void>;
 	postKillDestroyScheduled: boolean;
 	destroyState?: ManagedUntrustedJsComputeCleanupStatus["state"];
-	cleanupDeadlineAtMs?: number;
+	/** Settles when the cleanup deadline's timer on the graph's timers fires. */
+	cleanupDeadline?: Promise<"timeout">;
+	cleanupDeadlineTimer?: unknown;
+	/** True until the deadline's timer fires or is cleared: a handle that fired may be another's. */
+	cleanupDeadlinePending: boolean;
+	/** The kill, destroy and fence calls still bounded by the deadline. */
+	cleanupWaits: number;
 	pendingCancellationProposalId?: string;
 	readonly cancellationIds: Map<string, string>;
 	readonly cancellationDecisionIds: Map<string, string>;
@@ -610,10 +616,23 @@ export function managedUntrustedJsComputeRuntime(
 	>();
 	const terminal = new Set<string>();
 	const now = opts.now ?? Date.now;
-	const ensureCleanupDeadline = (record: Active) =>
-		(record.cleanupDeadlineAtMs ??= Date.now() + record.manifest.cleanupTimeoutMs);
-	const remainingCleanupTime = (record: Active) =>
-		Math.max(1, ensureCleanupDeadline(record) - Date.now());
+	// The cleanup deadline runs on the graph's timers (graphrefly-ts:D228): one timer for an
+	// attempt, set when its cleanup first needs it, bounds every kill, destroy and fence after it.
+	const ensureCleanupDeadline = (record: Active): Promise<"timeout"> =>
+		(record.cleanupDeadline ??= new Promise<"timeout">((resolve) => {
+			record.cleanupDeadlinePending = true;
+			record.cleanupDeadlineTimer = timers.set(() => {
+				record.cleanupDeadlinePending = false;
+				resolve("timeout");
+			}, record.manifest.cleanupTimeoutMs);
+		}));
+	// Clears the deadline's timer once its cleanup is published and no call waits on it.
+	const releaseCleanupDeadline = (record: Active) => {
+		if (!record.cleanupDeadlinePending || record.cleanupWaits > 0 || !record.cleanupPublished)
+			return;
+		record.cleanupDeadlinePending = false;
+		timers.clear(record.cleanupDeadlineTimer);
+	};
 	// The module's own writes end nowhere once its group is released or a holder ended the state
 	// (graphrefly-ts:D193 (8)); a holder's write is still refused by R-terminals.
 	const emit = moduleWrite(group);
@@ -677,7 +696,8 @@ export function managedUntrustedJsComputeRuntime(
 		onClosing: () => {
 			closingRecords = [...new Set([...active.values(), ...allocating])];
 			for (const record of closingRecords) {
-				ensureCleanupDeadline(record);
+				void ensureCleanupDeadline(record);
+				releaseCleanupDeadline(record);
 				if (unsettledAllocation(record)) {
 					void fenceAllocationOnce(record);
 					// A pending allocation is in-flight work: it ends when the driver replies or its fence
@@ -690,7 +710,7 @@ export function managedUntrustedJsComputeRuntime(
 									? []
 									: [record.allocationFencePromise]),
 							]),
-							remainingCleanupTime(record),
+							record,
 						),
 					);
 				}
@@ -1291,15 +1311,16 @@ export function managedUntrustedJsComputeRuntime(
 			terminal.add(key);
 		}
 	};
-	// The cleanup deadline of a kill, a destroy and an allocation fence stays on the host's timers:
-	// graphrefly-ts:D223 (5) does not decide it.
+	// A kill, a destroy or an allocation fence ends at the attempt's cleanup deadline.
 	const boundedProviderWork = <T>(
 		work: Promise<T>,
-		timeoutMs: number,
+		record: Active,
 	): Promise<
 		{ readonly state: "fulfilled"; readonly value: T } | { readonly state: "rejected" | "timeout" }
-	> =>
-		new Promise((resolve) => {
+	> => {
+		const deadline = ensureCleanupDeadline(record);
+		record.cleanupWaits += 1;
+		return new Promise((resolve) => {
 			let settled = false;
 			const finish = (
 				result:
@@ -1308,15 +1329,17 @@ export function managedUntrustedJsComputeRuntime(
 			) => {
 				if (settled) return;
 				settled = true;
-				clearTimeout(timeout);
+				record.cleanupWaits -= 1;
+				releaseCleanupDeadline(record);
 				resolve(result);
 			};
-			const timeout = setTimeout(() => finish({ state: "timeout" }), timeoutMs);
 			void work.then(
 				(value) => finish({ state: "fulfilled", value }),
 				() => finish({ state: "rejected" }),
 			);
+			void deadline.then(() => finish({ state: "timeout" }));
 		});
+	};
 	const fenceAllocationOnce = (
 		record: Active,
 	): Promise<ManagedUntrustedJsComputeCleanupStatus["state"]> | undefined => {
@@ -1339,20 +1362,18 @@ export function managedUntrustedJsComputeRuntime(
 			return undefined;
 		}
 		record.allocationFenceAttempted = true;
-		ensureCleanupDeadline(record);
 		record.allocationFenced = true;
-		record.allocationFencePromise = boundedProviderWork(
-			Promise.resolve(evidence),
-			remainingCleanupTime(record),
-		).then((result) => {
-			const state =
-				result.state === "fulfilled" &&
-				(["succeeded", "failed", "unverifiable"] as const).includes(result.value)
-					? result.value
-					: "unverifiable";
-			record.destroyState = state;
-			return state;
-		});
+		record.allocationFencePromise = boundedProviderWork(Promise.resolve(evidence), record).then(
+			(result) => {
+				const state =
+					result.state === "fulfilled" &&
+					(["succeeded", "failed", "unverifiable"] as const).includes(result.value)
+						? result.value
+						: "unverifiable";
+				record.destroyState = state;
+				return state;
+			},
+		);
 		return record.allocationFencePromise;
 	};
 	const killOnce = (record: Active): Promise<boolean> => {
@@ -1365,10 +1386,7 @@ export function managedUntrustedJsComputeRuntime(
 				() => false,
 			);
 		record.killPromise = (async () => {
-			const result = await boundedProviderWork(
-				record.killCompletion as Promise<boolean>,
-				remainingCleanupTime(record),
-			);
+			const result = await boundedProviderWork(record.killCompletion as Promise<boolean>, record);
 			record.killSettledWithinDeadline = result.state === "fulfilled";
 			record.killState = result.state === "fulfilled" && result.value;
 			if (record.killState) record.cancelled = record.cancelRequested;
@@ -1487,7 +1505,7 @@ export function managedUntrustedJsComputeRuntime(
 				if (record.publishCleanupRequested) publishDestroying(record);
 				const result = await boundedProviderWork(
 					Promise.resolve().then(() => opts.driver.destroy(record.sandbox, record.context)),
-					remainingCleanupTime(record),
+					record,
 				);
 				record.destroyState = result.state === "fulfilled" ? result.value : "unverifiable";
 				if (record.publishCleanupRequested) publishCleanup(record, record.destroyState);
@@ -1544,6 +1562,7 @@ export function managedUntrustedJsComputeRuntime(
 	) => {
 		if (record.cleanupPublished) return;
 		record.cleanupPublished = true;
+		releaseCleanupDeadline(record);
 		emit(cleanup, {
 			kind: "managed-untrusted-js-compute-cleanup-status",
 			runId: record.request.runId,
@@ -1707,6 +1726,8 @@ function admit(
 		settled: false,
 		destroyed: false,
 		cleanupPublished: false,
+		cleanupDeadlinePending: false,
+		cleanupWaits: 0,
 		destroyingPublished: false,
 		publishCleanupRequested: false,
 		killRequired: false,

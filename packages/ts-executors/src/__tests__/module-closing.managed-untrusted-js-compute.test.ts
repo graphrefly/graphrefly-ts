@@ -42,6 +42,8 @@ interface Options extends BuildOptions {
 	readonly executionTimeoutMs?: number;
 	/** The graph's own timers. */
 	readonly timers?: Timers;
+	/** The attempt's admitted cleanup deadline; 60 s unless named. */
+	readonly cleanupTimeoutMs?: number;
 }
 
 /**
@@ -119,7 +121,7 @@ async function build(opts: Options = {}): Promise<BuiltCompute> {
 	// what a hung driver call meets first.
 	manifests.set(
 		manifest({
-			cleanupTimeoutMs: 60_000,
+			cleanupTimeoutMs: opts.cleanupTimeoutMs ?? 60_000,
 			...(opts.executionTimeoutMs === undefined
 				? {}
 				: { executionTimeoutMs: opts.executionTimeoutMs }),
@@ -273,6 +275,9 @@ it("managed-untrusted-js-compute: an execution's timeout fires when the graph's 
 	await settle();
 	expect(built.statuses.map((status) => status.status)).toContain("timeout");
 	expect(built.calls.filter((call) => call.startsWith("kill:"))).toHaveLength(1);
+	// The cleanup is published, so its deadline's timer is cleared (graphrefly-ts:D228).
+	expect(built.cleanups).toEqual([expect.objectContaining({ state: "succeeded" })]);
+	expect(clock.running).toBe(0);
 	await built.dispose();
 });
 
@@ -290,5 +295,38 @@ it("managed-untrusted-js-compute: an execution timer that fired leaves a timer s
 	expect(built.statuses.map((status) => status.status)).toContain("timeout");
 	clock.advance(5);
 	expect(fired).toBe(true);
+	await built.dispose();
+});
+
+// The user's choice of 2026-12-09 (“清理期限迁到图”): the cleanup deadline, which ends a kill,
+// a destroy or an allocation fence as `unverifiable` cleanup evidence, runs on the graph's timers.
+it("managed-untrusted-js-compute: a hung kill's cleanup becomes unverifiable when the graph's timers reach the cleanup deadline, not with the host's time", async () => {
+	const clock = manualClock({ reuse: true });
+	const built = await build({
+		executionTimeoutMs: 20,
+		cleanupTimeoutMs: 30,
+		hang: "transport",
+		timers: clock.timers,
+	});
+	clock.advance(20); // the execution times out and the kill starts; it never settles
+	await settle();
+	expect(built.calls.filter((call) => call.startsWith("kill:"))).toHaveLength(1);
+	// The host's time passes the deadline several times over: the graph's clock has not moved.
+	await new Promise<void>((resolve) => setTimeout(resolve, 150));
+	expect(built.cleanups).toEqual([]);
+	clock.advance(29);
+	await settle();
+	expect(built.cleanups).toEqual([]);
+	let fired = false;
+	clock.advance(1);
+	// A timer set after the deadline's fired keeps its handle (F5's care).
+	clock.timers.set(() => {
+		fired = true;
+	}, 5);
+	await settle();
+	expect(built.cleanups).toEqual([expect.objectContaining({ state: "unverifiable" })]);
+	clock.advance(5);
+	expect(fired).toBe(true);
+	expect(clock.running).toBe(0);
 	await built.dispose();
 });

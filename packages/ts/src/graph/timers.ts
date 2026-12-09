@@ -8,7 +8,8 @@
  * source that gives the time (fromCron, fromRaf's fallback) reads the wall clock. The kill grace
  * of a child process (fromSpawn, runProcess, nodeProcessDriver) is not a timer a node waits on
  * and stays on the host's timers (graphrefly-ts:D219). An executor's run timeout and each bounded
- * step of a module's close run on the graph's timers; a limit that only stops work outside the
+ * step of a module's close run on the graph's timers, as does managed-untrusted-js-compute's
+ * cleanup deadline (graphrefly-ts:D228); a limit that only stops work outside the
  * graph, such as a container's stop grace or a driver's request timeout, stays on the host's
  * (graphrefly-ts:D223).
  */
