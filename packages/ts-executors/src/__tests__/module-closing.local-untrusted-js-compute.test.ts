@@ -15,6 +15,7 @@ import type {
 import { describe, expect, it } from "vitest";
 import {
 	type LocalUntrustedJsComputeArguments,
+	type LocalUntrustedJsComputeCancellationAdmission,
 	type LocalUntrustedJsComputeDriver,
 	type LocalUntrustedJsComputeManifest,
 	type LocalUntrustedJsComputeReadiness,
@@ -56,6 +57,8 @@ interface ComputeBuilt extends Built {
 	answerDriverOnAbort(): void;
 	/** Resolves once driver.execute is entered; rejects after 2 s if it is not. */
 	driverEntered(): Promise<void>;
+	/** Sends the attempt's exact user cancellation; returns the acknowledgement's state. */
+	cancel(): Promise<string | undefined>;
 }
 
 async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
@@ -127,6 +130,9 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 	const admissions = g.node<ToolProviderRunAdmission>([], null, { name: "admissions" });
 	const manifests = g.node<LocalUntrustedJsComputeManifest>([], null, { name: "manifests" });
 	const postures = g.node<LocalUntrustedJsComputeReadiness>([], null, { name: "postures" });
+	const cancellationAdmissions = g.node<LocalUntrustedJsComputeCancellationAdmission>([], null, {
+		name: "cancellationAdmissions",
+	});
 	const runtime = localUntrustedJsComputeRuntime(g, {
 		name: "compute",
 		inputs: (opts.firstInput ?? inputs) as never,
@@ -134,6 +140,7 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 		runAdmissions: [admissions],
 		manifests: [manifests],
 		readiness: [postures],
+		cancellationAdmissions: [cancellationAdmissions],
 		driver,
 		async loadMaterial({ signal }) {
 			calls.push("loadMaterial");
@@ -153,6 +160,8 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 	spyWrites(runtime.outcomes, outcomes);
 	const statuses: { status: string }[] = [];
 	spyWrites(runtime.runStatus as Node<{ status: string }>, statuses);
+	const acknowledgements: { state: string }[] = [];
+	spyWrites(runtime.cancellations as Node<{ state: string }>, acknowledgements);
 	inputs.set(adapterInput());
 	admissions.set(runAdmission());
 	manifests.set(manifest());
@@ -171,6 +180,30 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 		answerDriverTimeout: () => answerDriver?.("timeout"),
 		answerDriverOnAbort: () => answerDriver?.("on-abort"),
 		driverEntered,
+		async cancel() {
+			cancellationAdmissions.set({
+				kind: "local-untrusted-js-compute-cancellation-admission",
+				admissionId: "cancel-admission:1",
+				cancellationId: "cancellation:1",
+				state: "admitted",
+				runId: request.runId,
+				adapterInputId: request.adapterInputId,
+				requestId: request.requestId,
+				operationId: request.operationId,
+				routeId: request.routeId,
+				providerId: request.providerId,
+				executorId: request.executorId,
+				profileId: request.profileId,
+				runAdmissionId: runAdmission().admissionId,
+				attempt: request.attempt,
+				epoch: "epoch:1",
+				manifestFingerprint: manifest().fingerprint,
+				hostBindingDigest: readiness().hostBindingDigest,
+				sourceRefs: [{ kind: "local-cancellation-decision", id: "cancel-decision:1" }],
+			});
+			await settle();
+			return acknowledgements.at(-1)?.state;
+		},
 		async answeredInFlight() {
 			// The attempt's driver call is underway: it answers after the close's abort.
 			holdDriver = true;
@@ -364,5 +397,98 @@ describe("local-untrusted-js-compute: an attempt's timeout runs on the graph's t
 		await built.dispose();
 		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
 		expect(clock.running).toBe(0);
+	});
+});
+
+// Codex's second re-review of 2026-12-09, item 1: the first stop holds its place (graphrefly-ts:D199
+// (1)); a later one does not overwrite it.
+describe("local-untrusted-js-compute: the first stop names the outcome (graphrefly-ts:D199 (1), D230)", () => {
+	it("a timeout that fired before closing stays a timeout, with unverifiable cleanup, when the close's bound expires", async () => {
+		const clock = manualClock();
+		const built = await build({ holdDriver: true, timers: clock.timers });
+		built.lateInput!();
+		await built.driverEntered();
+		clock.advance(1_000);
+		await settle();
+		const disposing = built.dispose().then(
+			() => undefined,
+			(error: unknown) => error,
+		);
+		await settle();
+		clock.advance(5_000);
+		expect(await disposing).toMatchObject({ name: "DisposeTimedOutError" });
+		expect(built.outcomes).toEqual([
+			expect.objectContaining({
+				kind: "timeout",
+				metadata: expect.objectContaining({ cleanup: "unverifiable" }),
+			}),
+		]);
+		expect(built.statuses.map((status) => status.status)).toContain("timeout");
+		expect(built.statuses.map((status) => status.status)).not.toContain("canceled");
+		// The driver's late answer is not written again.
+		built.answerDriver();
+		await settle();
+		expect(built.outcomes).toHaveLength(1);
+	});
+
+	it("a close that began first keeps the driver's result when the graph's timer would fire later", async () => {
+		const clock = manualClock();
+		const built = await build({ holdDriver: true, timers: clock.timers });
+		built.lateInput!();
+		await built.driverEntered();
+		const disposing = built.dispose();
+		await settle();
+		expect(clock.running).toBe(1);
+		clock.advance(1_000);
+		await settle();
+		built.answerDriver();
+		await disposing;
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "result" })]);
+		expect(built.statuses.map((status) => status.status)).not.toContain("timeout");
+		expect(clock.running).toBe(0);
+	});
+
+	it("an accepted user cancellation keeps canceled and leaves no timer running", async () => {
+		const clock = manualClock();
+		const built = await build({ holdDriver: true, timers: clock.timers });
+		built.lateInput!();
+		await built.driverEntered();
+		expect(await built.cancel()).toBe("accepted");
+		expect(clock.running).toBe(0);
+		clock.advance(1_000);
+		await settle();
+		built.answerDriverOnAbort();
+		await settle();
+		expect(built.outcomes).toEqual([
+			expect.objectContaining({
+				kind: "canceled",
+				metadata: expect.objectContaining({ cleanup: "succeeded" }),
+			}),
+		]);
+		expect(built.statuses.map((status) => status.status)).not.toContain("timeout");
+		await built.dispose();
+		expect(built.outcomes).toHaveLength(1);
+	});
+});
+
+// Codex's second re-review of 2026-12-09, item 2: the timeout starts when the driver is called
+// (graphrefly-ts:D230 (1)), not before the attempt's digests are checked.
+describe("local-untrusted-js-compute: the attempt's timer starts at its driver call (graphrefly-ts:D230 (1))", () => {
+	it("no timer runs before driver.execute is called", async () => {
+		const clock = manualClock();
+		const built = await build({ holdDriver: true, timers: clock.timers });
+		built.lateInput!();
+		for (let turn = 0; turn < 200 && clock.running === 0; turn += 1) {
+			for (let k = 0; k < 50 && clock.running === 0; k += 1) await Promise.resolve();
+			if (clock.running === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+		}
+		expect(clock.running).toBe(1);
+		expect(built.calls).toContain("driver.execute");
+		clock.advance(1_000);
+		await settle();
+		built.answerDriverOnAbort();
+		await settle();
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
+		await built.dispose();
 	});
 });

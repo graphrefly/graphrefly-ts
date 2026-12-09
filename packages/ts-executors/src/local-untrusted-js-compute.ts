@@ -523,14 +523,27 @@ export function localUntrustedJsComputeRuntime(
 		code: "local-untrusted-js-compute-canceled",
 		cleanup: "unverifiable",
 	});
+	// What an attempt whose own timeout fired first settles with when its driver did not answer.
+	const unansweredTimeout: LocalUntrustedJsComputeDriverOutcome = Object.freeze({
+		outcome: "timeout",
+		code: "local-untrusted-js-compute-timeout",
+		cleanup: "unverifiable",
+	});
 	// The shared closing flow (graphrefly-ts:D195): its signal replaces a disposed flag. The module
 	// has no transport or store to close: each attempt's driver owns its own cleanup, inside the
 	// bounded in-flight wait. Closing aborts every running attempt, and each ends with one outcome
 	// and run status (graphrefly-ts:D199 (1)): within the wait's bound, with what its driver answered
 	// (canceled when it honoured the abort, canceled before allocation when the close stopped it
 	// before its driver call); when the bound expires first, canceled the way an attempt whose driver
-	// did not answer is, with unverifiable cleanup.
+	// did not answer is, with unverifiable cleanup, or as a timeout when its own timer fired first.
 	const timers = timersOfGraph(graph);
+	// The first stop holds its place (graphrefly-ts:D199 (1)): a close or an accepted cancellation
+	// that comes first clears the attempt's timer while it has not fired.
+	const clearAttemptTimer = (record: LocalUntrustedJsComputeActiveAttempt) => {
+		if (!record.timeoutPending) return;
+		record.timeoutPending = false;
+		timers.clear(record.timeout);
+	};
 	const closing = moduleClosing({
 		graph,
 		group,
@@ -543,6 +556,7 @@ export function localUntrustedJsComputeRuntime(
 		onClosing: () => {
 			for (const record of active.values()) {
 				record.cancelled = true;
+				clearAttemptTimer(record);
 				record.abortController.abort();
 				// Closing, an attempt ends with what its driver answered (graphrefly-ts:D199 (1)).
 				record.releaseHeldTimeout?.();
@@ -550,7 +564,8 @@ export function localUntrustedJsComputeRuntime(
 		},
 		onExpired: () => {
 			for (const record of [...active.values()])
-				if (!record.settled) settle(record, unansweredCancellation);
+				if (!record.settled)
+					settle(record, record.timedOut ? unansweredTimeout : unansweredCancellation);
 		},
 		onClosed: () => {
 			active.clear();
@@ -604,28 +619,33 @@ export function localUntrustedJsComputeRuntime(
 			}
 			emitLifecycle(record, "running");
 			emitStatus(record.request, "started");
-			driverCalled = true;
-			// The attempt's timeout runs on the graph's timers (graphrefly-ts:D230): when it fires the
-			// attempt is aborted and ends as a timeout. The driver's own deadline only stops the work.
-			record.timeoutPending = true;
-			record.timeout = timers.set(() => {
-				record.timeoutPending = false;
-				record.timedOut = true;
-				record.abortController.abort();
-				record.releaseHeldTimeout?.();
-			}, record.manifest.executionTimeoutMs);
-			driverOutcome = await runLocalUntrustedJsComputeAttempt({
-				manifest: record.manifest,
-				readiness: record.readiness,
-				args: record.args,
-				material,
-				adapterInput: record.input,
-				admittedRunRequest: record.request,
-				runAdmission: record.admission,
-				driver: opts.driver,
-				signal: record.abortController.signal,
-				now,
-			});
+			driverOutcome = await runAttempt(
+				{
+					manifest: record.manifest,
+					readiness: record.readiness,
+					args: record.args,
+					material,
+					adapterInput: record.input,
+					admittedRunRequest: record.request,
+					runAdmission: record.admission,
+					driver: opts.driver,
+					signal: record.abortController.signal,
+					now,
+				},
+				() => {
+					driverCalled = true;
+					// The attempt's timeout runs on the graph's timers from its driver call
+					// (graphrefly-ts:D230 (1)): when it fires the attempt is aborted and ends as a
+					// timeout. The driver's own deadline only stops the work.
+					record.timeoutPending = true;
+					record.timeout = timers.set(() => {
+						record.timeoutPending = false;
+						record.timedOut = true;
+						record.abortController.abort();
+						record.releaseHeldTimeout?.();
+					}, record.manifest.executionTimeoutMs);
+				},
+			);
 		} catch (error: unknown) {
 			if (driverCalled) thrownErrorType = driverErrorType(error);
 			driverOutcome = record.cancelled
@@ -686,10 +706,7 @@ export function localUntrustedJsComputeRuntime(
 	) => {
 		record.settled = true;
 		record.releaseHeldTimeout = undefined;
-		if (record.timeoutPending) {
-			record.timeoutPending = false;
-			timers.clear(record.timeout);
-		}
+		clearAttemptTimer(record);
 		emitLifecycle(record, "cleaning");
 		const latencyMs = Math.max(0, now() - record.startedAtMs);
 		const executorUsage: ExecutorUsage = Object.freeze({ latencyMs });
@@ -1024,6 +1041,7 @@ export function localUntrustedJsComputeRuntime(
 					}
 					record.cancelled = true;
 					consumedCancellationAdmissions.add(admission.admissionId);
+					clearAttemptTimer(record);
 					record.abortController.abort();
 					emit(cancellations, {
 						kind: "local-untrusted-js-compute-cancellation-acknowledgement",
@@ -1069,6 +1087,14 @@ export function localUntrustedJsComputeRuntime(
 export async function runLocalUntrustedJsComputeAttempt(
 	opts: RunLocalUntrustedJsComputeAttemptOptions,
 ): Promise<LocalUntrustedJsComputeDriverOutcome> {
+	return runAttempt(opts, () => {});
+}
+
+/** Checks one attempt, then calls its driver; beforeDriverCall runs right before that call. */
+async function runAttempt(
+	opts: RunLocalUntrustedJsComputeAttemptOptions,
+	beforeDriverCall: () => void,
+): Promise<LocalUntrustedJsComputeDriverOutcome> {
 	const manifest = localUntrustedJsComputeManifest(opts.manifest);
 	const readiness = localUntrustedJsComputeReadiness(
 		opts.readiness,
@@ -1101,6 +1127,7 @@ export async function runLocalUntrustedJsComputeAttempt(
 			code: "local-untrusted-js-compute-canceled-before-allocation",
 			cleanup: "succeeded",
 		});
+	beforeDriverCall();
 	const outcome = await opts.driver.execute(
 		Object.freeze({
 			runId: args.runId,
