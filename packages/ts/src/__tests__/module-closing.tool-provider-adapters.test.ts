@@ -12,9 +12,11 @@ import {
 	httpToolProviderRuntime,
 } from "../executors/tool-provider-adapters.js";
 import { graph } from "../graph/graph.js";
+import type { Timers } from "../graph/timers.js";
 import type { Node } from "../node/node.js";
 import type { ExecutorOutcome, ToolProviderAdapterInput } from "../orchestration/index.js";
 import { type BuildOptions, type Built, closingSuite, spyWrites } from "./helpers/closing-suite.js";
+import { manualClock } from "./helpers/manual-clock.js";
 
 const NAME = "httpToolProvider";
 const ORIGIN = "https://api.example.test";
@@ -44,9 +46,9 @@ interface HttpBuilt extends Built {
 }
 
 async function build(
-	opts: BuildOptions & { timeoutMs?: number; closeStepBoundMs?: number } = {},
+	opts: BuildOptions & { timeoutMs?: number; closeStepBoundMs?: number; timers?: Timers } = {},
 ): Promise<HttpBuilt> {
-	const g = graph();
+	const g = graph(opts.timers === undefined ? {} : { timers: opts.timers });
 	const calls: string[] = [];
 	const held: Array<{
 		resolve(): void;
@@ -395,5 +397,50 @@ describe("http-tool-provider-runtime: a stray abort and a run's own timeout (gra
 		await settle();
 		expect(built.outcomes).toHaveLength(1);
 		await built.dispose();
+	});
+});
+
+describe("http-tool-provider-runtime: its time limits run on the graph's timers (graphrefly-ts:D223)", () => {
+	const realTime = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+	it("a run's own timeout fires when the graph's timers do, not with the host's time (D223 (1))", async () => {
+		const clock = manualClock();
+		const built = await build({ timeoutMs: 20, timers: clock.timers });
+		const work = await built.inFlight!();
+		expect(clock.running).toBe(1);
+		// The host's time passes the limit several times over: the graph's clock has not moved.
+		await realTime(120);
+		expect(built.outcomes).toEqual([]);
+		clock.advance(20);
+		await settle();
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
+		expect(clock.running).toBe(0);
+		// The fetch answers, so the close has no in-flight work to wait a bound for.
+		work.reply();
+		await settle();
+		await built.dispose();
+	});
+
+	it("a close step's bound expires when the graph's timers do, not with the host's time (D223 (2))", async () => {
+		const clock = manualClock();
+		const built = await build({ closeStepBoundMs: 30, timers: clock.timers });
+		await built.inFlight!();
+		let ended: "resolved" | "rejected" | undefined;
+		const disposing = Promise.resolve(built.dispose()).then(
+			() => {
+				ended = "resolved";
+			},
+			() => {
+				ended = "rejected";
+			},
+		);
+		await realTime(120);
+		expect(ended).toBeUndefined();
+		expect(built.issues.map((issue) => issue.code)).not.toContain("dispose-timed-out");
+		clock.advance(30);
+		await disposing;
+		expect(ended).toBe("rejected");
+		expect(built.issues.map((issue) => issue.code)).toContain("dispose-timed-out");
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "canceled" })]);
 	});
 });

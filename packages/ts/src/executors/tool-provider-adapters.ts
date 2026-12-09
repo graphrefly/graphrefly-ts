@@ -13,7 +13,7 @@ import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import type { DataIssue } from "../data/index.js";
-import type { Graph } from "../graph/graph.js";
+import { type Graph, timersOfGraph } from "../graph/graph.js";
 import { moduleWrite } from "../graph/module-closing.js";
 import * as topologyModule from "../graph/topology.js";
 import { canonicalTupleKey, compoundTupleKey } from "../identity.js";
@@ -218,7 +218,8 @@ interface HttpRun {
 	readonly controller: AbortController;
 	readonly input: ToolProviderAdapterInput<HttpToolArguments>;
 	readonly request: ToolProviderAdapterRunRequested;
-	readonly timeout: ReturnType<typeof setTimeout>;
+	/** The run's own limit: a handle of the graph's timers (graphrefly-ts:D223 (1)). */
+	readonly timeout: unknown;
 	/** True once the run's own timer aborted its fetch. */
 	timedOut: boolean;
 	settled: boolean;
@@ -746,7 +747,7 @@ export function httpToolProviderRuntime(
 	 * error its fetch rejected with, when one did (graphrefly-ts:D201 (2)).
 	 */
 	function stoppedByClose(run: HttpRun, failure?: { readonly error: unknown }): void {
-		clearTimeout(run.timeout);
+		timers.clear(run.timeout);
 		active.delete(run);
 		if (run.settled) return;
 		run.settled = true;
@@ -773,7 +774,10 @@ export function httpToolProviderRuntime(
 	// answers with a response keeps it; one that fails once aborted, or is still running when the
 	// bound expires, ends canceled (`runtime-disposed`), or with its timeout when its own timer fired
 	// before closing began.
+	// A run's own limit runs on the graph's timers (graphrefly-ts:D223 (1)).
+	const timers = timersOfGraph(graph);
 	const closing = moduleClosing({
+		graph,
 		group: topology,
 		name,
 		release: () => topology.release({ reason: `${name}:dispose` }),
@@ -787,7 +791,7 @@ export function httpToolProviderRuntime(
 			for (const run of [...active]) stoppedByClose(run);
 		},
 		onClosed: () => {
-			for (const run of active) clearTimeout(run.timeout);
+			for (const run of active) timers.clear(run.timeout);
 			active.clear();
 			inputs.clear();
 			executions.clear();
@@ -883,8 +887,7 @@ export function httpToolProviderRuntime(
 			controller,
 			input,
 			request,
-			// The run's own limit runs on the host's timers (graphrefly-ts:D221).
-			timeout: setTimeout(() => {
+			timeout: timers.set(() => {
 				// A timer that fires after the close's abort is not the run's timeout.
 				if (controller.signal.aborted) return;
 				run.timedOut = true;
@@ -910,7 +913,7 @@ export function httpToolProviderRuntime(
 		// timeout whatever its fetch returns later; otherwise its response or failure, and canceled
 		// when the close's abort ended it.
 		const settle = (result: () => ToolProviderAdapterRunResult<HttpToolResult>) => {
-			clearTimeout(run.timeout);
+			timers.clear(run.timeout);
 			active.delete(run);
 			if (run.settled) return;
 			run.settled = true;

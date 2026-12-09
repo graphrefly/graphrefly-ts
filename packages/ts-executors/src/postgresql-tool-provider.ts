@@ -1,5 +1,5 @@
 import { topology as topologyModule } from "@graphrefly/ts/graph";
-import { moduleName, moduleWrite } from "@graphrefly/ts/module-authoring";
+import { moduleName, moduleWrite, timersOfGraph } from "@graphrefly/ts/module-authoring";
 
 /**
  * PostgreSQL-compatible read-only Layer C adapter (D602).
@@ -9,7 +9,7 @@ import { moduleName, moduleWrite } from "@graphrefly/ts/module-authoring";
  * remain inside the injected resolver/driver boundary.
  */
 
-import type { Node } from "@graphrefly/ts";
+import type { Node, Timers } from "@graphrefly/ts";
 import type { DataIssue } from "@graphrefly/ts/data";
 import type { Graph } from "@graphrefly/ts/graph";
 import {
@@ -476,6 +476,7 @@ export function postgresqlToolProviderRuntime(
 	// rejects with ReleaseRefusedError and the disposed views stay inspectable (D124); a later
 	// dispose() retries only the release.
 	const closing = moduleClosing({
+		graph,
 		group: topology,
 		name,
 		release: () => topology.release({ reason: `${name}:dispose` }),
@@ -716,17 +717,24 @@ export function postgresqlToolProviderRuntime(
 		closing.start(
 			async () => {
 				try {
-					const outcome = await runQuery(run, args!, opts, limits, executorId, profileId).catch(
-						() =>
-							failureOutcome(
-								run,
-								"artifact-failure",
-								"PostgreSQL checked-out client release failed.",
-								false,
-								opts,
-								executorId,
-								profileId,
-							),
+					const outcome = await runQuery(
+						run,
+						args!,
+						opts,
+						limits,
+						executorId,
+						profileId,
+						timersOfGraph(graph),
+					).catch(() =>
+						failureOutcome(
+							run,
+							"artifact-failure",
+							"PostgreSQL checked-out client release failed.",
+							false,
+							opts,
+							executorId,
+							profileId,
+						),
 					);
 					// A run the in-flight bound's expiry already marked is not published again. Open or
 					// closing, a run ends with the outcome it reached (graphrefly-ts:D199 (1)): its result
@@ -971,15 +979,17 @@ async function runQuery(
 	limits: Limits,
 	executorId: string,
 	profileId: string,
+	timers: Timers,
 ): Promise<ExecutorOutcome<PostgresqlQueryToolResult>> {
-	let timer: ReturnType<typeof setTimeout> | undefined;
+	// The statement's limit runs on the graph's timers (graphrefly-ts:D223 (1)).
+	let timer: unknown;
 	let client: PostgresqlToolProviderClient | undefined;
 	// Once the run is aborted (an admitted cancellation, the module's close) its statement timer
 	// no longer fires: a timeout never overwrites the cancellation that came first.
-	const stopTimer = () => clearTimeout(timer);
+	const stopTimer = () => timers.clear(timer);
 	run.controller.signal.addEventListener("abort", stopTimer, { once: true });
 	try {
-		timer = setTimeout(() => {
+		timer = timers.set(() => {
 			if (run.cancelKind === undefined) run.cancelKind = "timeout";
 			run.controller.abort();
 			// The run's own limit ends it at once, whether or not its query settles

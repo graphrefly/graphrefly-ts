@@ -6,7 +6,7 @@
  * is tested on its own below.
  */
 
-import type { Node } from "@graphrefly/ts";
+import type { Node, Timers } from "@graphrefly/ts";
 import type { DataIssue } from "@graphrefly/ts/data";
 import { graph } from "@graphrefly/ts/graph";
 import type {
@@ -27,6 +27,7 @@ import {
 } from "../managed-untrusted-js-compute.js";
 import { type BuildOptions, type Built, closingSuite, spyWrites } from "./helpers/closing-suite.js";
 import { manifest, nthRun, readiness } from "./helpers/managed-untrusted-js-compute-fixtures.js";
+import { manualClock } from "./helpers/manual-clock.js";
 
 const never = () => new Promise<never>(() => {});
 
@@ -37,6 +38,10 @@ const settle = async () => {
 interface Options extends BuildOptions {
 	/** Makes the driver's destroy never settle (the close's second external step). */
 	readonly hangDestroy?: boolean;
+	/** The attempt's own limit. */
+	readonly executionTimeoutMs?: number;
+	/** The graph's own timers. */
+	readonly timers?: Timers;
 }
 
 /**
@@ -85,7 +90,7 @@ interface BuiltCompute extends Built {
 }
 
 async function build(opts: Options = {}): Promise<BuiltCompute> {
-	const g = graph();
+	const g = graph(opts.timers === undefined ? {} : { timers: opts.timers });
 	const calls: string[] = [];
 	const held = new Map<string, () => void>();
 	const inputs = g.node<ToolProviderAdapterInput<ManagedUntrustedJsComputeArguments>>([], null, {
@@ -112,7 +117,14 @@ async function build(opts: Options = {}): Promise<BuiltCompute> {
 	spyWrites(runtime.cleanup, cleanups);
 	// The attempt's admitted cleanup deadline is past the close's 5 s step bound, so the bound is
 	// what a hung driver call meets first.
-	manifests.set(manifest({ cleanupTimeoutMs: 60_000 }));
+	manifests.set(
+		manifest({
+			cleanupTimeoutMs: 60_000,
+			...(opts.executionTimeoutMs === undefined
+				? {}
+				: { executionTimeoutMs: opts.executionTimeoutMs }),
+		}),
+	);
 	postures.set(readiness());
 	// One attempt runs in its sandbox when the suite starts (an input the suite replaces has no
 	// adapter input to admit it).
@@ -248,4 +260,18 @@ describe("shared closing flow: managed-untrusted-js-compute, its own cases", () 
 		]);
 		expect(built.cleanups).toEqual([expect.objectContaining({ state: "succeeded" })]);
 	});
+});
+
+it("managed-untrusted-js-compute: an execution's timeout fires when the graph's timers do, not with the host's time (graphrefly-ts:D223 (1))", async () => {
+	const clock = manualClock();
+	const built = await build({ executionTimeoutMs: 20, timers: clock.timers });
+	// The host's time passes the limit several times over: the graph's clock has not moved.
+	await new Promise<void>((resolve) => setTimeout(resolve, 120));
+	expect(built.allOutcomes!()).toEqual([]);
+	expect(built.calls.filter((call) => call.startsWith("kill:"))).toEqual([]);
+	clock.advance(20);
+	await settle();
+	expect(built.statuses.map((status) => status.status)).toContain("timeout");
+	expect(built.calls.filter((call) => call.startsWith("kill:"))).toHaveLength(1);
+	await built.dispose();
 });

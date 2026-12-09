@@ -17,6 +17,7 @@
  *
  * Each bound is 5 s unless the module passes its own (graphrefly-ts:D195 (1)).
  */
+import { type Graph, timersOfGraph } from "../graph/graph.js";
 import {
 	DisposeTimedOutError,
 	endModuleWrites,
@@ -39,6 +40,11 @@ export interface ModuleCloseStep {
 }
 
 export interface ModuleClosingOptions {
+	/**
+	 * The graph the module is built in: each step's bound runs on its timers
+	 * (graphrefly-ts:D223 (2)).
+	 */
+	readonly graph: Graph;
 	/** The module's name, as its topology group is named. */
 	readonly name: string;
 	/** Releases the module's topology group; a throw is a refusal. */
@@ -114,6 +120,7 @@ export function moduleClosing(opts: ModuleClosingOptions): ModuleClosing {
 	const stepBoundMs = opts.stepBoundMs ?? DEFAULT_CLOSE_STEP_BOUND_MS;
 	if (!Number.isFinite(stepBoundMs) || stepBoundMs < 0)
 		throw new RangeError(`${opts.name}: the close step bound must be a non-negative number`);
+	const timers = timersOfGraph(opts.graph);
 	const state = new ModuleCloseState(opts.name, opts.release);
 	const pending = new Set<Promise<unknown>>();
 	let close: Promise<void> | undefined;
@@ -134,11 +141,11 @@ export function moduleClosing(opts: ModuleClosingOptions): ModuleClosing {
 		);
 	};
 	/**
-	 * Runs one bounded step; true when it ended within its bound. The bound runs on the host's
-	 * timers, not the graph's (graphrefly-ts:D221).
+	 * Runs one bounded step; true when it ended within its bound. The bound runs on the graph's
+	 * timers (graphrefly-ts:D223 (2)).
 	 */
 	const bounded = async (step: string, run: () => unknown, boundMs: number): Promise<boolean> => {
-		let timer: ReturnType<typeof setTimeout> | undefined;
+		let timer: unknown;
 		const work = Promise.resolve()
 			.then(run)
 			.then(
@@ -149,12 +156,12 @@ export function moduleClosing(opts: ModuleClosingOptions): ModuleClosing {
 				},
 			);
 		const expired = new Promise<false>((resolve) => {
-			timer = setTimeout(() => resolve(false), boundMs);
+			timer = timers.set(() => resolve(false), boundMs);
 		});
 		try {
 			return await Promise.race([work, expired]);
 		} finally {
-			clearTimeout(timer);
+			timers.clear(timer);
 		}
 	};
 	const settlePending = async () => {

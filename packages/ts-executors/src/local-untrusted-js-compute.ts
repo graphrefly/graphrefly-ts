@@ -522,6 +522,7 @@ export function localUntrustedJsComputeRuntime(
 	// before its driver call); when the bound expires first, canceled the way an attempt whose driver
 	// did not answer is, with unverifiable cleanup.
 	const closing = moduleClosing({
+		graph,
 		group,
 		name,
 		release: () => group.release({ reason: `${name}:dispose` }),

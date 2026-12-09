@@ -7,9 +7,10 @@
  * outbound adapters and the WebSocket session). The time operators read no time themselves; a
  * source that gives the time (fromCron, fromRaf's fallback) reads the wall clock. The kill grace
  * of a child process (fromSpawn, runProcess, nodeProcessDriver) is not a timer a node waits on
- * and stays on the host's timers (graphrefly-ts:D219). So does a time limit an executor sets on
- * work outside the graph, such as a close step's bound or a run's own timeout
- * (graphrefly-ts:D221).
+ * and stays on the host's timers (graphrefly-ts:D219). An executor's run timeout and each bounded
+ * step of a module's close run on the graph's timers; a limit that only stops work outside the
+ * graph, such as a container's stop grace or a driver's request timeout, stays on the host's
+ * (graphrefly-ts:D223).
  */
 
 /**

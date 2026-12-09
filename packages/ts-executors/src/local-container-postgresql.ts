@@ -1010,6 +1010,7 @@ export function localContainerPostgresqlRuntime(
 	// in-flight wait. When its bound expires, each run not yet settled is settled canceled
 	// (`runtime-disposed`), the outcome and run status a dispose writes for a run it stopped.
 	const closing = moduleClosing({
+		graph,
 		group,
 		name,
 		release: () => group.release({ reason: `${name}:dispose` }),
@@ -1121,7 +1122,8 @@ export function localContainerPostgresqlRuntime(
 				.then(() => opts.driver.stop(run.binding, run.context, run.manifest.stopGraceMs))
 				.catch(() => emitIssue("local-container-stop-failed", "Container stop request failed."));
 			// The stop grace is waited only while the run has not settled: once its own driver work has
-			// ended, the termination goes on to cleanup at once.
+			// ended, the termination goes on to cleanup at once. It only escalates a stop to a kill and
+			// stays on the host's timers (graphrefly-ts:D223 (3)).
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			await Promise.race([
 				run.exit,

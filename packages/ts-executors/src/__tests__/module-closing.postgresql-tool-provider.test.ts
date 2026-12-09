@@ -3,7 +3,7 @@
  * PostgreSQL tool provider runtime.
  */
 
-import type { Node } from "@graphrefly/ts";
+import type { Node, Timers } from "@graphrefly/ts";
 import type { DataIssue } from "@graphrefly/ts/data";
 import { graph } from "@graphrefly/ts/graph";
 import type {
@@ -26,6 +26,7 @@ import {
 	type SuiteInput,
 	spyWrites,
 } from "./helpers/closing-suite.js";
+import { manualClock } from "./helpers/manual-clock.js";
 import { catalogOptions, input, run } from "./helpers/postgresql-tool-provider-fixtures.js";
 
 const NAME = "pgToolProvider";
@@ -99,9 +100,11 @@ async function harness(
 		disposeThenThrowInPlan?: boolean;
 		/** The error a failed query rejects with. */
 		queryError?: () => unknown;
+		/** The graph's own timers. */
+		timers?: Timers;
 	} = {},
 ): Promise<Harness> {
-	const g = graph();
+	const g = graph(opts.timers === undefined ? {} : { timers: opts.timers });
 	const calls: string[] = [];
 	const { driver, replyQuery, failQuery } = loggedDriver(
 		calls,
@@ -374,5 +377,25 @@ it("postgresql-tool-provider: a query error whose properties cannot be read is c
 			error: expect.objectContaining({ code: "postgresql-provider-unknown" }),
 		}),
 	]);
+	await built.dispose();
+});
+
+it("postgresql-tool-provider: a statement's timeout fires when the graph's timers do, not with the host's time (graphrefly-ts:D223 (1))", async () => {
+	const clock = manualClock();
+	const { built, outcomes, admitted, replyQuery } = await harness({
+		statementTimeoutMs: 20,
+		timers: clock.timers,
+	});
+	admitted.set(run({ runId: "run:graph-timers" }));
+	await settle();
+	// The host's time passes the limit several times over: the graph's clock has not moved.
+	await new Promise<void>((resolve) => setTimeout(resolve, 120));
+	expect(outcomes).toEqual([]);
+	clock.advance(20);
+	await settle();
+	expect(outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
+	// The query answers, so the close has no in-flight work to wait a bound for.
+	replyQuery();
+	await settle();
 	await built.dispose();
 });
