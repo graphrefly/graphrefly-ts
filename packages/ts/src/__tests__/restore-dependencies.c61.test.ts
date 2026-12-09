@@ -28,6 +28,7 @@ import {
 	map,
 	merge,
 	mergeMap,
+	type Node,
 	pairwise,
 	pausable,
 	pause,
@@ -59,7 +60,10 @@ const id = define("c61.id", (v: number) => v, { registry });
 const yes = define("c61.yes", (_v: number) => true, { registry });
 const add = define("c61.add", (acc: number, v: number) => acc + v, { registry });
 let current: Graph | undefined;
-const follow = define("c61.follow", (_v: number) => current?.find("b"), { registry });
+/** The inner a higher-order operator or catchError follows: the state b of the graph built last. */
+const inner = (): Node<unknown> => current?.find("b") as Node<unknown>;
+const follow = define("c61.follow", (_v: unknown) => inner(), { registry });
+const recover = define("c61.recover", (_error: unknown) => inner(), { registry });
 
 function everyRecipe(): GraphCheckpoint {
 	const g = graph({ timers: manualClock().timers });
@@ -92,7 +96,7 @@ function everyRecipe(): GraphCheckpoint {
 		["mergeMap", mergeMap(follow)],
 		["concatMap", concatMap(follow)],
 		["exhaustMap", exhaustMap(follow)],
-		["catchError", catchError(follow)],
+		["catchError", catchError(recover)],
 	] as const;
 	for (const [name, op] of one) g.initNode(op as never, [a], { name });
 	const two = [
@@ -103,7 +107,7 @@ function everyRecipe(): GraphCheckpoint {
 		["buffer", buffer()],
 	] as const;
 	for (const [name, op] of two) g.initNode(op as never, [a, b], { name });
-	g.initNode(pause() as never, [a, locks], { name: "pause" });
+	g.initNode(pause() as never, [a, locks as Node<unknown>], { name: "pause" });
 	for (const [name, op] of [
 		["merge", merge()],
 		["zip", zip()],

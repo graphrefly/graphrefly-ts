@@ -28,27 +28,18 @@ export interface IDBTransactionLike {
 	onabort: null | IDBEventHandler<IDBTransactionLike>;
 }
 
-export type AnimationFrameHandle = number | ReturnType<typeof setTimeout>;
-
-export interface AnimationFrameScheduler {
-	requestAnimationFrame(callback: (time: number) => void): AnimationFrameHandle;
-	cancelAnimationFrame(handle: AnimationFrameHandle): void;
-}
-
 export interface VisibilityDocumentLike {
 	readonly visibilityState?: "hidden" | "visible" | "prerender" | string;
 	addEventListener?(type: "visibilitychange", listener: () => void): void;
 	removeEventListener?(type: "visibilitychange", listener: () => void): void;
 }
 
+/**
+ * fromRaf's options. Its frames are the host's requestAnimationFrame, or, where the host has none,
+ * a timer of the graph's; it takes no scheduler of its own, and a test gives the host's frames or
+ * the graph's timers (graphrefly-ts:D225, graphrefly-ts:D197).
+ */
 export interface FromRafOptions {
-	/**
-	 * Where frames come from, for tests or host wrappers. Defaults to browser rAF, then a timer
-	 * fallback. A frame is the host's display refresh, an event the host gives like the document's
-	 * visibility, not a timer a node waits on, so a scheduler is not the graph's timers; the timed
-	 * fallback is, and runs on them (graphrefly-ts:D223).
-	 */
-	readonly scheduler?: AnimationFrameScheduler;
 	/**
 	 * Timer fallback cadence when requestAnimationFrame is unavailable; the fallback runs on the
 	 * graph's timers. Default: 16ms.
@@ -69,14 +60,14 @@ function source<T>(
 	return { factory, opts: { setup }, body: () => {} };
 }
 
-/** What fromRaf asks a frame of: a scheduler it was given, the host's, or the timed fallback. */
+/** What fromRaf asks a frame of: the host's animation frames, or the timed fallback. */
 interface FrameScheduler {
 	request(callback: (time: number) => void): unknown;
 	cancel(handle: unknown): void;
 }
 
 /** The host's animation frames, or undefined where it has none. */
-function hostAnimationFrameScheduler(): AnimationFrameScheduler | undefined {
+function hostAnimationFrames(): FrameScheduler | undefined {
 	const host = globalThis as {
 		requestAnimationFrame?: (callback: (time: number) => void) => number;
 		cancelAnimationFrame?: (handle: number) => void;
@@ -87,8 +78,8 @@ function hostAnimationFrameScheduler(): AnimationFrameScheduler | undefined {
 	)
 		return undefined;
 	return {
-		requestAnimationFrame: (callback) => host.requestAnimationFrame?.(callback) ?? 0,
-		cancelAnimationFrame: (handle) => {
+		request: (callback) => host.requestAnimationFrame?.(callback) ?? 0,
+		cancel: (handle) => {
 			if (typeof handle === "number") host.cancelAnimationFrame?.(handle);
 		},
 	};
@@ -112,8 +103,8 @@ function defaultVisibilityDocument(): VisibilityDocumentLike | undefined {
 /**
  * Browser animation-frame source.
  *
- * @param opts - Optional scheduler, fallback timer cadence, visibility document, and strict
- *   background parking flag.
+ * @param opts - Optional fallback timer cadence, visibility document, and strict background
+ *   parking flag.
  * @returns An open-ended source operator that emits animation-frame timestamps as `DATA`.
  * @example
  * ```ts
@@ -137,18 +128,12 @@ export function fromRaf(opts: FromRafOptions = {}): Operator<never, number> {
 		Number.isFinite(fallbackMsOpt) && fallbackMsOpt !== undefined && fallbackMsOpt > 0
 			? fallbackMsOpt
 			: 16;
-	const given = opts.scheduler ?? hostAnimationFrameScheduler();
+	const hostFrames = hostAnimationFrames();
 	const visibilityDocument = opts.document ?? defaultVisibilityDocument();
 	return {
 		factory: "fromRaf",
 		body: (ctx, host) => {
-			const scheduler: FrameScheduler =
-				given === undefined
-					? timedFrameScheduler(host.timers, fallbackMs)
-					: {
-							request: (callback) => given.requestAnimationFrame(callback),
-							cancel: (handle) => given.cancelAnimationFrame(handle as AnimationFrameHandle),
-						};
+			const scheduler: FrameScheduler = hostFrames ?? timedFrameScheduler(host.timers, fallbackMs);
 			let active = true;
 			// The frame asked for, boxed: a handle the graph's timers give may be anything.
 			let frame: { readonly handle: unknown } | undefined;

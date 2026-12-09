@@ -1,9 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { Message } from "../index.js";
 import { graph } from "../index.js";
 import {
-	type AnimationFrameHandle,
-	type AnimationFrameScheduler,
 	fromIDBRequest,
 	fromIDBTransaction,
 	fromRaf,
@@ -15,23 +13,38 @@ import {
 const data = (msgs: Message[]) =>
 	msgs.filter((m) => m[0] === "DATA").map((m) => (m as ["DATA", unknown])[1]);
 
+type FrameCallback = (time: number) => void;
+const host = globalThis as {
+	requestAnimationFrame?: (callback: FrameCallback) => number;
+	cancelAnimationFrame?: (handle: number) => void;
+};
+
+/** The host's animation frames, which fromRaf reads when it is built (graphrefly-ts:D225). */
+function hostFrames() {
+	let nextHandle = 0;
+	const callbacks = new Map<number, FrameCallback>();
+	const canceled: number[] = [];
+	host.requestAnimationFrame = (callback) => {
+		const handle = ++nextHandle;
+		callbacks.set(handle, callback);
+		return handle;
+	};
+	host.cancelAnimationFrame = (handle) => {
+		canceled.push(handle);
+		callbacks.delete(handle);
+	};
+	return { callbacks, canceled };
+}
+
+afterEach(() => {
+	delete host.requestAnimationFrame;
+	delete host.cancelAnimationFrame;
+});
+
 describe("browser source adapters", () => {
 	it("fromRaf emits frame timestamps and cancels the pending host frame on unsubscribe", () => {
-		let nextHandle = 0;
-		const callbacks = new Map<AnimationFrameHandle, (time: number) => void>();
-		const canceled: AnimationFrameHandle[] = [];
-		const scheduler: AnimationFrameScheduler = {
-			requestAnimationFrame(callback) {
-				const handle = ++nextHandle;
-				callbacks.set(handle, callback);
-				return handle;
-			},
-			cancelAnimationFrame(handle) {
-				canceled.push(handle);
-				callbacks.delete(handle);
-			},
-		};
-		const n = graph().initNode(fromRaf({ scheduler }), [], { name: "frames" });
+		const { callbacks, canceled } = hostFrames();
+		const n = graph().initNode(fromRaf(), [], { name: "frames" });
 		const msgs: Message[] = [];
 		const unsubscribe = n.subscribe((incoming) => {
 			for (const msg of incoming) {
@@ -53,20 +66,9 @@ describe("browser source adapters", () => {
 	});
 
 	it("fromRaf can park while the visibility document is hidden", () => {
-		let nextHandle = 0;
-		const callbacks = new Map<AnimationFrameHandle, (time: number) => void>();
+		const { callbacks } = hostFrames();
 		let visibilityListener: (() => void) | undefined;
 		let visibilityState = "hidden";
-		const scheduler: AnimationFrameScheduler = {
-			requestAnimationFrame(callback) {
-				const handle = ++nextHandle;
-				callbacks.set(handle, callback);
-				return handle;
-			},
-			cancelAnimationFrame(handle) {
-				callbacks.delete(handle);
-			},
-		};
 		const visibilityDocument: VisibilityDocumentLike = {
 			get visibilityState() {
 				return visibilityState;
@@ -81,7 +83,7 @@ describe("browser source adapters", () => {
 			},
 		};
 		const n = graph().initNode(
-			fromRaf({ scheduler, pauseWhenHidden: true, document: visibilityDocument }),
+			fromRaf({ pauseWhenHidden: true, document: visibilityDocument }),
 			[],
 		);
 		const msgs: Message[] = [];
@@ -105,6 +107,25 @@ describe("browser source adapters", () => {
 		expect(data(msgs)).toEqual([10]);
 		expect(callbacks.size).toBe(0);
 		expect(visibilityListener).toBeUndefined();
+	});
+
+	it("fromRaf takes no scheduler of its own: its frames are the host's (graphrefly-ts:D225)", () => {
+		const { callbacks } = hostFrames();
+		const given: FrameCallback[] = [];
+		const scheduler = {
+			requestAnimationFrame: (callback: FrameCallback) => given.push(callback),
+			cancelAnimationFrame: () => {},
+		};
+		// @ts-expect-error fromRaf has no scheduler option (graphrefly-ts:D225)
+		const n = graph().initNode(fromRaf({ scheduler }), []);
+		const msgs: Message[] = [];
+		const unsubscribe = n.subscribe((incoming) => {
+			for (const msg of incoming) msgs.push(msg);
+		});
+		callbacks.get(1)?.(5);
+		unsubscribe();
+		expect(given).toEqual([]);
+		expect(data(msgs)).toEqual([5]);
 	});
 
 	it("fromIDBRequest emits request result then COMPLETE", () => {
