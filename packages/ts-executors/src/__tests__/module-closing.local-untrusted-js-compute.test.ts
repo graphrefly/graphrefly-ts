@@ -471,6 +471,32 @@ describe("local-untrusted-js-compute: the first stop names the outcome (graphref
 	});
 });
 
+// The user's word of 2026-12-09, relayed: “改成 canceled”. An accepted cancellation stopped the
+// attempt first, so a timeout its driver answers afterwards ends it canceled (graphrefly-ts:D199 (1),
+// D236).
+describe("local-untrusted-js-compute: a timeout answered after an accepted cancellation (graphrefly-ts:D236)", () => {
+	it("ends the attempt canceled, with the driver's cleanup", async () => {
+		const clock = manualClock();
+		const built = await build({ holdDriver: true, timers: clock.timers });
+		built.lateInput!();
+		await built.driverEntered();
+		expect(await built.cancel()).toBe("accepted");
+		built.answerDriverTimeout();
+		await settle();
+		expect(built.outcomes).toEqual([
+			expect.objectContaining({
+				kind: "canceled",
+				reason: "local-untrusted-js-compute-canceled",
+				metadata: expect.objectContaining({ cleanup: "succeeded" }),
+			}),
+		]);
+		expect(built.statuses.map((status) => status.status)).not.toContain("timeout");
+		expect(clock.running).toBe(0);
+		await built.dispose();
+		expect(built.outcomes).toHaveLength(1);
+	});
+});
+
 // Codex's second re-review of 2026-12-09, item 2: the timeout starts when the driver is called
 // (graphrefly-ts:D230 (1)), not before the attempt's digests are checked.
 describe("local-untrusted-js-compute: the attempt's timer starts at its driver call (graphrefly-ts:D230 (1))", () => {

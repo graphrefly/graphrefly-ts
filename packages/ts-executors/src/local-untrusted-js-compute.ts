@@ -355,6 +355,8 @@ interface LocalUntrustedJsComputeActiveAttempt {
 	readonly abortController: AbortController;
 	readonly startedAtMs: number;
 	cancelled: boolean;
+	/** A user cancellation was accepted: it stopped the attempt first (graphrefly-ts:D236). */
+	cancellationAccepted: boolean;
 	settled: boolean;
 	/** The attempt's timeout on the graph's timers, set when its driver is called. */
 	timeout?: unknown;
@@ -670,6 +672,14 @@ export function localUntrustedJsComputeRuntime(
 				code: "local-untrusted-js-compute-timeout",
 				cleanup: driverOutcome.cleanup,
 			});
+		// An accepted cancellation stopped the attempt first: a timeout its driver answers afterwards
+		// ends it canceled, with the driver's cleanup evidence (graphrefly-ts:D199 (1), D236).
+		if (record.cancellationAccepted && driverOutcome.outcome === "timeout")
+			driverOutcome = Object.freeze({
+				outcome: "canceled",
+				code: "local-untrusted-js-compute-canceled",
+				cleanup: driverOutcome.cleanup,
+			});
 		// One the close's expired bound already settled is not settled again.
 		if (record.settled) {
 			active.delete(runtimeAttemptKey(record.request));
@@ -958,6 +968,7 @@ export function localUntrustedJsComputeRuntime(
 								settled: false,
 								timeoutPending: false,
 								timedOut: false,
+								cancellationAccepted: false,
 							};
 							active.set(key, record);
 							emitLifecycle(record, "admitted");
@@ -1040,6 +1051,7 @@ export function localUntrustedJsComputeRuntime(
 						continue;
 					}
 					record.cancelled = true;
+					record.cancellationAccepted = true;
 					consumedCancellationAdmissions.add(admission.admissionId);
 					clearAttemptTimer(record);
 					record.abortController.abort();
