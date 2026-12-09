@@ -5,13 +5,15 @@
  * (the time operators, retry and repeat, restartable, the timer sources, the polls of fromCron and
  * fromGitPoll, fromFSWatch's debounce, fromRaf's timed fallback, and the retry delays of the
  * outbound adapters and the WebSocket session). The time operators read no time themselves; a
- * source that gives the time (fromCron, fromRaf's fallback) reads the wall clock. The kill grace
- * of a child process (fromSpawn, runProcess, nodeProcessDriver) is not a timer a node waits on
- * and stays on the host's timers (graphrefly-ts:D219). An executor's run timeout and each bounded
- * step of a module's close run on the graph's timers, as does managed-untrusted-js-compute's
- * cleanup deadline (graphrefly-ts:D228); a limit that only stops work outside the
- * graph, such as a container's stop grace or a driver's request timeout, stays on the host's
- * (graphrefly-ts:D223).
+ * source that gives the time (fromCron, fromRaf's fallback) reads the wall clock. A limit is
+ * the graph's when the module acts on its expiry by writing a result, such as an outcome, an
+ * issue or cleanup evidence. It is the host's when its expiry only makes the host stop, kill or
+ * fail work outside the graph; a record of that act does not make it the graph's
+ * (graphrefly-ts:D232). So an executor's run timeout, each bounded step of a module's close and
+ * managed-untrusted-js-compute's cleanup deadline run on the graph's timers (graphrefly-ts:D223,
+ * D228, D230); the kill grace of a child process (fromSpawn, runProcess, nodeProcessDriver), a
+ * container's stop grace and a driver's request timeout stay on the host's (graphrefly-ts:D219,
+ * D223).
  */
 
 /**

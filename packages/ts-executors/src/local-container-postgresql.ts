@@ -1122,8 +1122,9 @@ export function localContainerPostgresqlRuntime(
 				.then(() => opts.driver.stop(run.binding, run.context, run.manifest.stopGraceMs))
 				.catch(() => emitIssue("local-container-stop-failed", "Container stop request failed."));
 			// The stop grace is waited only while the run has not settled: once its own driver work has
-			// ended, the termination goes on to cleanup at once. It only escalates a stop to a kill and
-			// stays on the host's timers (graphrefly-ts:D223 (3)).
+			// ended, the termination goes on to cleanup at once. Its expiry only makes the host kill the
+			// container, so it stays on the host's timers; the kill-requested record of that act does
+			// not make it the graph's (graphrefly-ts:D223 (3), D232).
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			await Promise.race([
 				run.exit,
