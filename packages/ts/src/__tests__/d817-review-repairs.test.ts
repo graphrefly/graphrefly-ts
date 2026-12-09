@@ -833,17 +833,17 @@ describe("review finding 10: restore checks an operator's inputs as building it 
 			edited((cp) => {
 				node(cp, "z").deps = ["a", "a"];
 			}),
-		).toThrow(/not restorable: z: .*distinct/);
+		).toThrow("not restorable: z: its dependencies are not those building it would give"); // graphrefly:D836's shared reason
 		expect(
 			edited((cp) => {
 				node(cp, "smp").deps = ["a"];
 			}),
-		).toThrow(/not restorable: smp: /);
+		).toThrow("not restorable: smp: its dependencies are not those building it would give");
 		expect(
 			edited((cp) => {
 				node(cp, "tk").deps = ["a", "b"];
 			}),
-		).toThrow(/not restorable: tk: /);
+		).toThrow("not restorable: tk: its dependencies are not those building it would give");
 	});
 
 	it("refuses a pausable recipe with a config", () => {
