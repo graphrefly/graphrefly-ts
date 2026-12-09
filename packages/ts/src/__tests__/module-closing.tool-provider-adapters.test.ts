@@ -474,7 +474,7 @@ describe("http-tool-provider-runtime: a timer that has fired is not cleared (gra
 		clock.timers.set(() => {
 			fired = true;
 		}, 5);
-		work.abortReply(); // the fetch the timer aborted ends now
+		work.abortReply!(); // the fetch the timer aborted ends now
 		await settle();
 		clock.advance(5);
 		expect(fired).toBe(true);
