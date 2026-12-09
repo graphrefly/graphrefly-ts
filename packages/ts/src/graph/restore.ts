@@ -343,7 +343,7 @@ function mapEntries(
 function restoredList(ctx: GraphRestoreExtensionContext, ref: string): ReactiveList<unknown> {
 	const base = collectionBaseId(ctx.id, "/delta", ref);
 	if (ctx.deps.length !== 0) {
-		throw new Error(`restoreGraph: '${ref}' node '${ctx.id}' cannot restore deps`);
+		throw new Error(CHECKPOINT_REFUSAL.unbuiltDependencies);
 	}
 	const collection = reactiveList(ctx.graph, backendArray(ctx.checkpoint, ref), { name: base });
 	restoredCollectionMap(ctx.graph).set(base, { kind: "reactiveList", collection });
@@ -353,7 +353,7 @@ function restoredList(ctx: GraphRestoreExtensionContext, ref: string): ReactiveL
 function restoredIndex(ctx: GraphRestoreExtensionContext, ref: string): ReactiveIndex<unknown> {
 	const base = collectionBaseId(ctx.id, "/delta", ref);
 	if (ctx.deps.length !== 0) {
-		throw new Error(`restoreGraph: '${ref}' node '${ctx.id}' cannot restore deps`);
+		throw new Error(CHECKPOINT_REFUSAL.unbuiltDependencies);
 	}
 	const rows = indexRows(ctx.checkpoint, ref);
 	const collection = restoreReactiveIndexFromBackendState(ctx.graph, rows, { name: base });
@@ -367,7 +367,7 @@ function restoredLog(
 ): ReactiveLog<unknown> {
 	const base = collectionBaseId(ctx.id, "/delta", ref);
 	if (ctx.deps.length !== 0) {
-		throw new Error(`restoreGraph: '${ref}' node '${ctx.id}' cannot restore deps`);
+		throw new Error(CHECKPOINT_REFUSAL.unbuiltDependencies);
 	}
 	const state = backendArray(ctx.checkpoint, ref);
 	if (ctx.config.maxSize !== undefined && state.length > ctx.config.maxSize) {
@@ -384,7 +384,7 @@ function restoredLog(
 function restoredMapNode(ctx: GraphRestoreExtensionContext, ref: string): Node<unknown> {
 	const base = collectionBaseId(ctx.id, "/intent", ref);
 	if (ctx.deps.length !== 0) {
-		throw new Error(`restoreGraph: '${ref}' node '${ctx.id}' cannot restore deps`);
+		throw new Error(CHECKPOINT_REFUSAL.unbuiltDependencies);
 	}
 	const entries = mapEntries(ctx.checkpoint, ref);
 	const collection = restoreReactiveMapFromBackendState(ctx.graph, entries, { name: base });
@@ -421,7 +421,7 @@ function existingCollection(
 	const base = collectionBaseId(ctx.id, "/snapshot", ref);
 	// The snapshot declares the delta and the request state (graphrefly-ts:D172).
 	if (ctx.deps.length !== 2) {
-		throw new Error(`restoreGraph: '${ref}' node '${ctx.id}' requires exactly two deps`);
+		throw new Error(CHECKPOINT_REFUSAL.unbuiltDependencies);
 	}
 	const item = restoredCollectionMap(ctx.graph).get(base);
 	if (item === undefined || item.kind !== kind) {
@@ -437,7 +437,7 @@ function existingCollectionRequest(
 ): Node<unknown> {
 	const base = collectionBaseId(ctx.id, "/snapshotRequest", ref);
 	if (ctx.deps.length !== 0) {
-		throw new Error(`restoreGraph: '${ref}' node '${ctx.id}' cannot restore deps`);
+		throw new Error(CHECKPOINT_REFUSAL.unbuiltDependencies);
 	}
 	const item = restoredCollectionMap(ctx.graph).get(base);
 	if (item === undefined || item.kind !== kind) {
@@ -726,8 +726,9 @@ function prepareNode(node: GraphCheckpointNode, registry: GraphRestoreRegistry):
 	});
 	assertArray(node.values, `node '${id}' values`);
 	const terminal = restoredTerminal(node.terminal, `node '${id}'`);
+	// R-checkpoint@4 (graphrefly:D836): a state is built over no dependency.
 	if (node.kind === "state" && node.deps.length !== 0)
-		throw new Error(`restoreGraph: state node '${id}' cannot have dependencies`);
+		throw notRestorable(id, CHECKPOINT_REFUSAL.unbuiltDependencies);
 	if (node.kind === "computed" && node.lifetime === undefined)
 		throw notRestorable(id, CHECKPOINT_REFUSAL.missingReceived);
 	let receivedInputs: RestoredReceived[] | undefined;
@@ -1079,10 +1080,9 @@ function constructPrepared(
 						...(build.setup === undefined ? {} : { setup: build.setup }),
 					});
 				}
+				// R-checkpoint@4 (graphrefly:D836): built over dependencies other than the saved ones.
 				if (made.deps.length !== deps.length || made.deps.some((dep, i) => dep !== deps[i]))
-					throw new Error(
-						`restoreGraph: node '${id}' was built with dependencies that do not match the checkpoint`,
-					);
+					throw notRestorable(id, CHECKPOINT_REFUSAL.unbuiltDependencies);
 				built.set(id, made);
 				return made;
 			});

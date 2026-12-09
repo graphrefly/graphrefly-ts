@@ -33,6 +33,10 @@ import {
 	pausable,
 	pause,
 	race,
+	reactiveIndex,
+	reactiveList,
+	reactiveLog,
+	reactiveMap,
 	reduce,
 	restoreGraph,
 	retry,
@@ -199,5 +203,86 @@ describe("C-61: a restore refuses a node over dependencies building it would not
 		const cp = everyRecipe();
 		refused(cp, "derived", []);
 		refused(cp, "derived", ["a", "a"]);
+	});
+});
+
+/** A cold graph's checkpoint: what was subscribed is unsubscribed first, as C-61's graphs are. */
+function coldCheckpoint(g: Graph, subscribed: readonly Node<unknown>[], then?: () => void) {
+	const stops = subscribed.map((n) => n.subscribe(() => {}));
+	then?.();
+	for (const stop of stops) stop();
+	return JSON.parse(JSON.stringify(g.checkpoint())) as GraphCheckpoint;
+}
+
+// The re-review of 2026-12-09 (its findings F1 to F3): what the edits above did not reach.
+describe("C-61: what the re-review of 2026-12-09 found a restore still built", {
+	timeout: 60_000,
+}, () => {
+	it("refuses a pausable whose lock state is not a plain state, and keeps one lock state shared by two (F1)", () => {
+		const cp = everyRecipe();
+		// The right count and the wrong role: its second dependency is a computed node (R-pause@2).
+		refused(cp, "pausable", ["a", "concat"]);
+		expect(() => restore(edited(cp, "pausable", ["x", "pausable/locks"]))).not.toThrow();
+
+		const g = graph({ timers: manualClock().timers });
+		const a = g.state(1, { name: "a" });
+		const b = g.state(2, { name: "b" });
+		const p = pausable(g, a, { name: "p" });
+		pausable(g, b, { name: "q", locks: p });
+		const restored = restore(coldCheckpoint(g, []));
+		const [input, locks] = restored.definition("q").deps;
+		expect(input).toBe(restored.find("b"));
+		expect(locks).toBe(restored.find("p/locks"));
+	});
+
+	it("refuses a state given a dependency, a collection's own state too, with the shared reason (F3)", () => {
+		refused(everyRecipe(), "b", ["a"]);
+		const g = graph({ timers: manualClock().timers });
+		g.state(1, { name: "a" });
+		reactiveList(g, [1], { name: "list" });
+		reactiveMap(g, { name: "map" });
+		const cp = coldCheckpoint(g, []);
+		refused(cp, "list/delta", ["a"]);
+		refused(cp, "map/intent", ["a"]);
+	});
+
+	it("refuses a collection's computed node over dependencies other than its own (F3)", () => {
+		const g = graph({ timers: manualClock().timers });
+		g.state(1, { name: "a" });
+		g.state(2, { name: "b" });
+		reactiveList(g, [1], { name: "list" });
+		reactiveLog(g, [1], { name: "log" });
+		reactiveIndex(g, { name: "idx" });
+		reactiveMap(g, { name: "map" });
+		const cp = coldCheckpoint(g, []);
+		for (const id of ["list/snapshot", "log/snapshot", "idx/snapshot"]) {
+			refused(cp, id, []);
+			refused(cp, id, ["a", "b"]);
+		}
+		for (const id of ["map/apply", "map/snapshotPrep", "map/delta", "map/snapshot"]) {
+			refused(cp, id, []);
+			refused(cp, id, ["a"]);
+		}
+		expect(() => restore(cp)).not.toThrow();
+	});
+
+	it("refuses an inner slot over more than one node, and restores a free one over none (F2)", () => {
+		const g = graph({ timers: manualClock().timers });
+		current = g;
+		const a = g.state(1, { name: "a" });
+		g.state(2, { name: "b" });
+		const e = g.state(3, { name: "e" });
+		const s = g.initNode(switchMap(follow) as never, [a], { name: "s" }) as Node<unknown>;
+		const c = g.initNode(catchError(recover) as never, [e], { name: "c" }) as Node<unknown>;
+		const cp = coldCheckpoint(g, [s, c], () => e.error("boom"));
+		// Cold: each slot was freed when its operator deactivated, and follows nothing.
+		expect(cp.nodes.find((n) => n.id === "s/inner")?.deps).toEqual([]);
+		expect(cp.nodes.find((n) => n.id === "c/inner")?.deps).toEqual([]);
+		expect(() => restore(cp)).not.toThrow();
+		expect(() => restore(edited(cp, "s/inner", ["b"]))).not.toThrow();
+		for (const slot of ["s/inner", "c/inner"]) {
+			refused(cp, slot, ["a", "b"]);
+			refused(cp, slot, ["b", "b"]);
+		}
 	});
 });

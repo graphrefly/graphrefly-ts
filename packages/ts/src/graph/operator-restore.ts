@@ -324,8 +324,8 @@ export const higherOrderInnerRestoreDescriptor: GraphRecipeFactory<undefined> = 
 		return undefined;
 	},
 	build(_config, ctx) {
-		if (ctx.host.deps.length > 1)
-			throw new Error(`restoreGraph: '${INNER_REF}' follows one node, or none when it is free`);
+		// R-checkpoint@4 (graphrefly:D836): its operator gives it one node, or none when it is free.
+		if (ctx.host.deps.length > 1) throw new Error(CHECKPOINT_REFUSAL.unbuiltDependencies);
 		// The restored slot belongs to its operator, and a release takes it with the operator.
 		const owner = slotOwnerId(ctx.id);
 		if (owner === undefined)

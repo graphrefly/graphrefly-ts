@@ -12,7 +12,7 @@
  * decide (D830 (4)).
  */
 import type { Ctx, CtxDep, NodeFn } from "../ctx/types.js";
-import type { Node, StateNode } from "../node/node.js";
+import { type Node, StateNode } from "../node/node.js";
 import type { Message } from "../protocol/messages.js";
 import { CHECKPOINT_REFUSAL } from "./checkpoint.js";
 import type { Graph } from "./graph.js";
@@ -156,9 +156,10 @@ export const pausableRestoreDescriptor: GraphRecipeFactory<undefined> = {
 		return undefined;
 	},
 	build(_config, ctx) {
-		// Its inputs, as building it checks them: an input and a lock state, distinct.
+		// Its inputs, as building it gives them: an input and a lock state, distinct, the lock state
+		// a plain state node (R-pause@2), which a restore builds before the pausable.
 		const [input, locks] = ctx.host.deps;
-		if (ctx.host.deps.length !== 2 || input === locks)
+		if (ctx.host.deps.length !== 2 || input === locks || !(locks instanceof StateNode))
 			throw new Error(CHECKPOINT_REFUSAL.unbuiltDependencies);
 		return { fn: pausableFn };
 	},
