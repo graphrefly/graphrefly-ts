@@ -373,6 +373,8 @@ describe("C-1b — a wire edge group releases each cause whole, in order, at mos
 	it.each([
 		["ERROR with a third item", (): unknown[] => ["ERROR", enc("e"), "extra"]],
 		["DATA with a third item", (): unknown[] => ["DATA", enc("d"), "extra"]],
+		// The re-review of 2026-12-09, finding F7: a type that is not a string.
+		["a type that is an array", (): unknown[] => [[]]],
 	])("a cause with %s on one edge is refused whole, and its number is taken", (_, bad) => {
 		// R-bridge@2: one edge carrying what a node may not send refuses the whole cause. A message
 		// with more items than its type carries is such an array (R-messages), on any of the four
@@ -430,6 +432,53 @@ describe("C-1b — a wire edge group releases each cause whole, in order, at mos
 		const late: Wave[] = [];
 		inY.subscribe((m) => late.push(m));
 		expect(body(late[0])).toEqual([["START"], ["DATA", "y1"]]);
+	});
+
+	// The re-review of 2026-12-09, finding F6: an edge id is any string the application declares.
+	it.each([
+		"__proto__",
+		"constructor",
+		"x",
+	])("an edge named %s keeps its snapshot across frames, as any other edge does", (name) => {
+		const ch = channel();
+		const r = graph();
+		const frames = frameSource(r, ch.open, { name: "frames" });
+		const grp = wireEdgeGroupIn(r, { group: "g", frames, edges: [name, "y"] });
+		const issues: unknown[] = [];
+		grp.issues.subscribe((m) => issues.push(...dataOf(m)));
+		const frame = (cause: number, edges: unknown[]) => ({ group: "g", session: "s", cause, edges });
+		ch.hand(
+			frame(1, [
+				{ edgeId: name, arrays: [[["DATA", enc(1)]]] },
+				{ edgeId: "y", arrays: [[["DATA", enc(2)]]] },
+			]),
+		);
+		ch.hand(frame(2, [{ edgeId: "y", arrays: [[["DATA", enc(3)]]] }]));
+		const late: Wave[] = [];
+		grp.inbound.get(name)!.subscribe((m) => late.push(m));
+		expect(body(late[0])).toEqual([["START"], ["DATA", 1]]);
+		expect(issues).toEqual([]);
+	});
+
+	it.each([
+		"__proto__",
+		"constructor",
+		"x",
+	])("an edge named %s that no frame has carried gives a late subscriber nothing", (name) => {
+		const ch = channel();
+		const r = graph();
+		const frames = frameSource(r, ch.open, { name: "frames" });
+		const grp = wireEdgeGroupIn(r, { group: "g", frames, edges: [name, "y"] });
+		grp.issues.subscribe(() => {});
+		ch.hand({
+			group: "g",
+			session: "s",
+			cause: 1,
+			edges: [{ edgeId: "y", arrays: [[["DATA", enc(2)]]] }],
+		});
+		const late: Wave[] = [];
+		grp.inbound.get(name)!.subscribe((m) => late.push(m));
+		expect(late.flat().map((m) => m[0])).toEqual(["START"]);
 	});
 
 	it("a value that is not bytes is a throw of the outbound node, so its ERROR", () => {

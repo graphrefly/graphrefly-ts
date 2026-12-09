@@ -412,12 +412,19 @@ function refuse(
 	}
 }
 
+// The view is keyed by edge ids, which are the application's: any string, "__proto__" included
+// (R-bridge@2). So it is written as a dictionary without a prototype and read by own key only.
+const ownEdge = (
+	view: Readonly<Record<string, WireEdgeView>>,
+	edgeId: string,
+): WireEdgeView | undefined => (Object.hasOwn(view, edgeId) ? view[edgeId] : undefined);
+
 function viewAfter(
 	frame: WireEdgeCause,
 	known: ReadonlySet<string>,
 	view: Readonly<Record<string, WireEdgeView>>,
 ): Checked {
-	const next: Record<string, WireEdgeView> = { ...view };
+	const next: Record<string, WireEdgeView> = Object.assign(Object.create(null), view);
 	const seen = new Set<string>();
 	const kept: WireEdgeCauseEdge[] = [];
 	const diverged: string[] = [];
@@ -450,11 +457,11 @@ function viewAfter(
 			});
 			ended = isTerminalMessage(wave[wave.length - 1] as Message);
 		}
-		if (next[edgeId]?.terminal != null) {
+		if (ownEdge(next, edgeId)?.terminal != null) {
 			if (!ended) diverged.push(edgeId);
 			continue;
 		}
-		let values = next[edgeId]?.values ?? null;
+		let values = ownEdge(next, edgeId)?.values ?? null;
 		let terminal: Message | null = null;
 		for (const wave of arrays as readonly Wave[]) {
 			// As the kernel applies it (R-wave, R-invalidation): what came before the last INVALIDATE
@@ -491,7 +498,8 @@ function inboundFn(edgeId: string): (ctx: Ctx) => void {
 		const gates = ctx.deps[0].waves.flat().filter((v) => v !== SENTINEL) as WireEdgeGateOutput[];
 		if (ctx.state.get<boolean>() !== true) {
 			ctx.state.set(true);
-			const last = gates.at(-1)?.view[edgeId];
+			const view = gates.at(-1)?.view;
+			const last = view === undefined ? undefined : ownEdge(view, edgeId);
 			if (last !== undefined && (last.values !== null || last.terminal !== null))
 				ctx.down([
 					...(last.values ?? []).map((v) => ["DATA", v] as Message),
