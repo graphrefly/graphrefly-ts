@@ -8,10 +8,13 @@ const fixture = JSON.parse(readFileSync(fixturePath, "utf8"));
 const actual = runRereviewProbes();
 deepStrictEqual(actual, fixture.probeExpected);
 const reasons = runCheckpointReasonProbes();
-// Every reason the fixture gives is compared; one a pinned fixture does not give yet, as a root
-// before graphrefly:D836 lacks unbuiltDependencies, is not.
+// The fixture gives exactly the reasons probed here, unbuiltDependencies (graphrefly:D836)
+// included, and each is compared.
+if (typeof fixture.checkpointReasons?.unbuiltDependencies !== "string")
+	throw new Error("the fixture gives no checkpointReasons.unbuiltDependencies");
+deepStrictEqual(Object.keys(fixture.checkpointReasons).sort(), Object.keys(reasons).sort());
 deepStrictEqual(
-	Object.fromEntries(Object.keys(fixture.checkpointReasons).map((key) => [key, reasons[key]])),
+	reasons,
 	Object.fromEntries(
 		Object.entries(fixture.checkpointReasons).map(([key, reason]) => [
 			key,
