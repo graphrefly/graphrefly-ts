@@ -258,6 +258,14 @@ function outboundNode<TValue, TResult>(
 						if (shouldRetry(policy, attempt)) {
 							const nextAttempt = attempt + 1;
 							const delayMs = nextRetryDelayMs(policy, nextAttempt) ?? 0;
+							// Held before the event goes out, so a lifetime that ends while it is delivered
+							// clears it (R-lifetime@2).
+							const timer = timers.set(() => {
+								state.timers.delete(id);
+								if (!state.active) return;
+								start(value, nextAttempt);
+							}, delayMs);
+							state.timers.set(id, timer);
 							ctx.down([
 								[
 									"DATA",
@@ -270,12 +278,6 @@ function outboundNode<TValue, TResult>(
 									} satisfies OutboundEvent<TValue, TResult>,
 								],
 							]);
-							const timer = timers.set(() => {
-								state.timers.delete(id);
-								if (!state.active) return;
-								start(value, nextAttempt);
-							}, delayMs);
-							state.timers.set(id, timer);
 						} else {
 							ctx.down([
 								[

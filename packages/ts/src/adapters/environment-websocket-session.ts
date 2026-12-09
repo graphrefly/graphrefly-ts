@@ -238,13 +238,7 @@ function webSocketSessionEventNode(
 				if (shouldRetry(policy, attempt)) {
 					const nextAttempt = attempt + 1;
 					const delayMs = nextRetryDelayMs(policy, nextAttempt) ?? 0;
-					emitEvent({
-						kind: "retry",
-						attempt,
-						nextAttempt,
-						delayMs,
-						error: payload,
-					});
+					// Held before the event goes out, so a close made while it is delivered clears it.
 					const timerId = state.seq++;
 					const timer = clock.set(() => {
 						state.timers.delete(timerId);
@@ -252,6 +246,13 @@ function webSocketSessionEventNode(
 						start(nextAttempt);
 					}, delayMs);
 					state.timers.set(timerId, timer);
+					emitEvent({
+						kind: "retry",
+						attempt,
+						nextAttempt,
+						delayMs,
+						error: payload,
+					});
 				} else {
 					emitOutboundRejected(state.pendingOutbound, payload);
 					state.pendingOutbound = [];
