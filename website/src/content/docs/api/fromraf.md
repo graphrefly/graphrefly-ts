@@ -23,7 +23,7 @@ function fromRaf(opts: FromRafOptions = {}): Operator<never, number>
 
 | Parameter | Type | Description |
 |---|---|---|
-| `opts` | `FromRafOptions` | Optional scheduler, fallback timer cadence, visibility document, and strict background parking flag. |
+| `opts` | `FromRafOptions` | Optional fallback timer cadence, visibility document, and strict background parking flag. |
 
 ## Returns
 
