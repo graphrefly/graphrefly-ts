@@ -1041,6 +1041,15 @@ function constructPrepared(
 							`restoreGraph: restore extension '${item.entry.ref}' did not register node '${id}'`,
 						);
 				} else if (item.sugar !== undefined) {
+					// R-checkpoint@4 (graphrefly:D836): a derived is refused over dependencies building it
+					// would not give it, with derived's own reasons (O-derived@2).
+					if (item.sugar === "derived" && deps.length === 0)
+						throw notRestorable(id, "derived: at least one dependency");
+					if (item.sugar === "derived" && new Set(deps).size !== deps.length)
+						throw notRestorable(
+							id,
+							"derived: its dependencies are distinct nodes; one was given twice",
+						);
 					// R-checkpoint: a sugar node gets only its value-level callback from the registry and
 					// is built with the same sugar and gate; a setup from the registry is refused.
 					const build = buildRecipe(item.entry, config, recipeContext(registry, out, id, deps)) as

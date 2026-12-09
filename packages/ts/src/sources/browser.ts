@@ -42,7 +42,12 @@ export interface VisibilityDocumentLike {
 }
 
 export interface FromRafOptions {
-	/** Custom scheduler for tests or host wrappers. Defaults to browser rAF, then a timer fallback. */
+	/**
+	 * Where frames come from, for tests or host wrappers. Defaults to browser rAF, then a timer
+	 * fallback. A frame is the host's display refresh, an event the host gives like the document's
+	 * visibility, not a timer a node waits on, so a scheduler is not the graph's timers; the timed
+	 * fallback is, and runs on them (graphrefly-ts:D223).
+	 */
 	readonly scheduler?: AnimationFrameScheduler;
 	/**
 	 * Timer fallback cadence when requestAnimationFrame is unavailable; the fallback runs on the

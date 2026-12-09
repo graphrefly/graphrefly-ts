@@ -9,7 +9,8 @@
  * of a child process (fromSpawn, runProcess, nodeProcessDriver) is not a timer a node waits on
  * and stays on the host's timers (graphrefly-ts:D219). So does a time limit an executor sets on
  * work outside the graph, such as a close step's bound or a run's own timeout
- * (graphrefly-ts:D221).
+ * (graphrefly-ts:D221). fromRaf's animation frames are the host's display refresh, not a timer,
+ * and a scheduler given to it is where they come from (graphrefly-ts:D223).
  */
 
 /**
