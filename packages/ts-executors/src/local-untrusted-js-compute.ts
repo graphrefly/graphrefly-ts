@@ -660,6 +660,10 @@ export function localUntrustedJsComputeRuntime(
 						cleanup: "failed",
 					});
 		}
+		// Whether closing had begun when the driver answered: a timeout answered before it is held and
+		// written at once when closing begins (graphrefly-ts:D230 (3)); one answered after it is the
+		// close's (graphrefly-ts:D238).
+		const answeredAfterClosing = closing.closing;
 		// A timeout the driver answered is written when the graph's timer fires, or at once when
 		// closing has begun (graphrefly-ts:D230).
 		if (driverOutcome.outcome === "timeout" && record.timeoutPending && !closing.closing)
@@ -672,9 +676,14 @@ export function localUntrustedJsComputeRuntime(
 				code: "local-untrusted-js-compute-timeout",
 				cleanup: driverOutcome.cleanup,
 			});
-		// An accepted cancellation stopped the attempt first: a timeout its driver answers afterwards
-		// ends it canceled, with the driver's cleanup evidence (graphrefly-ts:D199 (1), D236).
-		if (record.cancellationAccepted && driverOutcome.outcome === "timeout")
+		// An accepted cancellation or a close stopped the attempt first: a timeout its driver answers
+		// afterwards ends it canceled, with the driver's cleanup evidence (graphrefly-ts:D199 (1), D236,
+		// D238). One whose graph timer fired first stays a timeout.
+		if (
+			(record.cancellationAccepted || answeredAfterClosing) &&
+			!record.timedOut &&
+			driverOutcome.outcome === "timeout"
+		)
 			driverOutcome = Object.freeze({
 				outcome: "canceled",
 				code: "local-untrusted-js-compute-canceled",

@@ -497,6 +497,44 @@ describe("local-untrusted-js-compute: a timeout answered after an accepted cance
 	});
 });
 
+// The user's word of 2026-12-09, “一并带上”, relayed twice: a close that began first stopped the
+// attempt, so a timeout its driver answers afterwards ends it canceled (graphrefly-ts:D238).
+describe("local-untrusted-js-compute: a timeout answered after closing began (graphrefly-ts:D238)", () => {
+	it("ends the attempt canceled, with the driver's cleanup", async () => {
+		const clock = manualClock();
+		const built = await build({ holdDriver: true, timers: clock.timers });
+		built.lateInput!();
+		await built.driverEntered();
+		const disposing = built.dispose();
+		await settle();
+		built.answerDriverTimeout();
+		await disposing;
+		expect(built.outcomes).toEqual([
+			expect.objectContaining({
+				kind: "canceled",
+				reason: "local-untrusted-js-compute-canceled",
+				metadata: expect.objectContaining({ cleanup: "succeeded" }),
+			}),
+		]);
+		expect(built.statuses.map((status) => status.status)).not.toContain("timeout");
+		expect(clock.running).toBe(0);
+	});
+
+	it("stays a timeout when the graph's timer fired before closing began", async () => {
+		const clock = manualClock();
+		const built = await build({ holdDriver: true, timers: clock.timers });
+		built.lateInput!();
+		await built.driverEntered();
+		clock.advance(1_000);
+		await settle();
+		const disposing = built.dispose();
+		await settle();
+		built.answerDriverTimeout();
+		await disposing;
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
+	});
+});
+
 // Codex's second re-review of 2026-12-09, item 2: the timeout starts when the driver is called
 // (graphrefly-ts:D230 (1)), not before the attempt's digests are checked.
 describe("local-untrusted-js-compute: the attempt's timer starts at its driver call (graphrefly-ts:D230 (1))", () => {
