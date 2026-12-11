@@ -235,6 +235,16 @@ describe("C-61: what the re-review of 2026-12-09 found a restore still built", {
 		expect(locks).toBe(restored.find("p/locks"));
 	});
 
+	it("refuses a restart owner whose restart state is a computed node (re-review 3 item E)", () => {
+		const cp = everyRecipe();
+		const computed = cp.nodes.find((n) => n.id === "map");
+		const copy = JSON.parse(JSON.stringify(cp)) as GraphCheckpoint;
+		copy.nodes = copy.nodes.map((n) =>
+			n.id === "retry/restart" ? { ...JSON.parse(JSON.stringify(computed)), id: n.id } : n,
+		) as never;
+		expect(() => restore(copy)).toThrow(`not restorable: retry: ${UNBUILT_DEPENDENCIES}`);
+	});
+
 	it("refuses a state given a dependency, a collection's own state too, with the shared reason (F3)", () => {
 		refused(everyRecipe(), "b", ["a"]);
 		const g = graph({ timers: manualClock().timers });

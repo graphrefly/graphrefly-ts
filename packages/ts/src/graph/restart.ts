@@ -27,7 +27,7 @@
  */
 import type { Ctx, CtxDep, NodeFn } from "../ctx/types.js";
 import { graphIdOf } from "../node/kernel.js";
-import { type Node, type StateNode, terminalOfNode } from "../node/node.js";
+import { type Node, StateNode, terminalOfNode } from "../node/node.js";
 import { graphNodeIdOf } from "../node/runtime-accessors.js";
 import type { NodeOptions } from "../node/types.js";
 import type { Message } from "../protocol/messages.js";
@@ -391,10 +391,15 @@ export function restartRecipes(): Readonly<Record<string, GraphRecipeFactory<Res
 			validateConfig: ownerConfig,
 			build: (config, ctx) => {
 				// R-checkpoint@4 (graphrefly:D836): an owner is built over its own dependencies, then its
-				// inner and its restart state; a checkpoint that gives it others is refused.
+				// inner and its restart state, a plain state (R-restart@3); a checkpoint that gives it
+				// others is refused.
 				const builtOver = [...config.deps, `${ctx.id}/inner`, `${ctx.id}/restart`];
 				const deps = ctx.host.deps.map((dep) => graphIdOf(dep));
-				if (deps.length !== builtOver.length || deps.some((dep, i) => dep !== builtOver[i]))
+				if (
+					deps.length !== builtOver.length ||
+					deps.some((dep, i) => dep !== builtOver[i]) ||
+					!(ctx.host.deps.at(-1) instanceof StateNode)
+				)
 					throw new Error(CHECKPOINT_REFUSAL.unbuiltDependencies);
 				return restartOwner(ctx.graph, ctx.id, config);
 			},
