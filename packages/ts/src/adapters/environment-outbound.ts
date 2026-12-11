@@ -302,6 +302,11 @@ function outboundNode<TValue, TResult>(
 					}
 					return;
 				}
+				// A lifetime that ended during the call, its mapping included, takes no event.
+				if (!state.active) {
+					if (cancel !== undefined) runCancel(cancel);
+					return;
+				}
 				if (cancel === undefined) {
 					if (!done) {
 						done = true;
@@ -309,11 +314,7 @@ function outboundNode<TValue, TResult>(
 					}
 					return;
 				}
-				if (!done && state.active) {
-					state.cancels.set(id, cancel);
-				} else if (!state.active) {
-					runCancel(cancel);
-				}
+				if (!done) state.cancels.set(id, cancel);
 			};
 			for (const value of ctx.deps[0].waves.flat()) start(value as TValue, 1);
 			const terminal = ctx.deps[0].terminal;
@@ -365,8 +366,10 @@ export function toHttp<T>(
 		graph,
 		source,
 		name,
-		(_ctx, value, callback) => {
+		(ctx, value, callback) => {
 			const request = requestOf(value);
+			// The mapping may end the lifetime: then no driver is called (R-lifetime@2).
+			if (ctx.signal.aborted) return undefined;
 			return environmentOfGraph(graph).httpDriver()?.request(request, callback);
 		},
 		opts,
@@ -399,8 +402,10 @@ export function toProcess<T>(
 		graph,
 		source,
 		name,
-		(_ctx, value, callback) => {
+		(ctx, value, callback) => {
 			const command = commandOf(value);
+			// The mapping may end the lifetime: then no driver is called (R-lifetime@2).
+			if (ctx.signal.aborted) return undefined;
 			return environmentOfGraph(graph).processDriver()?.run(command, callback);
 		},
 		opts,
@@ -435,9 +440,12 @@ export function toWebSocket<T>(
 		graph,
 		source,
 		name,
-		(_ctx, value, callback) => {
+		(ctx, value, callback) => {
+			const message = sendOf(value);
+			// The mapping may end the lifetime: then no driver is called (R-lifetime@2).
+			if (ctx.signal.aborted) return undefined;
 			const driver = environmentOfGraph(graph).webSocketDriver();
-			return driver?.send?.(request, sendOf(value), callback);
+			return driver?.send?.(request, message, callback);
 		},
 		opts,
 	);

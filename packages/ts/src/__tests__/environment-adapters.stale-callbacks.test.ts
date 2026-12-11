@@ -5,7 +5,7 @@
  * for the session that follows (R-lifetime@2).
  */
 import { describe, expect, it } from "vitest";
-import { toHttp, webSocketSession } from "../adapters/index.js";
+import { toHttp, toProcess, toWebSocket, webSocketSession } from "../adapters/index.js";
 import {
 	EnvironmentDrivers,
 	type HttpResponse,
@@ -201,6 +201,67 @@ describe("an outbound adapter's retry does not call its driver for an ended life
 		expect(stop).toBeUndefined();
 		expect(calls).toHaveLength(1);
 	});
+});
+
+// Codex's third re-review of 2026-12-09, item C: a mapping that ends the lifetime makes no driver call.
+describe("an outbound adapter calls no driver once its mapping ended the lifetime (re-review 3 item C)", () => {
+	type Reply = { ok: false; error: unknown };
+	/** Runs one adapter: its first call fails, and its mapping ends the lifetime on the retry. */
+	const run = (adapter: "http" | "process" | "websocket"): { calls: number; stopped: boolean } => {
+		const replies: Array<(result: Reply) => void> = [];
+		const record = (callback: (result: Reply) => void) => {
+			replies.push(callback);
+			return () => {};
+		};
+		const environment = new EnvironmentDrivers({
+			http: { request: (_request: unknown, callback: (result: Reply) => void) => record(callback) },
+			process: { run: (_command: unknown, callback: (result: Reply) => void) => record(callback) },
+			websocket: {
+				connect: (): never => {
+					throw new Error("not used");
+				},
+				send: (_request: unknown, _message: unknown, callback: (result: Reply) => void) =>
+					record(callback),
+			},
+		} as never);
+		const clock = manualClock();
+		const g = graph({ timers: clock.timers, environment });
+		const source = g.node<string>([], null, { name: "source" });
+		let stop: (() => void) | undefined;
+		let mapped = 0;
+		// The second mapping, the retry's, makes the last subscriber leave and still gives its value.
+		const map = <T>(value: T): T => {
+			mapped += 1;
+			if (mapped === 2) {
+				stop?.();
+				stop = undefined;
+			}
+			return value;
+		};
+		const opts = { name: "egress", retry: retryPolicy(2, { kind: "constant", delayMs: 10 }) };
+		const bundle =
+			adapter === "http"
+				? toHttp(g, source, (value) => map({ method: "POST", url: "/events", body: value }), opts)
+				: adapter === "process"
+					? toProcess(g, source, (value) => map({ command: "echo", args: [value] }), opts)
+					: toWebSocket(
+							g,
+							source,
+							{ url: "ws://example.test" },
+							(value) => map({ data: value }),
+							opts,
+						);
+		stop = bundle.events.subscribe(() => {});
+		source.set("alpha");
+		replies[0]?.({ ok: false, error: "down" });
+		clock.advance(10);
+		return { calls: replies.length, stopped: stop === undefined };
+	};
+
+	for (const adapter of ["http", "process", "websocket"] as const)
+		it(`${adapter}: a mapping that makes the last subscriber leave on a retry calls no driver`, () => {
+			expect(run(adapter)).toEqual({ calls: 1, stopped: true });
+		});
 });
 
 /** A sent message's text. */
