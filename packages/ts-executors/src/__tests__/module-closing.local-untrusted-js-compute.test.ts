@@ -59,6 +59,13 @@ interface ComputeBuilt extends Built {
 	driverEntered(): Promise<void>;
 	/** Sends the attempt's exact user cancellation; returns the acknowledgement's state. */
 	cancel(): Promise<string | undefined>;
+	/** Answers the held driver call with a failure. */
+	answerDriverFailed(): void;
+	/**
+	 * Resolves when the module first reads the driver's next answer, as it checks it. A test that
+	 * awaits it acts after the check and before the module goes on with the answer.
+	 */
+	answerRead(): Promise<void>;
 }
 
 async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
@@ -70,6 +77,30 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 	type How = "succeed" | "fail" | "throw" | "timeout" | "on-abort";
 	let answerDriver: ((how: How) => void) | undefined;
 	const execute = successfulDriver().execute;
+	// The driver's answer tells the test when the module first reads it (answerRead). A promise's
+	// resolution reads `then` before the module does, so that read is not counted.
+	let markAnswerRead: (() => void) | undefined;
+	const watched = <T extends object>(answer: T): T => {
+		const read = () => {
+			const mark = markAnswerRead;
+			markAnswerRead = undefined;
+			mark?.();
+		};
+		return new Proxy(answer, {
+			get(target, key, receiver) {
+				if (key !== "then") read();
+				return Reflect.get(target, key, receiver);
+			},
+			ownKeys(target) {
+				read();
+				return Reflect.ownKeys(target);
+			},
+			getOwnPropertyDescriptor(target, key) {
+				if (key !== "then") read();
+				return Reflect.getOwnPropertyDescriptor(target, key);
+			},
+		});
+	};
 	// The attempt hashes its bundle and input (crypto.subtle, on the thread pool) before its driver
 	// call, so the harness waits for the call itself, not for a count of turns: under load the
 	// hashing outlasts any fixed count.
@@ -91,37 +122,40 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 	const driver: LocalUntrustedJsComputeDriver = {
 		...successfulDriver(),
 		async execute(...args) {
-			calls.push("driver.execute");
-			markDriverEntered();
-			if (holdDriver) {
-				const how = await new Promise<How>((resolve) => {
-					answerDriver = resolve;
-				});
-				if (how === "on-abort") {
-					const [context] = args;
-					if (!context.signal.aborted)
-						await new Promise((resolve) =>
-							context.signal.addEventListener("abort", resolve, { once: true }),
-						);
-					return {
-						outcome: "canceled",
-						code: "local-untrusted-js-compute-canceled",
-						cleanup: "succeeded",
-					};
-				}
-				if (how === "timeout")
-					return {
-						outcome: "timeout",
-						code: "local-untrusted-js-compute-timeout",
-						cleanup: "succeeded",
-					};
-				if (how === "throw")
-					throw Object.assign(new Error("runner lost"), { name: "RunnerLostError" });
-				if (how === "fail")
-					return { outcome: "failed", code: "runner-crashed", cleanup: "succeeded" } as never;
-			}
-			return execute(...args);
+			return watched(await held(...args));
 		},
+	};
+	const held: LocalUntrustedJsComputeDriver["execute"] = async (...args) => {
+		calls.push("driver.execute");
+		markDriverEntered();
+		if (holdDriver) {
+			const how = await new Promise<How>((resolve) => {
+				answerDriver = resolve;
+			});
+			if (how === "on-abort") {
+				const [context] = args;
+				if (!context.signal.aborted)
+					await new Promise((resolve) =>
+						context.signal.addEventListener("abort", resolve, { once: true }),
+					);
+				return {
+					outcome: "canceled",
+					code: "local-untrusted-js-compute-canceled",
+					cleanup: "succeeded",
+				};
+			}
+			if (how === "timeout")
+				return {
+					outcome: "timeout",
+					code: "local-untrusted-js-compute-timeout",
+					cleanup: "succeeded",
+				};
+			if (how === "throw")
+				throw Object.assign(new Error("runner lost"), { name: "RunnerLostError" });
+			if (how === "fail")
+				return { outcome: "failed", code: "runner-crashed", cleanup: "succeeded" } as never;
+		}
+		return execute(...args);
 	};
 	const inputs = g.node<ToolProviderAdapterInput<LocalUntrustedJsComputeArguments>>([], null, {
 		name: "inputs",
@@ -179,6 +213,11 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 		answerDriver: () => answerDriver?.("succeed"),
 		answerDriverTimeout: () => answerDriver?.("timeout"),
 		answerDriverOnAbort: () => answerDriver?.("on-abort"),
+		answerDriverFailed: () => answerDriver?.("fail"),
+		answerRead: () =>
+			new Promise<void>((resolve) => {
+				markAnswerRead = resolve;
+			}),
 		driverEntered,
 		async cancel() {
 			cancellationAdmissions.set({
@@ -532,6 +571,104 @@ describe("local-untrusted-js-compute: a timeout answered after closing began (gr
 		built.answerDriverTimeout();
 		await disposing;
 		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
+	});
+});
+
+// Codex's third re-review of 2026-12-09, item A: an answer that passed its check is fixed at once.
+// Each test acts right after the module reads the answer and before it goes on with it.
+describe("local-untrusted-js-compute: an answer is fixed once it is checked (graphrefly-ts:D199 (1), D230, D238)", () => {
+	it("a timeout answered before closing began is written as a timeout", async () => {
+		const clock = manualClock();
+		const built = await build({ holdDriver: true, timers: clock.timers });
+		built.lateInput!();
+		await built.driverEntered();
+		const read = built.answerRead();
+		built.answerDriverTimeout();
+		await read;
+		await built.dispose();
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
+		expect(clock.running).toBe(0);
+	});
+
+	it("a held timeout takes no cancellation, and is written when the graph's timer fires", async () => {
+		const clock = manualClock();
+		const built = await build({ holdDriver: true, timers: clock.timers });
+		built.lateInput!();
+		await built.driverEntered();
+		const read = built.answerRead();
+		built.answerDriverTimeout();
+		await read;
+		const canceling = built.cancel();
+		expect(await canceling).toBe("rejected");
+		expect(built.outcomes).toEqual([]);
+		clock.advance(1_000);
+		await settle();
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
+		expect(clock.running).toBe(0);
+		await built.dispose();
+	});
+
+	it("a result answered before the graph's timer fires is kept", async () => {
+		const clock = manualClock();
+		const built = await build({ holdDriver: true, timers: clock.timers });
+		built.lateInput!();
+		await built.driverEntered();
+		const read = built.answerRead();
+		built.answerDriver();
+		await read;
+		clock.advance(1_000);
+		await settle();
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "result" })]);
+		expect(clock.running).toBe(0);
+		await built.dispose();
+	});
+
+	it("a failure answered before closing began is kept", async () => {
+		const clock = manualClock();
+		const built = await build({ holdDriver: true, timers: clock.timers });
+		built.lateInput!();
+		await built.driverEntered();
+		const read = built.answerRead();
+		built.answerDriverFailed();
+		await read;
+		await built.dispose();
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "failure" })]);
+	});
+});
+
+// The user's word of 2026-12-09, “转告开工”, relayed twice: after an accepted user cancellation a
+// failure the driver answers ends the attempt canceled, and a result stays a result
+// (graphrefly-ts:D240).
+describe("local-untrusted-js-compute: an answer after an accepted cancellation (graphrefly-ts:D240)", () => {
+	it("a failure ends the attempt canceled, with the driver's cleanup", async () => {
+		const clock = manualClock();
+		const built = await build({ holdDriver: true, timers: clock.timers });
+		built.lateInput!();
+		await built.driverEntered();
+		expect(await built.cancel()).toBe("accepted");
+		built.answerDriverFailed();
+		await settle();
+		expect(built.outcomes).toEqual([
+			expect.objectContaining({
+				kind: "canceled",
+				reason: "local-untrusted-js-compute-canceled",
+				metadata: expect.objectContaining({ cleanup: "succeeded" }),
+			}),
+		]);
+		expect(clock.running).toBe(0);
+		await built.dispose();
+	});
+
+	it("a result stays a result", async () => {
+		const clock = manualClock();
+		const built = await build({ holdDriver: true, timers: clock.timers });
+		built.lateInput!();
+		await built.driverEntered();
+		expect(await built.cancel()).toBe("accepted");
+		built.answerDriver();
+		await settle();
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "result" })]);
+		await built.dispose();
 	});
 });
 

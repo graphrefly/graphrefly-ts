@@ -355,8 +355,6 @@ interface LocalUntrustedJsComputeActiveAttempt {
 	readonly abortController: AbortController;
 	readonly startedAtMs: number;
 	cancelled: boolean;
-	/** A user cancellation was accepted: it stopped the attempt first (graphrefly-ts:D236). */
-	cancellationAccepted: boolean;
 	settled: boolean;
 	/** The attempt's timeout on the graph's timers, set when its driver is called. */
 	timeout?: unknown;
@@ -364,6 +362,8 @@ interface LocalUntrustedJsComputeActiveAttempt {
 	timeoutPending: boolean;
 	/** The graph's timer fired: the attempt ends as a timeout. */
 	timedOut: boolean;
+	/** The driver answered a timeout first: it is held, and takes no cancellation (D230 (3), (5)). */
+	timeoutHeld: boolean;
 	/** Releases a timeout the driver answered, held until the graph's timer fires. */
 	releaseHeldTimeout?: () => void;
 }
@@ -599,6 +599,8 @@ export function localUntrustedJsComputeRuntime(
 		let driverCalled = false;
 		// The kind of the error the attempt's driver work threw, when it threw (graphrefly-ts:D201 (2)).
 		let thrownErrorType: string | undefined;
+		// Whether a close or an accepted cancellation stopped the attempt before its driver answered.
+		let stoppedFirst = false;
 		try {
 			emitLifecycle(record, "loading-material");
 			const material = await opts.loadMaterial(
@@ -634,18 +636,29 @@ export function localUntrustedJsComputeRuntime(
 					signal: record.abortController.signal,
 					now,
 				},
-				() => {
-					driverCalled = true;
-					// The attempt's timeout runs on the graph's timers from its driver call
-					// (graphrefly-ts:D230 (1)): when it fires the attempt is aborted and ends as a
-					// timeout. The driver's own deadline only stops the work.
-					record.timeoutPending = true;
-					record.timeout = timers.set(() => {
-						record.timeoutPending = false;
-						record.timedOut = true;
-						record.abortController.abort();
-						record.releaseHeldTimeout?.();
-					}, record.manifest.executionTimeoutMs);
+				{
+					beforeDriverCall: () => {
+						driverCalled = true;
+						// The attempt's timeout runs on the graph's timers from its driver call
+						// (graphrefly-ts:D230 (1)): when it fires the attempt is aborted and ends as a
+						// timeout. The driver's own deadline only stops the work.
+						record.timeoutPending = true;
+						record.timeout = timers.set(() => {
+							record.timeoutPending = false;
+							record.timedOut = true;
+							record.abortController.abort();
+							record.releaseHeldTimeout?.();
+						}, record.manifest.executionTimeoutMs);
+					},
+					// The answer passed its check: what the attempt ends with is fixed now, not when this
+					// function goes on with it (graphrefly-ts:D199 (1), D230, D238). Another answer clears
+					// the timer; a timeout answered first is held and takes no cancellation.
+					onAnswer: (answer) => {
+						stoppedFirst = record.cancelled;
+						if (answer.outcome === "timeout" && record.timeoutPending && !record.cancelled)
+							record.timeoutHeld = true;
+						else clearAttemptTimer(record);
+					},
 				},
 			);
 		} catch (error: unknown) {
@@ -660,10 +673,6 @@ export function localUntrustedJsComputeRuntime(
 						cleanup: "failed",
 					});
 		}
-		// Whether closing had begun when the driver answered: a timeout answered before it is held and
-		// written at once when closing begins (graphrefly-ts:D230 (3)); one answered after it is the
-		// close's (graphrefly-ts:D238).
-		const answeredAfterClosing = closing.closing;
 		// A timeout the driver answered is written when the graph's timer fires, or at once when
 		// closing has begun (graphrefly-ts:D230).
 		if (driverOutcome.outcome === "timeout" && record.timeoutPending && !closing.closing)
@@ -679,11 +688,7 @@ export function localUntrustedJsComputeRuntime(
 		// An accepted cancellation or a close stopped the attempt first: a timeout its driver answers
 		// afterwards ends it canceled, with the driver's cleanup evidence (graphrefly-ts:D199 (1), D236,
 		// D238). One whose graph timer fired first stays a timeout.
-		if (
-			(record.cancellationAccepted || answeredAfterClosing) &&
-			!record.timedOut &&
-			driverOutcome.outcome === "timeout"
-		)
+		if (stoppedFirst && !record.timedOut && driverOutcome.outcome === "timeout")
 			driverOutcome = Object.freeze({
 				outcome: "canceled",
 				code: "local-untrusted-js-compute-canceled",
@@ -695,11 +700,11 @@ export function localUntrustedJsComputeRuntime(
 			return;
 		}
 		// Open or closing, an attempt ends with what its driver answered (graphrefly-ts:D199 (1)): its
-		// result or timeout; once the close has aborted it, a failure is the abort's and ends it
-		// canceled, with the cleanup evidence the driver gave. A canceled record made from a thrown
-		// error or a failed answer names its kind: the error's name, or the answer's code
-		// (graphrefly-ts:D201 (2)).
-		if (closing.closing && driverOutcome.outcome === "failed") {
+		// result or timeout; once the close or an accepted cancellation has aborted it, a failure is
+		// the abort's and ends it canceled, with the cleanup evidence the driver gave
+		// (graphrefly-ts:D240). A canceled record made from a thrown error or a failed answer names
+		// its kind: the error's name, or the answer's code (graphrefly-ts:D201 (2)).
+		if (stoppedFirst && driverOutcome.outcome === "failed") {
 			settle(
 				record,
 				Object.freeze({
@@ -977,7 +982,7 @@ export function localUntrustedJsComputeRuntime(
 								settled: false,
 								timeoutPending: false,
 								timedOut: false,
-								cancellationAccepted: false,
+								timeoutHeld: false,
 							};
 							active.set(key, record);
 							emitLifecycle(record, "admitted");
@@ -1052,7 +1057,7 @@ export function localUntrustedJsComputeRuntime(
 						record.settled ||
 						record.cancelled ||
 						record.timedOut ||
-						record.releaseHeldTimeout !== undefined ||
+						record.timeoutHeld ||
 						consumedCancellationAdmissions.has(admission.admissionId) ||
 						!cancellationMatchesLocalAttempt(admission, record)
 					) {
@@ -1060,7 +1065,6 @@ export function localUntrustedJsComputeRuntime(
 						continue;
 					}
 					record.cancelled = true;
-					record.cancellationAccepted = true;
 					consumedCancellationAdmissions.add(admission.admissionId);
 					clearAttemptTimer(record);
 					record.abortController.abort();
@@ -1108,13 +1112,19 @@ export function localUntrustedJsComputeRuntime(
 export async function runLocalUntrustedJsComputeAttempt(
 	opts: RunLocalUntrustedJsComputeAttemptOptions,
 ): Promise<LocalUntrustedJsComputeDriverOutcome> {
-	return runAttempt(opts, () => {});
+	return runAttempt(opts, { beforeDriverCall: () => {}, onAnswer: () => {} });
 }
 
-/** Checks one attempt, then calls its driver; beforeDriverCall runs right before that call. */
+/**
+ * Checks one attempt, then calls its driver. beforeDriverCall runs right before that call, onAnswer
+ * as soon as the driver's answer passed its check.
+ */
 async function runAttempt(
 	opts: RunLocalUntrustedJsComputeAttemptOptions,
-	beforeDriverCall: () => void,
+	hooks: {
+		readonly beforeDriverCall: () => void;
+		readonly onAnswer: (answer: LocalUntrustedJsComputeDriverOutcome) => void;
+	},
 ): Promise<LocalUntrustedJsComputeDriverOutcome> {
 	const manifest = localUntrustedJsComputeManifest(opts.manifest);
 	const readiness = localUntrustedJsComputeReadiness(
@@ -1148,7 +1158,7 @@ async function runAttempt(
 			code: "local-untrusted-js-compute-canceled-before-allocation",
 			cleanup: "succeeded",
 		});
-	beforeDriverCall();
+	hooks.beforeDriverCall();
 	const outcome = await opts.driver.execute(
 		Object.freeze({
 			runId: args.runId,
@@ -1166,12 +1176,14 @@ async function runAttempt(
 		}),
 		manifest,
 	);
-	return localUntrustedJsComputeDriverOutcome(
+	const answer = localUntrustedJsComputeDriverOutcome(
 		outcome,
 		args,
 		manifest,
 		opts.runAdmission.admissionId,
 	);
+	hooks.onAnswer(answer);
+	return answer;
 }
 
 export function localUntrustedJsComputeManifest(
