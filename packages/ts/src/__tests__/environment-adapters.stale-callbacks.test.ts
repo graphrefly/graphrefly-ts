@@ -202,3 +202,201 @@ describe("an outbound adapter's retry does not call its driver for an ended life
 		expect(calls).toHaveLength(1);
 	});
 });
+
+/** A sent message's text. */
+const text = (message: unknown) => String((message as { data?: unknown }).data ?? message);
+
+/**
+ * A WebSocket driver that logs each driver call by connection, and whose sends answer when the test
+ * says. With openAt, connections from that index open inside connectSession.
+ */
+function loggedSession(opts: { readonly maxAttempts?: number; readonly openAt?: number } = {}) {
+	const log: string[] = [];
+	const connections: FakeConnection[] = [];
+	const sends: ((result: { ok: true } | { ok: false; error: unknown }) => void)[] = [];
+	const websocket = {
+		connect: (): never => {
+			throw new Error("webSocketSession does not call connect");
+		},
+		connectSession(_request: WebSocketRequest, callback: (event: WebSocketDriverEvent) => void) {
+			const index = connections.length + 1;
+			const connection: FakeConnection = { emit: callback, canceled: false };
+			connections.push(connection);
+			log.push(`connect${index}`);
+			if (opts.openAt !== undefined && index >= opts.openAt)
+				callback({ kind: "event", event: { kind: "open" } });
+			return {
+				send(
+					message: unknown,
+					done: (result: { ok: true } | { ok: false; error: unknown }) => void,
+				) {
+					log.push(`send${index}:${text(message)}`);
+					sends.push(done);
+					return () => log.push(`cancelSend${index}`);
+				},
+				close() {
+					log.push(`close${index}`);
+				},
+				cancel() {
+					connection.canceled = true;
+					log.push(`cancel${index}`);
+				},
+			} satisfies WebSocketSessionHandle;
+		},
+	};
+	const clock = manualClock();
+	const g = graph({ timers: clock.timers, environment: new EnvironmentDrivers({ websocket }) });
+	const bundle = webSocketSession(
+		g,
+		{ url: "ws://example.test/socket" },
+		{
+			name: "session",
+			retry: retryPolicy(opts.maxAttempts ?? 3, { kind: "constant", delayMs: 10 }),
+			sendPolicy: { kind: "buffer", maxPending: 5 },
+		},
+	);
+	const outbound: string[] = [];
+	/** Subscribes to the outbound facts; react runs on each one. */
+	const watchOutbound = (react: (fact: { kind: string; message: unknown }) => void = () => {}) =>
+		bundle.outbound.subscribe((wave) => {
+			for (const m of wave) {
+				if (m[0] !== "DATA") continue;
+				const fact = m[1] as { kind: string; message: unknown };
+				outbound.push(`${fact.kind}:${text(fact.message)}`);
+				react(fact);
+			}
+		});
+	return { bundle, clock, connections, log, outbound, sends, watchOutbound };
+}
+
+// Codex's third re-review of 2026-12-09, item B: a closed connection gets no send, its queue does not
+// reach the next connection, and its notices do not touch the next session (R-lifetime@2).
+describe("a WebSocket session's old sends stay with their connection (re-review 3 item B)", () => {
+	it("a close and a start inside a flushed send's sending notice send nothing on either connection", () => {
+		const s = loggedSession({ openAt: 2 });
+		let once = false;
+		const stop = s.watchOutbound((fact) => {
+			if (fact.kind === "sending" && !once) {
+				once = true;
+				s.bundle.close();
+				s.bundle.start();
+			}
+		});
+		s.bundle.start();
+		s.bundle.send("first");
+		s.bundle.send("second");
+		s.connections[0]?.emit({ kind: "event", event: { kind: "open" } });
+		expect(s.log.filter((entry) => entry.startsWith("send"))).toEqual([]);
+		expect(s.outbound).toEqual([
+			"queued:first",
+			"queued:second",
+			"sending:first",
+			"canceled:first",
+			"canceled:second",
+		]);
+		stop();
+	});
+
+	it("a close inside that sending notice sends nothing", () => {
+		const s = loggedSession();
+		const stop = s.watchOutbound((fact) => {
+			if (fact.kind === "sending") s.bundle.close();
+		});
+		s.bundle.start();
+		s.bundle.send("first");
+		s.bundle.send("second");
+		s.connections[0]?.emit({ kind: "event", event: { kind: "open" } });
+		expect(s.log.filter((entry) => entry.startsWith("send"))).toEqual([]);
+		expect(s.outbound).toEqual([
+			"queued:first",
+			"queued:second",
+			"sending:first",
+			"canceled:first",
+			"canceled:second",
+		]);
+		stop();
+	});
+
+	it("the last subscriber leaving inside that sending notice sends nothing", () => {
+		const s = loggedSession();
+		let stop: (() => void) | undefined;
+		stop = s.watchOutbound((fact) => {
+			if (fact.kind === "sending") {
+				stop?.();
+				stop = undefined;
+			}
+		});
+		s.bundle.start();
+		s.bundle.send("first");
+		s.connections[0]?.emit({ kind: "event", event: { kind: "open" } });
+		expect(stop).toBeUndefined();
+		expect(s.log).toEqual(["connect1", "cancel1"]);
+	});
+
+	it("a close, a start and a send inside an exhausted queue's rejected notice keep the new send", () => {
+		const s = loggedSession({ maxAttempts: 1 });
+		let once = false;
+		const stop = s.watchOutbound((fact) => {
+			if (fact.kind === "rejected" && !once) {
+				once = true;
+				s.bundle.close();
+				s.bundle.start();
+				s.bundle.send("new");
+			}
+		});
+		s.bundle.start();
+		s.bundle.send("first");
+		s.connections[0]?.emit({ kind: "error", error: "boom" });
+		s.connections[1]?.emit({ kind: "event", event: { kind: "open" } });
+		expect(s.outbound).toEqual(["queued:first", "rejected:first", "queued:new", "sending:new"]);
+		expect(s.log.filter((entry) => entry.startsWith("send"))).toEqual(["send2:new"]);
+		stop();
+	});
+
+	it("a close and a start inside a failed send's rejected notice leave the new session connecting", () => {
+		const s = loggedSession();
+		let once = false;
+		const stopOutbound = s.watchOutbound((fact) => {
+			if (fact.kind === "rejected" && !once) {
+				once = true;
+				s.bundle.close();
+				s.bundle.start();
+			}
+		});
+		const states: string[] = [];
+		const stopStatus = s.bundle.status.subscribe((wave) => {
+			for (const m of wave) if (m[0] === "DATA") states.push((m[1] as { state: string }).state);
+		});
+		s.bundle.start();
+		s.connections[0]?.emit({ kind: "event", event: { kind: "open" } });
+		s.bundle.send("first");
+		s.sends[0]?.({ ok: false, error: "send failed" });
+		expect(states.at(-1)).toBe("connecting");
+		expect(states).not.toContain("errored");
+		stopOutbound();
+		stopStatus();
+	});
+
+	it("a close and a start inside a send's sent notice tell the new session of no sent message", () => {
+		const s = loggedSession();
+		let once = false;
+		const stopOutbound = s.watchOutbound((fact) => {
+			if (fact.kind === "sent" && !once) {
+				once = true;
+				s.bundle.close();
+				s.bundle.start();
+			}
+		});
+		const lifecycle: string[] = [];
+		const stopLifecycle = s.bundle.lifecycle.subscribe((wave) => {
+			for (const m of wave) if (m[0] === "DATA") lifecycle.push((m[1] as { kind: string }).kind);
+		});
+		s.bundle.start();
+		s.connections[0]?.emit({ kind: "event", event: { kind: "open" } });
+		s.bundle.send("first");
+		s.sends[0]?.({ ok: true });
+		expect(lifecycle).toEqual(["starting", "open", "closing", "closed", "starting"]);
+		stopOutbound();
+		stopLifecycle();
+	});
+});

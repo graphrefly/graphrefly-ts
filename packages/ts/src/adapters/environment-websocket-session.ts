@@ -263,8 +263,11 @@ function webSocketSessionEventNode(
 						error: payload,
 					});
 				} else {
-					emitOutboundRejected(state.pendingOutbound, payload);
+					// The queue is taken before its notices, so a start or a send made in one stays the
+					// next session's.
+					const pending = state.pendingOutbound;
 					state.pendingOutbound = [];
+					emitOutboundRejected(pending, payload);
 					if (!state.active || state.generation !== generation) return;
 					emitEvent({ kind: "exhausted", attempt, error: payload });
 				}
@@ -307,7 +310,7 @@ function webSocketSessionEventNode(
 								state.connected = true;
 								emitEvent({ kind: "open", attempt });
 								if (!live()) return;
-								flushPending();
+								flushPending(generation);
 							} else if (ws.kind === "text" || ws.kind === "binary") {
 								emitEvent({
 									kind: "message",
@@ -354,6 +357,11 @@ function webSocketSessionEventNode(
 				}
 			};
 
+			// A send belongs to the connection it was made on: a start, a close or the end of the lifetime
+			// made inside one of its notices ends what it still had to do (R-lifetime@2).
+			const sameConnection = (generation: number, session: WebSocketSessionHandle) =>
+				state.active && state.generation === generation && state.currentSession === session;
+
 			function sendNow(item: PendingWebSocketOutbound): void {
 				if (!state.connected) {
 					emitOutbound({
@@ -382,9 +390,13 @@ function webSocketSessionEventNode(
 					});
 					return;
 				}
+				const generation = state.generation;
 				const sendId = state.seq++;
 				state.liveSends.set(sendId, item);
 				emitOutbound({ kind: "sending", seq: item.seq, message: item.message });
+				// A close made in that notice canceled the send; one made by the end of the lifetime
+				// leaves it to the lifetime's cleanup.
+				if (!sameConnection(generation, session) || !state.liveSends.has(sendId)) return;
 				let done = false;
 				let cancel: DriverCancel | undefined;
 				try {
@@ -395,6 +407,7 @@ function webSocketSessionEventNode(
 						state.sendCancels.delete(sendId);
 						if (result.ok) {
 							emitOutbound({ kind: "sent", seq: item.seq, message: item.message });
+							if (!sameConnection(generation, session)) return;
 							emitEvent({ kind: "sent", message: item.message });
 						} else {
 							const payload = errorPayload(result.error);
@@ -404,6 +417,7 @@ function webSocketSessionEventNode(
 								message: item.message,
 								error: payload,
 							});
+							if (!sameConnection(generation, session)) return;
 							emitEvent({
 								kind: "error",
 								error: payload,
@@ -427,13 +441,21 @@ function webSocketSessionEventNode(
 				} else if (cancel !== undefined && !state.active) runCancel(cancel);
 			}
 
-			function flushPending(): void {
+			// The queue is the connection's that opened: what a start, a close or the end of the lifetime
+			// made during its sends leaves unsent is canceled, not sent on the next connection.
+			function flushPending(generation: number): void {
 				const pending = state.pendingOutbound;
 				state.pendingOutbound = [];
+				const session = state.currentSession;
 				for (let index = 0; index < pending.length; index++) {
 					const item = pending[index];
-					if (!state.connected || state.currentSession === undefined) {
-						emitOutboundCanceled(pending.slice(index), `${name}: session closed`);
+					if (
+						!state.connected ||
+						session === undefined ||
+						state.generation !== generation ||
+						state.currentSession !== session
+					) {
+						if (state.active) emitOutboundCanceled(pending.slice(index), `${name}: session closed`);
 						return;
 					}
 					sendNow(item);
