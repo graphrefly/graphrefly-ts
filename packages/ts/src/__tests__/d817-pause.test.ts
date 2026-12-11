@@ -510,3 +510,17 @@ describe("R-pause@2: the module's shape", () => {
 		).toEqual([RESOLVED, RESOLVED]);
 	});
 });
+
+// Codex's third re-review of 2026-12-09, item G: pausableOf gives a handle only over a pausable whose
+// second dependency is a state; over another node it throws and writes nothing.
+describe("pausableOf over a node that is not a pausable (re-review 3 item G)", () => {
+	it("throws and leaves the node's inputs as they were", () => {
+		const g = graph();
+		const a = g.state(1, { name: "a" });
+		const b = g.state<readonly string[]>(["user"], { name: "b" });
+		const other = g.derived([a, b], (x: number, y: readonly string[]) => [x, y], { name: "other" });
+		expect(() => pausableOf(g, other as Node<unknown>).pause("one")).toThrow(RangeError);
+		expect(b.cache).toEqual(["user"]);
+		expect(() => pausableOf(g, a as Node<unknown>)).toThrow(RangeError);
+	});
+});

@@ -141,10 +141,20 @@ export function pausable<T>(
 	return { node, ...control };
 }
 
-/** The handle of a pausable a restore built: its lock state is its second declared dependency. */
+/**
+ * The handle of a pausable a restore built: its lock state is its second declared dependency. Over a
+ * node that is not a pausable, or whose second dependency is not a state, it throws and writes
+ * nothing.
+ */
 export function pausableOf<T>(graph: Graph, node: Node<T>): Pausable<T> {
-	const locks = graph.definition(node).deps[1] as unknown as StateNode<readonly string[]>;
-	return { node, ...pauseControl(locks, node.name ?? "pausable") };
+	const definition = graph.definition(node);
+	const locks = definition.deps[1];
+	if (definition.fn !== pausableFn || definition.deps.length !== 2 || !(locks instanceof StateNode))
+		throw new RangeError(`pausableOf: ${node.name ?? "node"} is not a pausable over a lock state`);
+	return {
+		node,
+		...pauseControl(locks as StateNode<readonly string[]>, node.name ?? "pausable"),
+	};
 }
 
 /** The restore registry entry of the pausable. */
