@@ -10,6 +10,7 @@ import {
 	buffer,
 	bufferCount,
 	bufferTime,
+	type Ctx,
 	catchError,
 	concat,
 	concatMap,
@@ -329,5 +330,143 @@ describe("C-61: what the re-review of 2026-12-09 found a restore still built", {
 			refused(cp, slot, ["a", "b"]);
 			refused(cp, slot, ["b", "b"]);
 		}
+	});
+});
+
+// The follow-up to Codex's fourth re-review, 2026-12-12: an operator that keeps its inner in a slot
+// of its own rewires to it, and a slot is a computed node (R-node@4). A live operator saves it as a
+// dependency of its lifetime, so one whose record is a state's is refused, naming the operator.
+describe("C-61: a live operator whose inner slot is a state is not restored", {
+	timeout: 60_000,
+}, () => {
+	const named = define("c61.named", (name: string) => current?.find(name) as Node<unknown>, {
+		registry,
+	});
+	const double = define("c61.double", (v: number) => v * 2, { registry });
+	const operators = {
+		switchMap: () => switchMap(follow),
+		mergeMap: () => mergeMap(follow),
+		concatMap: () => concatMap(follow),
+		exhaustMap: () => exhaustMap(follow),
+		catchError: () => catchError(recover),
+	};
+	type Name = keyof typeof operators;
+	const names = Object.keys(operators) as Name[];
+	const saved = (g: Graph) => JSON.parse(JSON.stringify(g.checkpoint())) as GraphCheckpoint;
+
+	/** `s` over a, its slot following b: active at the capture, or released before it. */
+	function withSlot(name: Name, live: boolean): GraphCheckpoint {
+		const g = graph({ timers: manualClock().timers });
+		current = g;
+		const a = g.state(1, { name: "a" });
+		g.state(2, { name: "b" });
+		g.initNode(map(double), [g.state(3, { name: "c" })], { name: "twice" });
+		const s = g.initNode(operators[name]() as never, [a], { name: "s" }) as Node<unknown>;
+		const stop = s.subscribe(() => {});
+		if (name === "catchError") a.error("boom");
+		if (!live) stop();
+		return saved(g);
+	}
+	function slotAs(cp: GraphCheckpoint, node: string, slot = "s/inner"): GraphCheckpoint {
+		const copy = JSON.parse(JSON.stringify(cp)) as GraphCheckpoint;
+		const record = copy.nodes.find((n) => n.id === node);
+		copy.nodes = copy.nodes.map((n) =>
+			n.id === slot ? { ...JSON.parse(JSON.stringify(record)), id: slot, name: slot } : n,
+		) as never;
+		return copy;
+	}
+	const refusal = `not restorable: s: ${UNBUILT_DEPENDENCIES}`;
+
+	it.each(names)("refuses a live %s whose slot is a state, once restored too", (name) => {
+		const cp = withSlot(name, true);
+		for (const checkpoint of [cp, saved(restore(cp))])
+			expect(() => restore(slotAs(checkpoint, "b"))).toThrow(refusal);
+	});
+
+	it.each(
+		names,
+	)("restores a %s over its own slot, live and cold, and live over another computed node", (name) => {
+		const live = withSlot(name, true);
+		for (const [cp, over, sent] of [
+			[live, "b", 5],
+			[withSlot(name, false), "b", 5],
+			[slotAs(live, "twice"), "c", 10],
+		] as const) {
+			const g = restore(saved(restore(cp)));
+			current = g;
+			const values: unknown[] = [];
+			g.find("s")?.subscribe((wave) => {
+				for (const m of wave) if (m[0] === "DATA") values.push(m[1]);
+			});
+			(g.find(over) as StateNode<number>).set(5);
+			expect(values.at(-1)).toBe(sent);
+			expect(g.find("s")?.status.output).toBe("open");
+		}
+	});
+
+	it("refuses a live mergeMap over a state in its second slot as in its first", () => {
+		const g = graph({ timers: manualClock().timers });
+		current = g;
+		const a = g.state("b", { name: "a" });
+		g.state(2, { name: "b" });
+		g.state(3, { name: "c" });
+		const s = g.initNode(mergeMap(named) as never, [a], { name: "s" }) as Node<unknown>;
+		s.subscribe(() => {});
+		a.set("c");
+		const cp = saved(g);
+		expect(cp.nodes.find((n) => n.id === "s")?.lifetime?.deps).toEqual([
+			"a",
+			"s/inner",
+			"s/inner1",
+		]);
+		expect(() => restore(cp)).not.toThrow();
+		for (const slot of ["s/inner", "s/inner1"])
+			expect(() => restore(slotAs(cp, "b", slot)), slot).toThrow(refusal);
+	});
+
+	it("refuses a retry's inner that is such an operator, naming the inner", () => {
+		const g = graph({ timers: manualClock().timers });
+		current = g;
+		const a = g.state(1, { name: "a" });
+		g.state(2, { name: "b" });
+		retry(g, { of: switchMap(follow), deps: [a], maxAttempts: 2, name: "r" } as never);
+		g.find("r")?.subscribe(() => {});
+		const cp = saved(g);
+		expect(() => restore(cp)).not.toThrow();
+		expect(() => restore(slotAs(cp, "b", "r/inner/inner"))).toThrow(
+			`not restorable: r/inner: ${UNBUILT_DEPENDENCIES}`,
+		);
+	});
+
+	it("restores a host's own node that rewired to a state, under an operator's recipe name too", () => {
+		for (const ref of ["c61.mine", "switchMap", "catchError"]) {
+			const g = graph({ timers: manualClock().timers });
+			const a = g.state(1, { name: "a" });
+			const b = g.state(2, { name: "b" });
+			const mine = (ctx: Ctx) => {
+				if (ctx.deps.length === 1) ctx.rewire([a as Node<unknown>, b as Node<unknown>]);
+				else ctx.down([["DATA", ctx.deps[1]?.value]]);
+			};
+			g.node([a as Node<unknown>], mine, { name: "n", recipe: { ref } }).subscribe(() => {});
+			const r = restoreGraph(saved(g), {
+				registry: { ...registry, [ref]: { ref, build: () => ({ fn: mine }) } },
+			});
+			const values: unknown[] = [];
+			r.find("n")?.subscribe((wave) => {
+				for (const m of wave) if (m[0] === "DATA") values.push(m[1]);
+			});
+			(r.find("b") as StateNode<number>).set(5);
+			expect(values.at(-1), ref).toBe(5);
+		}
+	});
+
+	it("restores a switchMap never run beside a host's state at its slot's name", () => {
+		const g = graph({ timers: manualClock().timers });
+		current = g;
+		const a = g.state(1, { name: "a" });
+		g.state(2, { name: "b" });
+		g.initNode(switchMap(follow) as never, [a], { name: "s" });
+		g.state(2, { name: "s/inner" });
+		expect(() => restore(saved(g))).not.toThrow();
 	});
 });

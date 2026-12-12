@@ -49,7 +49,7 @@ import {
 	restoreStateNodeInGraph,
 	sugarNodeParts,
 } from "./graph.js";
-import { operatorRestoreRegistry } from "./operator-restore.js";
+import { innerSlotOperators, operatorRestoreRegistry } from "./operator-restore.js";
 import { checkOperatorInputs, operatorNodeFn, operatorSetup } from "./operators.js";
 import { pausableRestoreDescriptor } from "./pause.js";
 import { restartRecipes } from "./restart.js";
@@ -1073,6 +1073,16 @@ function constructPrepared(
 						...(setup === undefined ? {} : { setup }),
 					});
 				} else {
+					// R-checkpoint@4 (graphrefly:D836): the slots such an operator rewires to are computed.
+					if (
+						innerSlotOperators.has(item.entry) &&
+						item.received !== undefined &&
+						node.lifetime?.deps?.some(
+							(dep) =>
+								!node.deps.includes(dep) && prepared.nodes.get(dep)?.checkpoint.kind === "state",
+						)
+					)
+						throw notRestorable(id, CHECKPOINT_REFUSAL.unbuiltDependencies);
 					const build = buildRecipe(item.entry, config, recipeContext(registry, out, id, deps));
 					made = restoreNodeInGraph(out, id, node.factory, deps, build.fn, {
 						...common,

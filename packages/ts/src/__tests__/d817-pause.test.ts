@@ -523,4 +523,21 @@ describe("pausableOf over a node that is not a pausable (re-review 3 item G)", (
 		expect(b.cache).toEqual(["user"]);
 		expect(() => pausableOf(g, a as Node<unknown>)).toThrow(RangeError);
 	});
+
+	// The follow-up to the fourth re-review, 2026-12-12, as the root's pausableOf.
+	it("refuses the pausable's function over one state twice, and over a computed lock node", () => {
+		const g = graph();
+		const b = g.state<readonly string[]>(["user"], { name: "b" });
+		const p = pausable(g, g.state(1, { name: "a" }), { name: "p" });
+		const fn = g.definition(p.node).fn as NodeFn;
+		const computed = g.derived([b], (v) => v, { name: "computed" });
+		for (const [name, locks] of [
+			["twice", b],
+			["over", computed],
+		] as const) {
+			const node = g.node([b as Node<unknown>, locks as Node<unknown>], fn, { name });
+			expect(() => pausableOf(g, node).pause("one"), name).toThrow(RangeError);
+		}
+		expect(b.cache).toEqual(["user"]);
+	});
 });

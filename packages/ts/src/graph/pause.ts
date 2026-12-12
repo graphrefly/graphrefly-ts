@@ -143,13 +143,18 @@ export function pausable<T>(
 
 /**
  * The handle of a pausable a restore built: its lock state is its second declared dependency. Over a
- * node that is not a pausable, or whose second dependency is not a state, it throws and writes
- * nothing.
+ * node that is not a pausable, or whose second dependency is not another node, a state, it throws
+ * and writes nothing.
  */
 export function pausableOf<T>(graph: Graph, node: Node<T>): Pausable<T> {
 	const definition = graph.definition(node);
 	const locks = definition.deps[1];
-	if (definition.fn !== pausableFn || definition.deps.length !== 2 || !(locks instanceof StateNode))
+	if (
+		definition.fn !== pausableFn ||
+		definition.deps.length !== 2 ||
+		definition.deps[0] === locks ||
+		!(locks instanceof StateNode)
+	)
 		throw new RangeError(`pausableOf: ${node.name ?? "node"} is not a pausable over a lock state`);
 	return {
 		node,
