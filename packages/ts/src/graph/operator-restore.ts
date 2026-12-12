@@ -373,18 +373,6 @@ export const ofRestoreDescriptor: GraphRecipeFactory<OfConfig> = {
 	},
 };
 
-/**
- * @internal The operators that keep each inner in a slot `<id>/inner<N>` and rewire to it. A slot is
- * a computed node, so beside its source none of such an operator's lifetime dependencies is a state.
- */
-export const innerSlotOperators: ReadonlySet<GraphRestoreEntry> = new Set<GraphRestoreEntry>([
-	switchMapRestoreDescriptor,
-	mergeMapRestoreDescriptor,
-	concatMapRestoreDescriptor,
-	exhaustMapRestoreDescriptor,
-	catchErrorRestoreDescriptor,
-]);
-
 /** The recipe factories of the built-in operators, combinators and sources, keyed by ref. */
 export const operatorRestoreRegistry: Readonly<Record<string, GraphRestoreEntry>> = {
 	map: mapRestoreDescriptor,

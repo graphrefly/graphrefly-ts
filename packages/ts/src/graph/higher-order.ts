@@ -51,7 +51,7 @@ import type { Ctx, CtxDep, NodeFn } from "../ctx/types.js";
 import { Node, nodeDefinition, type OperatorHost, StateNode } from "../node/node.js";
 import type { Message } from "../protocol/messages.js";
 import { adoptOwnedId, type Graph, graphOfHost, releasedIdOfHost } from "./graph.js";
-import { type Callback, callbackParts, type Operator } from "./operators.js";
+import { admitting, type Callback, callbackParts, type Operator } from "./operators.js";
 
 /**
  * Project an outer value to the inner Node to follow (O-common@2: any other result is the
@@ -92,8 +92,8 @@ export const relay: NodeFn = (ctx) => {
 	for (const w of followed.waves) if (w.length > 0) ctx.down(w.map((v): Message => ["DATA", v]));
 };
 
-/** The slot at position k of the operator node `id`: `<id>/inner`, `<id>/inner1`, ... */
-const slotId = (id: string, k: number): string => `${id}/inner${k === 0 ? "" : k}`;
+/** @internal The slot at position k of the operator node `id`: `<id>/inner`, `<id>/inner1`, ... */
+export const slotId = (id: string, k: number): string => `${id}/inner${k === 0 ? "" : k}`;
 
 /** Whether `node` is an inner slot: a computed node carrying the slot's recipe. */
 function isInnerSlot(node: Node<unknown>): boolean {
@@ -335,6 +335,19 @@ function higherOrder<TIn, TOut>(
 		// A waiting value implies a held inner.
 		if (sourceDone && inners.length === 0) ctx.down([["COMPLETE"]]);
 	};
+	// Its outer, then slots, each once, at a position it has and a computed node. The slots its state
+	// holds are not compared: a refused rewire, as to an inner that depends on the operator, leaves
+	// the state ahead of the dependencies.
+	admitting(body, ({ id, declared, deps: [outer, ...slots], computed }) => {
+		return (
+			outer === declared[0] &&
+			new Set(slots).size === slots.length &&
+			slots.every((slot) => {
+				const k = Number(slot.slice(slotId(id, 0).length));
+				return k < bound && slot === slotId(id, k) && computed(slot);
+			})
+		);
+	});
 	return {
 		factory,
 		inputs: 1,

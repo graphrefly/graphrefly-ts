@@ -362,7 +362,39 @@ export function operatorSetup<TIn, TOut>(
  * ERROR, and what the run sent before it is dropped: the kernel does both (R-failure@5).
  */
 export function operatorNodeFn<TIn, TOut>(op: Operator<TIn, TOut>, host: OperatorHost): NodeFn {
-	return (ctx) => op.body(ctx, host);
+	const fn: NodeFn = (ctx) => op.body(ctx, host);
+	const admits = admittedLifetimes.get(op.body);
+	if (admits !== undefined) admittedLifetimes.set(fn, admits);
+	return fn;
+}
+
+/**
+ * @internal A saved lifetime a restore asks an operator's function about: the node's graph id, its
+ * declared dependencies, the lifetime's, its private state, and whether an id is a computed node's.
+ */
+export interface SavedLifetime {
+	readonly id: string;
+	readonly declared: readonly string[];
+	readonly deps: readonly string[];
+	readonly state: unknown;
+	readonly computed: (id: string) => boolean;
+}
+
+/** What each function that rewires to nodes it places says of a lifetime: could it have had it. */
+const admittedLifetimes = new WeakMap<object, (lifetime: SavedLifetime) => boolean>();
+
+/** @internal Give an operator's body what it says of a saved lifetime (R-checkpoint@4). */
+export function admitting<F extends Operator["body"]>(
+	body: F,
+	admits: (lifetime: SavedLifetime) => boolean,
+): F {
+	admittedLifetimes.set(body, admits);
+	return body;
+}
+
+/** @internal Whether the node function `fn` could have had `lifetime`; true of any other function. */
+export function admitsLifetime(fn: NodeFn, lifetime: SavedLifetime): boolean {
+	return admittedLifetimes.get(fn)?.(lifetime) ?? true;
 }
 
 // ── The single-input families: transform, accumulate, compare, select (graphrefly-ts:D191 (4)) ──

@@ -49,8 +49,8 @@ import {
 	restoreStateNodeInGraph,
 	sugarNodeParts,
 } from "./graph.js";
-import { innerSlotOperators, operatorRestoreRegistry } from "./operator-restore.js";
-import { checkOperatorInputs, operatorNodeFn, operatorSetup } from "./operators.js";
+import { operatorRestoreRegistry } from "./operator-restore.js";
+import { admitsLifetime, checkOperatorInputs, operatorNodeFn, operatorSetup } from "./operators.js";
 import { pausableRestoreDescriptor } from "./pause.js";
 import { restartRecipes } from "./restart.js";
 import { type RestoredReceived, restoredNote } from "./restore-first-run.js";
@@ -714,7 +714,8 @@ function entryFor(
 	return entry;
 }
 
-function prepareNode(node: GraphCheckpointNode, registry: GraphRestoreRegistry): Prepared {
+function prepareNode(given: GraphCheckpointNode, registry: GraphRestoreRegistry): Prepared {
+	let node = given;
 	const id = node.id;
 	if (node.kind !== "state" && node.kind !== "computed")
 		throw new Error(`restoreGraph: node '${id}' has an invalid kind`);
@@ -731,6 +732,8 @@ function prepareNode(node: GraphCheckpointNode, registry: GraphRestoreRegistry):
 		throw notRestorable(id, CHECKPOINT_REFUSAL.unbuiltDependencies);
 	if (node.kind === "computed" && node.lifetime === undefined)
 		throw notRestorable(id, CHECKPOINT_REFUSAL.missingReceived);
+	// Of an ended node only the values and the terminal are read (R-checkpoint@4): it has no lifetime.
+	if (node.kind === "computed" && terminal !== undefined) node = { ...node, lifetime: null };
 	let receivedInputs: RestoredReceived[] | undefined;
 	if (node.lifetime != null) {
 		if (typeof node.lifetime !== "object" || Array.isArray(node.lifetime))
@@ -1048,8 +1051,12 @@ function constructPrepared(
 						);
 				} else if (item.sugar !== undefined) {
 					// R-checkpoint@4 (graphrefly:D836): a derived is refused over dependencies building it
-					// would not give it (O-derived@2), with the shared reason.
-					if (item.sugar === "derived" && (deps.length === 0 || new Set(deps).size !== deps.length))
+					// would not give it (O-derived@2), with the shared reason; a producer is built over none.
+					if (
+						(item.sugar === "derived" &&
+							(deps.length === 0 || new Set(deps).size !== deps.length)) ||
+						(item.sugar === "producer" && deps.length !== 0)
+					)
 						throw notRestorable(id, CHECKPOINT_REFUSAL.unbuiltDependencies);
 					// R-checkpoint: a sugar node gets only its value-level callback from the registry and
 					// is built with the same sugar and gate; a setup from the registry is refused.
@@ -1073,17 +1080,20 @@ function constructPrepared(
 						...(setup === undefined ? {} : { setup }),
 					});
 				} else {
-					// R-checkpoint@4 (graphrefly:D836): the slots such an operator rewires to are computed.
+					const build = buildRecipe(item.entry, config, recipeContext(registry, out, id, deps));
+					// R-checkpoint@4 (graphrefly:D836): an operator that rewires to slots of its own says
+					// which lifetimes it could have had, whatever registry entry gave its function.
 					if (
-						innerSlotOperators.has(item.entry) &&
-						item.received !== undefined &&
-						node.lifetime?.deps?.some(
-							(dep) =>
-								!node.deps.includes(dep) && prepared.nodes.get(dep)?.checkpoint.kind === "state",
-						)
+						node.lifetime != null &&
+						!admitsLifetime(build.fn, {
+							id,
+							declared: node.deps,
+							deps: node.lifetime.deps ?? node.deps,
+							state: node.lifetime.state,
+							computed: (dep) => prepared.nodes.get(dep)?.checkpoint.kind === "computed",
+						})
 					)
 						throw notRestorable(id, CHECKPOINT_REFUSAL.unbuiltDependencies);
-					const build = buildRecipe(item.entry, config, recipeContext(registry, out, id, deps));
 					made = restoreNodeInGraph(out, id, node.factory, deps, build.fn, {
 						...common,
 						...policyOptions(node.policies as GraphCheckpointPolicies),

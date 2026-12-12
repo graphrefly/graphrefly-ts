@@ -4,7 +4,7 @@
  * built once; each node's saved dependencies are then edited, one edit per restore, as a checkpoint
  * edited by hand would have them.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	auditTime,
 	buffer,
@@ -24,6 +24,7 @@ import {
 	first,
 	type Graph,
 	type GraphCheckpoint,
+	type GraphRecipeFactory,
 	graph,
 	last,
 	map,
@@ -468,5 +469,136 @@ describe("C-61: a live operator whose inner slot is a state is not restored", {
 		g.initNode(switchMap(follow) as never, [a], { name: "s" });
 		g.state(2, { name: "s/inner" });
 		expect(() => restore(saved(g))).not.toThrow();
+	});
+
+	// Codex's fifth re-review, 2026-12-12, F5: what a live operator depends on is checked by what its
+	// own function admits, not by which registry entry built it nor by its declared dependencies.
+	type Saved = GraphCheckpoint["nodes"][number];
+	function editing(cp: GraphCheckpoint, edit: (s: Saved) => void): GraphCheckpoint {
+		const copy = JSON.parse(JSON.stringify(cp)) as GraphCheckpoint;
+		edit(copy.nodes.find((n) => n.id === "s") as Saved);
+		return copy;
+	}
+	/** The registry with each operator's entry copied, or calling the built-in one. */
+	const standIns = [
+		Object.fromEntries(names.map((ref) => [ref, { ...(registry[ref] as object) }])),
+		Object.fromEntries(
+			names.map((ref) => {
+				const entry = registry[ref] as GraphRecipeFactory<unknown>;
+				return [
+					ref,
+					{ ...entry, build: (config: unknown, ctx: never) => entry.build(config, ctx) },
+				];
+			}),
+		),
+	].map((entries) => ({ ...registry, ...entries }) as typeof registry);
+
+	it("refuses a switched catchError over a state in its slot, its declared dependency edited to it too", () => {
+		const cp = editing(slotAs(withSlot("catchError", true), "b"), (s) => {
+			s.deps = ["s/inner"];
+		});
+		expect(() => restore(cp)).toThrow(refusal);
+	});
+
+	it.each(names)("refuses a live %s whose slot is a state under a stand-in entry", (name) => {
+		for (const standIn of standIns) {
+			const cp = withSlot(name, true);
+			expect(() => restoreGraph(slotAs(cp, "b"), { registry: standIn })).toThrow(refusal);
+			expect(() => restoreGraph(cp, { registry: standIn })).not.toThrow();
+		}
+	});
+
+	it.each(names)("refuses a live %s over lifetime dependencies no run of it requests", (name) => {
+		const cp = withSlot(name, true);
+		// Another node in the slot's place, the slot twice, and the slot ahead of the source.
+		for (const deps of [["a", "twice"], ["a", "s/inner", "s/inner"], ["s/inner", "a"], ["twice"]]) {
+			const edited = editing(cp, (s) => {
+				const lifetime = s.lifetime as NonNullable<Saved["lifetime"]>;
+				const [received] = lifetime.received;
+				s.lifetime = { ...lifetime, deps, received: deps.map(() => received) } as never;
+			});
+			expect(() => restore(edited), deps.join()).toThrow(refusal);
+		}
+	});
+
+	it("refuses an operator marked as a producer, and any producer given a declared dependency", () => {
+		for (const name of names) {
+			const cp = editing(slotAs(withSlot(name, true), "b"), (s) => {
+				s.recipe = { ...s.recipe, sugar: "producer" } as never;
+			});
+			expect(() => restore(cp), name).toThrow(refusal);
+		}
+		const g = graph({ timers: manualClock().timers });
+		const a = g.state(1, { name: "a" });
+		// Honest: one that rewired for its lifetime declares none and restores.
+		const follows = (ctx: Ctx) => {
+			if (ctx.deps.length === 0) ctx.rewire([a as Node<unknown>]);
+			else ctx.down([["DATA", ctx.deps[0]?.value]]);
+		};
+		g.producer(follows, { name: "s", recipe: { ref: "c61.follows" } }).subscribe(() => {});
+		const cp = saved(g);
+		const withFollows = {
+			registry: {
+				...registry,
+				"c61.follows": { ref: "c61.follows", build: () => ({ fn: follows }) },
+			},
+		};
+		expect(cp.nodes.find((n) => n.id === "s")?.lifetime?.deps).toEqual(["a"]);
+		expect(() => restoreGraph(cp, withFollows)).not.toThrow();
+		const declared = editing(cp, (s) => {
+			s.deps = ["a"];
+		});
+		expect(() => restoreGraph(declared, withFollows)).toThrow(refusal);
+	});
+
+	it.each(names)("restores an ended %s whatever lifetime its record holds", (name) => {
+		for (const lifetime of [undefined, { received: 5 }, { deps: ["gone"], received: [] }]) {
+			const cp = editing(slotAs(withSlot(name, true), "b"), (s) => {
+				s.terminal = { kind: "COMPLETE" };
+				if (lifetime !== undefined) s.lifetime = lifetime as never;
+			});
+			const got: unknown[] = [];
+			const g = restore(cp);
+			g.find("s")?.subscribe((wave) => got.push(...wave));
+			expect(got).toEqual([["START"], ["DATA", 2], ["COMPLETE"]]);
+			expect(saved(g).nodes.find((n) => n.id === "s")?.lifetime).toBeNull();
+		}
+	});
+
+	// A slot that exists is replaced after the wave, and then the kernel refuses the rewire to one
+	// that follows the operator: its state holds a slot its dependencies lack; nothing was edited.
+	it.each(
+		names,
+	)("restores a %s whose rewire to an inner that depends on it was refused", (name) => {
+		const g = graph({ timers: manualClock().timers });
+		current = g;
+		const a = g.state("b", { name: "a" });
+		g.state(2, { name: "b" });
+		const op =
+			name === "catchError"
+				? catchError(named as never)
+				: { switchMap, mergeMap, concatMap, exhaustMap }[name](named as never);
+		const s = g.initNode(op as never, [a], { name: "s" }) as Node<unknown>;
+		// Its first lifetime makes the slot; its second is given the operator itself.
+		const stop = s.subscribe(() => {});
+		if (name === "catchError") a.error("b");
+		stop();
+		const cp = saved(g);
+		expect(cp.nodes.find((n) => n.id === "s/inner")).toBeDefined();
+		const r = restore(
+			JSON.parse(JSON.stringify(cp).replace('"error":"b"', '"error":"s"')) as GraphCheckpoint,
+		);
+		current = r;
+		if (name !== "catchError") (r.find("a") as StateNode<string>).set("s");
+		const reported = vi.spyOn(console, "error").mockImplementation(() => {});
+		r.find("s")?.subscribe(() => {});
+		expect(reported).toHaveBeenCalled();
+		reported.mockRestore();
+		const ahead = saved(r).nodes.find((n) => n.id === "s");
+		expect(ahead?.lifetime?.deps).toBeUndefined();
+		expect(ahead?.lifetime?.state).toMatchObject(
+			name === "catchError" ? { switched: true } : { inners: ["s/inner"] },
+		);
+		expect(saved(restore(saved(r))).nodes.find((n) => n.id === "s")).toEqual(ahead);
 	});
 });

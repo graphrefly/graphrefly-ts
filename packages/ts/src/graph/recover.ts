@@ -24,9 +24,10 @@
 import type { Ctx, CtxDep } from "../ctx/types.js";
 import { Node, type OperatorHost } from "../node/node.js";
 import { type Graph, graphOfHost, hostOfGraph, releasedIdOfHost } from "./graph.js";
-import { freeSlotsAtClose, innerSlotCheck, placeSlot } from "./higher-order.js";
+import { freeSlotsAtClose, innerSlotCheck, placeSlot, slotId } from "./higher-order.js";
 import { moduleName } from "./module-naming.js";
 import {
+	admitting,
 	type Callback,
 	callbackParts,
 	checkOperatorInputs,
@@ -119,6 +120,14 @@ export function catchError<S>(handler: Callback<ErrorHandler<S>>): Operator<S, S
 		ctx.state.set({ switched: true });
 		ctx.rewire([g.find(slot) as Node<unknown>]);
 	};
+	// Its source, or, once it switched, its slot, a computed node.
+	admitting(body, ({ id, declared, deps, state, computed }) => {
+		const slot = slotId(id, 0);
+		const switched = (state as { switched?: unknown } | undefined)?.switched === true;
+		return (
+			deps.length === 1 && (switched && deps[0] === slot ? computed(slot) : deps[0] === declared[0])
+		);
+	});
 	return {
 		factory: "catchError",
 		inputs: 1,
