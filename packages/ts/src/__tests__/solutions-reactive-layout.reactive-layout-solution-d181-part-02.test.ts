@@ -37,6 +37,7 @@ import {
 	reactiveFlowLayout,
 	reactiveLayout,
 	readinessMeasurements,
+	readinessTextMeasurements,
 	rectIntervalForBand,
 	SVG_BOUNDS_MEASUREMENT_KIND,
 	SvgBoundsAdapter,
@@ -665,5 +666,52 @@ describe("reactive-layout solution (D181) — part 2", () => {
 		const source = readFileSync(sourcePath, "utf8");
 
 		expect(source).not.toMatch(/\b(?:OffscreenCanvas|document|window)\b/);
+	});
+
+	// Codex's fifth re-review, 2026-12-12, F9: a cleanup has no dependencies to read (R-invocation@4).
+	it.each([
+		"textMeasurementProvider",
+		"readinessTextMeasurements",
+		"blockMeasurementProvider",
+	])("%s clears its adapter's cache when a lifetime closes, and its cleanup does not fail", (provider) => {
+		const failures: unknown[] = [];
+		const g = graph({ report: (...failure: unknown[]) => failures.push(failure) } as never);
+		const cleared: string[] = [];
+		const caching = (name: string): MeasurementAdapter => ({
+			...fixedAdapter,
+			clearCache: () => cleared.push(name),
+		});
+		const first = caching("first");
+		const adapter = g.state<MeasurementAdapter>(first, { name: "adapter" });
+		const text = g.state("a", { name: "text" });
+		const font = g.state("test", { name: "font" });
+		const readiness = g.state<MeasurementReadiness>({ ready: true }, { name: "readiness" });
+		const blocks = g.state<readonly ContentBlock[]>(
+			[{ kind: "text", id: "one", text: "a", lineHeight: 10 }],
+			{ name: "blocks" },
+		);
+		const measurements =
+			provider === "textMeasurementProvider"
+				? textMeasurementProvider({ graph: g, text, font, adapter })
+				: provider === "readinessTextMeasurements"
+					? readinessTextMeasurements({ graph: g, text, font, adapter, readiness })
+					: blockMeasurementProvider({
+							graph: g,
+							blocks,
+							maxWidth: g.state(100, { name: "maxWidth" }),
+							adapters: blockAdaptersProvider({ graph: g, text: adapter }),
+							font,
+						});
+		const one = collect(measurements);
+		expect(cleared).toEqual([]);
+		one.unsubscribe();
+		expect(cleared).toEqual(["first"]);
+		// Each lifetime clears the adapter it last measured with.
+		const two = collect(measurements);
+		adapter.set(caching("second"));
+		two.unsubscribe();
+		expect(cleared).toEqual(["first", "second"]);
+		expect(failures).toEqual([]);
+		expect(data<Measurements>(two.messages)).toHaveLength(2);
 	});
 });

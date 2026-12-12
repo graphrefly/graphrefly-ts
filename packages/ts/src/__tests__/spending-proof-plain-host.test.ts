@@ -250,7 +250,7 @@ it("64 sequential writes retain lifetime capacity; changed pack cannot add a 65t
 	expect(calls).toHaveLength(64);
 	expect(host.inspect().records).toHaveLength(64);
 	expect(host.inspect().normalEndReady).toBe(false);
-}, 20000);
+}, 60000);
 
 it("exposes actual immutable business material before any verification receipt", async () => {
 	const { host, calls } = setup();

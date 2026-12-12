@@ -523,19 +523,24 @@ export function readinessTextMeasurements(
 	const deps = opts.segmentAdapter
 		? [opts.text, opts.font, opts.adapter, opts.readiness, opts.segmentAdapter]
 		: [opts.text, opts.font, opts.adapter, opts.readiness];
-	// R-lifetime: the cache is flushed when a lifetime closes (the setup's cleanup) and on INVALIDATE.
-	const flushFor = (ctx: Ctx) => () => {
+	const flush = (adapter: MeasurementAdapter | null | undefined) => {
 		cache.clear();
-		(ctx.deps[2].value as MeasurementAdapter | undefined)?.clearCache?.();
+		adapter?.clearCache?.();
+	};
+	// R-lifetime: the cache is flushed when a lifetime closes (the setup's cleanup) and on INVALIDATE.
+	// The cleanup has no dependencies to read (R-invocation@4): it flushes the adapter last measured with.
+	const cleanup = () => {
+		const adapter = activeAdapter;
+		activeAdapter = null;
+		flush(adapter);
 	};
 	return opts.graph.node<Measurements>(
 		deps,
 		(ctx: Ctx) => {
-			const flush = flushFor(ctx);
 			// R-invalidation, manual policy: an input's INVALIDATE flushes the measurement cache and
 			// invalidates this node; the run goes on only if a value came after it in the wave.
 			if (ctx.deps.some((dep) => dep.invalidated)) {
-				flush();
+				flush(ctx.deps[2].value as MeasurementAdapter | undefined);
 				ctx.down([["INVALIDATE"]]);
 				if (ctx.deps.every((dep) => dep.waves.every((wave) => wave.length === 0))) return;
 			}
@@ -584,7 +589,7 @@ export function readinessTextMeasurements(
 				],
 			]);
 		},
-		{ name, invalidate: "manual", setup: (ctx: Ctx) => flushFor(ctx) },
+		{ name, invalidate: "manual", setup: () => cleanup },
 	);
 }
 
@@ -852,19 +857,24 @@ export function blockMeasurementProvider(
 	if (opts.font) deps.push(opts.font);
 	if (opts.lineHeight) deps.push(opts.lineHeight);
 	if (opts.segmentAdapter) deps.push(opts.segmentAdapter);
-	// R-lifetime: the cache is flushed when a lifetime closes (the setup's cleanup) and on INVALIDATE.
-	const flushFor = (ctx: Ctx) => () => {
+	const flush = (adapter: MeasurementAdapter | undefined) => {
 		cache.clear();
-		(ctx.deps[2].value as BlockAdapters | undefined)?.text?.clearCache?.();
+		adapter?.clearCache?.();
+	};
+	// R-lifetime: the cache is flushed when a lifetime closes (the setup's cleanup) and on INVALIDATE.
+	// The cleanup has no dependencies to read (R-invocation@4): it flushes the adapter last measured with.
+	const cleanup = () => {
+		const adapter = activeTextAdapter;
+		activeTextAdapter = undefined;
+		flush(adapter);
 	};
 	return opts.graph.node<Measurements>(
 		deps,
 		(ctx: Ctx) => {
-			const flush = flushFor(ctx);
 			// R-invalidation, manual policy: an input's INVALIDATE flushes the measurement cache and
 			// invalidates this node; the run goes on only if a value came after it in the wave.
 			if (ctx.deps.some((dep) => dep.invalidated)) {
-				flush();
+				flush((ctx.deps[2].value as BlockAdapters | undefined)?.text);
 				ctx.down([["INVALIDATE"]]);
 				if (ctx.deps.every((dep) => dep.waves.every((wave) => wave.length === 0))) return;
 			}
@@ -974,6 +984,6 @@ export function blockMeasurementProvider(
 				]);
 			}
 		},
-		{ name, invalidate: "manual", setup: (ctx: Ctx) => flushFor(ctx) },
+		{ name, invalidate: "manual", setup: () => cleanup },
 	);
 }

@@ -896,8 +896,9 @@ export function httpToolProviderRuntime(
 			request,
 			timeout: timers.set(() => {
 				run.timeoutPending = false;
-				// A timer that fires after the close's abort is not the run's timeout.
-				if (controller.signal.aborted) return;
+				// A timer that fires once closing has begun is not the run's timeout, also while the close
+				// still stops its inputs and has not aborted the run.
+				if (closing.closing) return;
 				run.timedOut = true;
 				controller.abort();
 				// The run's own limit ends it at once, whether or not its fetch settles

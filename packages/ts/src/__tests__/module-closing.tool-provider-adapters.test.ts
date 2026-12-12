@@ -219,11 +219,32 @@ describe("http-tool-provider-runtime: what a run the close stops ends with (grap
 
 describe("http-tool-provider-runtime: the run's own timer and the close (graphrefly-ts:D199 (1))", () => {
 	it("a run timer that fires after the close's abort does not make the run a timeout", async () => {
-		const built = await build({ timeoutMs: 20 });
+		const clock = manualClock();
+		const built = await build({ timeoutMs: 20, timers: clock.timers });
 		const work = await built.inFlight!();
 		const disposing = built.dispose();
 		// The fetch ignores the close's abort; the run's timer fires meanwhile.
-		await new Promise<void>((resolve) => setTimeout(resolve, 150));
+		clock.advance(20);
+		work.abortReply!();
+		await disposing;
+		expect(built.outcomes).toEqual([
+			expect.objectContaining({ kind: "canceled", reason: "runtime-disposed" }),
+		]);
+	});
+
+	// Codex's fifth re-review, 2026-12-12, F3's neighbour.
+	it("a run timer that fires while the close stops its inputs does not make the run a timeout", async () => {
+		const clock = manualClock();
+		const built = await build({
+			timeoutMs: 20,
+			timers: clock.timers,
+			// An unsubscribe that advances the graph's clock, as a computed node's abort listener may.
+			firstInput: {
+				subscribe: () => () => clock.advance(20),
+			} as unknown as NonNullable<BuildOptions["firstInput"]>,
+		});
+		const work = await built.inFlight!();
+		const disposing = built.dispose();
 		work.abortReply!();
 		await disposing;
 		expect(built.outcomes).toEqual([
