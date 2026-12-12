@@ -11,8 +11,10 @@ import type { Ctx } from "../ctx/types.js";
 import { CHECKPOINT_REFUSAL, markNotRestorable } from "../graph/checkpoint.js";
 import type {
 	DriverCancel,
+	DriverResult,
 	WebSocketRequest,
 	WebSocketSend,
+	WebSocketSendResult,
 	WebSocketSessionHandle,
 } from "../graph/environment.js";
 import { environmentOfGraph, type Graph, hostOfGraph } from "../graph/graph.js";
@@ -310,7 +312,9 @@ function webSocketSessionEventNode(
 								state.connected = true;
 								emitEvent({ kind: "open", attempt });
 								if (!live()) return;
-								flushPending(generation);
+								// One that opens inside connectSession has no handle yet: its queue goes out below,
+								// once the handle is held.
+								if (state.currentSession !== undefined) flushPending(generation);
 							} else if (ws.kind === "text" || ws.kind === "binary") {
 								emitEvent({
 									kind: "message",
@@ -352,6 +356,7 @@ function webSocketSessionEventNode(
 				}
 				if (live() && state.currentAttempt === attempt) {
 					state.currentSession = session;
+					if (state.connected) flushPending(generation);
 				} else {
 					session.cancel();
 				}
@@ -378,16 +383,8 @@ function webSocketSessionEventNode(
 				}
 				const session = state.currentSession;
 				if (session === undefined) {
-					emitOutbound({
-						kind: "rejected",
-						seq: item.seq,
-						message: item.message,
-						error: `${name}: missing WebSocket session capability`,
-					});
-					emitEvent({
-						kind: "error",
-						error: `${name}: missing WebSocket session capability`,
-					});
+					// Opened inside connectSession, whose handle is not back yet: it waits for the handle.
+					state.pendingOutbound.push(item);
 					return;
 				}
 				const generation = state.generation;
@@ -398,47 +395,40 @@ function webSocketSessionEventNode(
 				// leaves it to the lifetime's cleanup.
 				if (!sameConnection(generation, session) || !state.liveSends.has(sendId)) return;
 				let done = false;
+				// The send ends once: with the driver's first answer, or with what its call threw, unless the
+				// connection's end has ended it already.
+				const finish = (result: DriverResult<WebSocketSendResult>) => {
+					if (done) return;
+					done = true;
+					if (!state.active || !state.liveSends.delete(sendId)) return;
+					state.sendCancels.delete(sendId);
+					if (result.ok) {
+						emitOutbound({ kind: "sent", seq: item.seq, message: item.message });
+						if (!sameConnection(generation, session)) return;
+						emitEvent({ kind: "sent", message: item.message });
+					} else {
+						const payload = errorPayload(result.error);
+						emitOutbound({
+							kind: "rejected",
+							seq: item.seq,
+							message: item.message,
+							error: payload,
+						});
+						if (!sameConnection(generation, session)) return;
+						emitEvent({ kind: "error", error: payload });
+					}
+				};
 				let cancel: DriverCancel | undefined;
 				try {
-					cancel = session.send(item.message, (result) => {
-						if (done || !state.active || !state.liveSends.has(sendId)) return;
-						done = true;
-						state.liveSends.delete(sendId);
-						state.sendCancels.delete(sendId);
-						if (result.ok) {
-							emitOutbound({ kind: "sent", seq: item.seq, message: item.message });
-							if (!sameConnection(generation, session)) return;
-							emitEvent({ kind: "sent", message: item.message });
-						} else {
-							const payload = errorPayload(result.error);
-							emitOutbound({
-								kind: "rejected",
-								seq: item.seq,
-								message: item.message,
-								error: payload,
-							});
-							if (!sameConnection(generation, session)) return;
-							emitEvent({
-								kind: "error",
-								error: payload,
-							});
-						}
-					});
+					cancel = session.send(item.message, finish);
 				} catch (error) {
-					state.liveSends.delete(sendId);
-					const payload = errorPayload(error);
-					emitOutbound({
-						kind: "rejected",
-						seq: item.seq,
-						message: item.message,
-						error: payload,
-					});
-					emitEvent({ kind: "error", error: payload });
+					finish({ ok: false, error });
 					return;
 				}
-				if (cancel !== undefined && !done && state.active && state.liveSends.has(sendId)) {
-					state.sendCancels.set(sendId, cancel);
-				} else if (cancel !== undefined && !state.active) runCancel(cancel);
+				if (cancel === undefined) return;
+				if (state.active && state.liveSends.has(sendId)) state.sendCancels.set(sendId, cancel);
+				// Its connection ended during the call, before it gave this function: it is run now.
+				else if (!done || !state.active) runCancel(cancel);
 			}
 
 			// The queue is the connection's that opened: what a start, a close or the end of the lifetime
