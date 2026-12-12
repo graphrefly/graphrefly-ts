@@ -7,10 +7,13 @@
 import { describe, expect, it } from "vitest";
 import { toHttp, toProcess, toWebSocket, webSocketSession } from "../adapters/index.js";
 import {
+	type DriverResult,
 	EnvironmentDrivers,
 	type HttpResponse,
 	type WebSocketDriverEvent,
 	type WebSocketRequest,
+	type WebSocketSend,
+	type WebSocketSendResult,
 	type WebSocketSessionHandle,
 } from "../graph/environment.js";
 import { graph } from "../graph/graph.js";
@@ -243,7 +246,7 @@ describe("an outbound adapter calls no driver once its mapping ended the lifetim
 			adapter === "http"
 				? toHttp(g, source, (value) => map({ method: "POST", url: "/events", body: value }), opts)
 				: adapter === "process"
-					? toProcess(g, source, (value) => map({ command: "echo", args: [value] }), opts)
+					? toProcess(g, source, (value) => map({ program: "echo", args: [value] }), opts)
 					: toWebSocket(
 							g,
 							source,
@@ -274,7 +277,7 @@ const text = (message: unknown) => String((message as { data?: unknown }).data ?
 function loggedSession(opts: { readonly maxAttempts?: number; readonly openAt?: number } = {}) {
 	const log: string[] = [];
 	const connections: FakeConnection[] = [];
-	const sends: ((result: { ok: true } | { ok: false; error: unknown }) => void)[] = [];
+	const sends: ((result: DriverResult<WebSocketSendResult>) => void)[] = [];
 	const websocket = {
 		connect: (): never => {
 			throw new Error("webSocketSession does not call connect");
@@ -287,13 +290,12 @@ function loggedSession(opts: { readonly maxAttempts?: number; readonly openAt?: 
 			if (opts.openAt !== undefined && index >= opts.openAt)
 				callback({ kind: "event", event: { kind: "open" } });
 			return {
-				send(
-					message: unknown,
-					done: (result: { ok: true } | { ok: false; error: unknown }) => void,
-				) {
+				send(message: WebSocketSend, done: (result: DriverResult<WebSocketSendResult>) => void) {
 					log.push(`send${index}:${text(message)}`);
 					sends.push(done);
-					return () => log.push(`cancelSend${index}`);
+					return () => {
+						log.push(`cancelSend${index}`);
+					};
 				},
 				close() {
 					log.push(`close${index}`);
@@ -455,7 +457,7 @@ describe("a WebSocket session's old sends stay with their connection (re-review 
 		s.bundle.start();
 		s.connections[0]?.emit({ kind: "event", event: { kind: "open" } });
 		s.bundle.send("first");
-		s.sends[0]?.({ ok: true });
+		s.sends[0]?.({ ok: true, value: { sent: true } });
 		expect(lifecycle).toEqual(["starting", "open", "closing", "closed", "starting"]);
 		stopOutbound();
 		stopLifecycle();
