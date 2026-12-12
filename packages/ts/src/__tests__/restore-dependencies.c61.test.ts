@@ -40,6 +40,7 @@ import {
 	reduce,
 	restoreGraph,
 	retry,
+	type StateNode,
 	sample,
 	scan,
 	skip,
@@ -243,6 +244,40 @@ describe("C-61: what the re-review of 2026-12-09 found a restore still built", {
 			n.id === "retry/restart" ? { ...JSON.parse(JSON.stringify(computed)), id: n.id } : n,
 		) as never;
 		expect(() => restore(copy)).toThrow(`not restorable: retry: ${UNBUILT_DEPENDENCIES}`);
+	});
+
+	// Codex's fourth re-review of 2026-12-11, finding 1: a restart replaces the inner, which a state
+	// never is (R-restart@3, R-node@4).
+	const innerAs = (cp: GraphCheckpoint, node: string): GraphCheckpoint => {
+		const copy = JSON.parse(JSON.stringify(cp)) as GraphCheckpoint;
+		const record = cp.nodes.find((n) => n.id === node);
+		copy.nodes = copy.nodes.map((n) =>
+			n.id === "retry/inner" ? { ...JSON.parse(JSON.stringify(record)), id: n.id } : n,
+		) as never;
+		return copy;
+	};
+
+	it("refuses a restart owner whose inner is a state (re-review 4 finding 1)", () => {
+		expect(() => restore(innerAs(everyRecipe(), "b"))).toThrow(
+			`not restorable: retry: ${UNBUILT_DEPENDENCIES}`,
+		);
+	});
+
+	it("restores and restarts a restart owner over its inner, and over another computed node in its place", () => {
+		const cp = everyRecipe();
+		for (const checkpoint of [cp, innerAs(cp, "distinctUntilChanged"), innerAs(cp, "zip")]) {
+			const restored = restore(checkpoint);
+			const values: unknown[] = [];
+			restored.find("retry")?.subscribe((wave) => {
+				for (const m of wave) if (m[0] === "DATA") values.push(m[1]);
+			});
+			const before = values.length;
+			const control = restored.find("retry/restart") as StateNode<number>;
+			control.set((n) => (n ?? 0) + 1);
+			expect(values.length).toBe(before + 1);
+			expect(values.at(-1)).toEqual(values[0]);
+			expect(restored.find("retry")?.status.output).toBe("open");
+		}
 	});
 
 	it("refuses a state given a dependency, a collection's own state too, with the shared reason (F3)", () => {
