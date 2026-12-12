@@ -1141,6 +1141,8 @@ export function managedUntrustedJsComputeRuntime(
 			timeoutPending = true;
 			timeout = timers.set(() => {
 				timeoutPending = false;
+				// A close that began first holds its place, also while it still stops its inputs.
+				if (closing.closing) return;
 				timedOut = true;
 				record.timedOut = true;
 				record.killRequired = true;

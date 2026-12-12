@@ -25,7 +25,13 @@ import {
 	type ManagedUntrustedJsComputeReadiness,
 	managedUntrustedJsComputeRuntime,
 } from "../managed-untrusted-js-compute.js";
-import { type BuildOptions, type Built, closingSuite, spyWrites } from "./helpers/closing-suite.js";
+import {
+	type BuildOptions,
+	type Built,
+	closingSuite,
+	spyWrites,
+	stopping,
+} from "./helpers/closing-suite.js";
 import { manifest, nthRun, readiness } from "./helpers/managed-untrusted-js-compute-fixtures.js";
 import { manualClock } from "./helpers/manual-clock.js";
 
@@ -102,7 +108,7 @@ async function build(opts: Options = {}): Promise<BuiltCompute> {
 	const manifests = g.node<ManagedUntrustedJsComputeManifest>([], null, { name: "manifests" });
 	const postures = g.node<ManagedUntrustedJsComputeReadiness>([], null, { name: "postures" });
 	const runtime = managedUntrustedJsComputeRuntime(g, {
-		inputs: (opts.firstInput ?? inputs) as never,
+		inputs: (opts.firstInput ?? stopping(inputs, opts.onInputStopped)) as never,
 		admittedRunRequests: [admitted],
 		manifests: [manifests],
 		readiness: [postures],
@@ -329,4 +335,22 @@ it("managed-untrusted-js-compute: a hung kill's cleanup becomes unverifiable whe
 	expect(fired).toBe(true);
 	expect(clock.running).toBe(0);
 	await built.dispose();
+});
+
+// Codex's fifth re-review, 2026-12-12, F3's neighbour: stopping an input may advance the graph's clock
+// while the attempt's timer is still set.
+it("managed-untrusted-js-compute: a graph timer that fires while the close stops its inputs writes no timeout (graphrefly-ts:D199 (1))", async () => {
+	const clock = manualClock();
+	const built = await build({
+		executionTimeoutMs: 20,
+		timers: clock.timers,
+		onInputStopped: () => clock.advance(20),
+	});
+	await built.dispose();
+	expect(built.allOutcomes!()).toEqual([expect.objectContaining({ kind: "canceled" })]);
+	expect(built.calls.filter((call) => /^(kill|destroy):/.test(call))).toEqual([
+		"kill:run:js-compute:1",
+		"destroy:run:js-compute:1",
+	]);
+	expect(clock.running).toBe(0);
 });

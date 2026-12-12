@@ -25,6 +25,7 @@ import {
 	closingSuite,
 	type SuiteInput,
 	spyWrites,
+	stopping,
 } from "./helpers/closing-suite.js";
 import { manualClock } from "./helpers/manual-clock.js";
 import { catalogOptions, input, run } from "./helpers/postgresql-tool-provider-fixtures.js";
@@ -126,7 +127,7 @@ async function harness(
 	const firstInput = opts.firstInput as SuiteInput | undefined;
 	const moduleInputs =
 		firstInput === undefined
-			? inputs
+			? stopping(inputs, opts.onInputStopped)
 			: ({
 					subscribe(sink: (msgs: unknown) => void) {
 						const real = inputs.subscribe(sink as never);
@@ -422,4 +423,27 @@ it("postgresql-tool-provider: a statement timer that fired leaves a timer set af
 	clock.advance(5);
 	expect(fired).toBe(true);
 	await built.dispose();
+});
+
+// Codex's fifth re-review, 2026-12-12, F3's neighbour: stopping an input may advance the graph's clock
+// while the run's timer is still set.
+it("postgresql-tool-provider: a graph timer that fires while the close stops its inputs writes no timeout (D199 (1))", async () => {
+	for (const reply of [true, false]) {
+		const clock = manualClock();
+		const { built, outcomes } = await harness({
+			statementTimeoutMs: 20,
+			timers: clock.timers,
+			onInputStopped: () => clock.advance(20),
+		});
+		const work = await built.answeredInFlight!();
+		const disposing = built.dispose();
+		if (reply) work.reply();
+		else work.failReply!();
+		await disposing;
+		expect(outcomes).toEqual([
+			reply
+				? expect.objectContaining({ kind: "result" })
+				: expect.objectContaining({ kind: "canceled", reason: "runtime-disposed" }),
+		]);
+	}
 });

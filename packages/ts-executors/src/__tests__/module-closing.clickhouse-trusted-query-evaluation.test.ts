@@ -27,6 +27,7 @@ import {
 	closingSuite,
 	type SuiteInput,
 	spyWrites,
+	stopping,
 } from "./helpers/closing-suite.js";
 import { manualClock } from "./helpers/manual-clock.js";
 
@@ -89,7 +90,7 @@ async function build(
 	const firstInput = opts.firstInput as SuiteInput | undefined;
 	const moduleInputs =
 		firstInput === undefined
-			? inputs
+			? stopping(inputs, opts.onInputStopped)
 			: ({
 					subscribe(sink: (msgs: unknown) => void) {
 						const real = inputs.subscribe(sink as never);
@@ -289,4 +290,20 @@ it("clickhouse-trusted-query-evaluation: a run timer that fired leaves a timer s
 	clock.advance(5);
 	expect(fired).toBe(true);
 	await built.dispose();
+});
+
+// Codex's fifth re-review, 2026-12-12, F3's neighbour: stopping an input may advance the graph's clock
+// while the run's timer is still set.
+it("clickhouse-trusted-query-evaluation: a graph timer that fires while the close stops its inputs writes no timeout (D199 (1))", async () => {
+	const clock = manualClock();
+	const built = await build({
+		timeoutMs: 20,
+		timers: clock.timers,
+		onInputStopped: () => clock.advance(20),
+	});
+	await built.inFlight!();
+	await built.dispose();
+	expect(built.outcomes).toEqual([
+		expect.objectContaining({ kind: "canceled", reason: "runtime-disposed" }),
+	]);
 });

@@ -645,6 +645,10 @@ export function localUntrustedJsComputeRuntime(
 						record.timeoutPending = true;
 						record.timeout = timers.set(() => {
 							record.timeoutPending = false;
+							// A close or an accepted cancellation that came first holds its place, also when
+							// the close is still stopping its inputs and has not cleared this timer
+							// (graphrefly-ts:D242 (2)).
+							if (closing.closing || record.cancelled) return;
 							record.timedOut = true;
 							record.abortController.abort();
 							record.releaseHeldTimeout?.();

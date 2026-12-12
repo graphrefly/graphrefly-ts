@@ -725,6 +725,7 @@ export function postgresqlToolProviderRuntime(
 						executorId,
 						profileId,
 						timersOfGraph(graph),
+						closing.signal,
 					).catch(() =>
 						failureOutcome(
 							run,
@@ -980,6 +981,7 @@ async function runQuery(
 	executorId: string,
 	profileId: string,
 	timers: Timers,
+	closing: AbortSignal,
 ): Promise<ExecutorOutcome<PostgresqlQueryToolResult>> {
 	// The statement's limit runs on the graph's timers (graphrefly-ts:D223 (1)).
 	let timer: unknown;
@@ -997,6 +999,8 @@ async function runQuery(
 	try {
 		timer = timers.set(() => {
 			timerPending = false;
+			// A close that began first holds its place, also while it still stops its inputs.
+			if (closing.aborted) return;
 			if (run.cancelKind === undefined) run.cancelKind = "timeout";
 			run.controller.abort();
 			// The run's own limit ends it at once, whether or not its query settles

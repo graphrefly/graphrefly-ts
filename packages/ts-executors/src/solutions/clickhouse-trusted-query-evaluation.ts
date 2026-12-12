@@ -981,7 +981,13 @@ export function clickHouseTrustedQueryRuntime(
 		closing.start(
 			async () => {
 				try {
-					const outcome = await runClickHouseCapability(run, opts, timeoutMs, timersOfGraph(graph));
+					const outcome = await runClickHouseCapability(
+						run,
+						opts,
+						timeoutMs,
+						timersOfGraph(graph),
+						closing.signal,
+					);
 					// Open or closing, a run ends with the outcome it reached (graphrefly-ts:D199 (1)): the
 					// host's answer when it came before any abort, canceled when the close aborted it, and
 					// its timeout when its own timer fired first. A run already ended is not ended again.
@@ -1155,6 +1161,7 @@ async function runClickHouseCapability(
 	opts: ClickHouseTrustedQueryRuntimeOptions,
 	timeoutMs: number,
 	timers: Timers,
+	closing: AbortSignal,
 ): Promise<ExecutorOutcome<ClickHouseTrustedQueryHostSettlement>> {
 	// The run's own limit runs on the graph's timers (graphrefly-ts:D223 (1)).
 	let timer: unknown;
@@ -1165,7 +1172,8 @@ async function runClickHouseCapability(
 		timerPending = true;
 		timer = timers.set(() => {
 			timerPending = false;
-			if (run.cancelKind === undefined) {
+			// A close that began first holds its place, also while it still stops its inputs.
+			if (!closing.aborted && run.cancelKind === undefined) {
 				run.cancelKind = "timeout";
 				run.controller.abort();
 			}

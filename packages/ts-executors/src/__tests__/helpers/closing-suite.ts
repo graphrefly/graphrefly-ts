@@ -34,6 +34,8 @@ export interface SuiteInput {
 }
 
 export interface BuildOptions {
+	/** Runs when the close stops the module's adapter inputs; see {@link stopping}. */
+	readonly onInputStopped?: () => void;
 	/** Replaces the input the module subscribes to first. */
 	readonly firstInput?: SuiteInput | Node<unknown>;
 	/** Makes one external close never settle. */
@@ -454,4 +456,18 @@ export function closingSuite(harness: ClosingHarness): void {
 			},
 		);
 	});
+}
+
+/** The node as an input whose unsubscribe also runs onStop, as a computed node's abort listener would. */
+export function stopping<N extends Node<never>>(node: N, onStop: (() => void) | undefined): N {
+	if (onStop === undefined) return node;
+	return {
+		subscribe(sink: never) {
+			const unsubscribe = node.subscribe(sink);
+			return () => {
+				unsubscribe();
+				onStop();
+			};
+		},
+	} as unknown as N;
 }

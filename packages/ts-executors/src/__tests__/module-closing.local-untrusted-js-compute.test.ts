@@ -21,7 +21,13 @@ import {
 	type LocalUntrustedJsComputeReadiness,
 	localUntrustedJsComputeRuntime,
 } from "../local-untrusted-js-compute.js";
-import { type BuildOptions, type Built, closingSuite, spyWrites } from "./helpers/closing-suite.js";
+import {
+	type BuildOptions,
+	type Built,
+	closingSuite,
+	spyWrites,
+	stopping,
+} from "./helpers/closing-suite.js";
 import {
 	adapterInput,
 	admittedRunRequest,
@@ -183,7 +189,7 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 	});
 	const runtime = localUntrustedJsComputeRuntime(g, {
 		name: "compute",
-		inputs: (opts.firstInput ?? inputs) as never,
+		inputs: (opts.firstInput ?? stopping(inputs, opts.onInputStopped)) as never,
 		admittedRunRequests: [requests],
 		runAdmissions: [admissions],
 		manifests: [manifests],
@@ -775,6 +781,53 @@ describe("local-untrusted-js-compute: an answer or an error the module has seen 
 
 // Codex's second re-review of 2026-12-09, item 2: the timeout starts when the driver is called
 // (graphrefly-ts:D230 (1)), not before the attempt's digests are checked.
+// Codex's fifth re-review, 2026-12-12, F3: stopping an input may advance the graph's clock while the
+// attempt's timer is still set.
+describe("local-untrusted-js-compute: a graph timer that fires while the close stops its inputs (graphrefly-ts:D242 (2))", () => {
+	for (const [answer, kind] of [
+		["throwDriver", "canceled"],
+		["answerDriverFailed", "canceled"],
+		["answerDriverTimeout", "canceled"],
+		["answerDriver", "result"],
+	] as const)
+		it(`the close came first: ${answer} ends the attempt ${kind}`, async () => {
+			const clock = manualClock();
+			const built = await build({
+				holdDriver: true,
+				timers: clock.timers,
+				onInputStopped: () => clock.advance(1000),
+			});
+			built.lateInput!();
+			await built.driverEntered();
+			const disposing = built.dispose();
+			built[answer]();
+			await disposing;
+			expect(built.outcomes).toEqual([expect.objectContaining({ kind })]);
+			if (answer === "throwDriver")
+				expect(built.outcomes[0]?.metadata).toMatchObject({
+					cleanup: "unverifiable",
+					errorType: "RunnerLostError",
+				});
+			expect(clock.running).toBe(0);
+		});
+
+	it("a timeout the driver answered before that close is written as a timeout", async () => {
+		const clock = manualClock();
+		const built = await build({
+			holdDriver: true,
+			timers: clock.timers,
+			onInputStopped: () => clock.advance(1000),
+		});
+		built.lateInput!();
+		await built.driverEntered();
+		built.answerDriverTimeout();
+		await settle();
+		expect(built.outcomes).toEqual([]);
+		await built.dispose();
+		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
+	});
+});
+
 describe("local-untrusted-js-compute: the attempt's timer starts at its driver call (graphrefly-ts:D230 (1))", () => {
 	it("no timer runs before driver.execute is called", async () => {
 		const clock = manualClock();
