@@ -50,7 +50,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: graphrefly/graphrefly
-          ref: eef157183da36d31cb70d8eedd5d67d954c0f71e
+          ref: 1c9027e810ca0ff0adf72050f499266afc4d2510
           path: .tmp/conformance-root
           sparse-checkout: spec/fixtures
           persist-credentials: false
