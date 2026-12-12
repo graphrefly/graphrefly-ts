@@ -5,7 +5,13 @@
  * for the session that follows (R-lifetime@2).
  */
 import { describe, expect, it } from "vitest";
-import { toHttp, toProcess, toWebSocket, webSocketSession } from "../adapters/index.js";
+import {
+	toHttp,
+	toProcess,
+	toWebSocket,
+	type WebSocketSessionSendPolicy,
+	webSocketSession,
+} from "../adapters/index.js";
 import {
 	type DriverResult,
 	EnvironmentDrivers,
@@ -279,7 +285,9 @@ function loggedSession(
 	opts: {
 		readonly maxAttempts?: number;
 		readonly openAt?: number;
-		readonly connecting?: (connection: FakeConnection, index: number) => void;
+		/** Runs inside connectSession; one that gives "no handle" makes the call return none. */
+		readonly connecting?: (connection: FakeConnection, index: number) => unknown;
+		readonly sendPolicy?: WebSocketSessionSendPolicy | undefined;
 		readonly sending?: (
 			connection: FakeConnection,
 			index: number,
@@ -301,7 +309,7 @@ function loggedSession(
 			log.push(`connect${index}`);
 			if (opts.openAt !== undefined && index >= opts.openAt)
 				callback({ kind: "event", event: { kind: "open" } });
-			opts.connecting?.(connection, index);
+			if (opts.connecting?.(connection, index) === "no handle") return undefined as never;
 			return {
 				send(message: WebSocketSend, done: (result: DriverResult<WebSocketSendResult>) => void) {
 					log.push(`send${index}:${text(message)}`);
@@ -329,7 +337,7 @@ function loggedSession(
 		{
 			name: "session",
 			retry: retryPolicy(opts.maxAttempts ?? 3, { kind: "constant", delayMs: 10 }),
-			sendPolicy: { kind: "buffer", maxPending: 5 },
+			sendPolicy: "sendPolicy" in opts ? opts.sendPolicy : { kind: "buffer", maxPending: 5 },
 		},
 	);
 	const outbound: string[] = [];
@@ -681,7 +689,7 @@ describe("a WebSocket session whose connection opens inside connectSession (re-r
 		s.bundle.send("first");
 		s.connections[0]?.emit({ kind: "error", error: "boom" });
 		s.clock.advance(10);
-		expect(s.log).toEqual(["connect1", "cancel1", "connect2", "connect3", "cancel2"]);
+		expect(s.log).toEqual(["connect1", "cancel1", "connect2", "close2", "connect3"]);
 		expect(s.outbound).toEqual(["queued:first", "canceled:first"]);
 	});
 
@@ -704,6 +712,142 @@ describe("a WebSocket session whose connection opens inside connectSession (re-r
 			expect(s.outbound).toEqual(["queued:first", "sending:first"]);
 		}
 	});
+});
+
+// Codex's fifth re-review, 2026-12-12, F1: the session is open once it holds the handle it sends
+// through, so a message is never taken for a connection that ends before it.
+describe("a WebSocket connection that ends before connectSession gives its handle (re-review 5 F1)", () => {
+	const TEXT = (data: string) => ({ kind: "event", event: { kind: "text", data } }) as const;
+	const endings = {
+		"a normal close": (c: FakeConnection) =>
+			c.emit({ kind: "event", event: { kind: "close", code: 1000, reason: "" } }),
+		"an abnormal close": (c: FakeConnection) => c.emit(ABNORMAL_CLOSE),
+		"an error": (c: FakeConnection) => c.emit({ kind: "error", error: "boom" }),
+		"a completion": (c: FakeConnection) => c.emit({ kind: "complete" }),
+		"a throw": () => {
+			throw new Error("no handle");
+		},
+		"no handle": () => "no handle",
+	};
+	const policies = [undefined, { kind: "reject" }, { kind: "buffer", maxPending: 5 }] as const;
+	const six = ["m1", "m2", "m3", "m4", "m5", "m6"];
+	const kinds = (
+		bundle: ReturnType<typeof loggedSession>["bundle"],
+		react: (kind: string) => void,
+	) =>
+		bundle.lifecycle.subscribe((wave) => {
+			for (const m of wave) if (m[0] === "DATA") react((m[1] as { kind: string }).kind);
+		});
+
+	for (const [how, end] of Object.entries(endings))
+		it(`${how}: it is never announced as open, and nothing sent in an open notice reaches a later connection`, () => {
+			for (const sendPolicy of policies) {
+				const s = loggedSession({
+					openAt: 2,
+					sendPolicy,
+					connecting: (connection, index) => (index === 2 ? end(connection) : undefined),
+				});
+				s.watchOutbound();
+				const lifecycle: string[] = [];
+				let once = false;
+				kinds(s.bundle, (kind) => {
+					lifecycle.push(kind);
+					if (kind !== "open" || once) return;
+					once = true;
+					if (s.connections.length === 2) for (const m of six) s.bundle.send(m);
+				});
+				s.bundle.start();
+				s.connections[0]?.emit({ kind: "error", error: "boom" });
+				s.clock.advance(10);
+				expect(lifecycle.filter((kind) => kind === "retrying")).toHaveLength(
+					how === "a normal close" ? 1 : 2,
+				);
+				s.clock.advance(10);
+				s.bundle.start();
+				expect(s.connections).toHaveLength(3);
+				expect(s.log.filter((entry) => entry.startsWith("send"))).toEqual([]);
+				expect(s.outbound).toEqual([]);
+				expect(lifecycle.indexOf("open")).toBe(lifecycle.length - 1);
+			}
+		});
+
+	it("a send made before the handle is one made before the open: queued within the bound, or rejected", () => {
+		for (const sendPolicy of policies) {
+			const s = loggedSession({
+				openAt: 1,
+				sendPolicy,
+				connecting: (connection) => {
+					connection.emit(TEXT("hello"));
+					for (const m of six) s.bundle.send(m);
+					connection.emit(ABNORMAL_CLOSE);
+				},
+			});
+			s.watchOutbound();
+			const inbound: unknown[] = [];
+			s.bundle.inbound.subscribe((wave) => {
+				for (const m of wave) if (m[0] === "DATA") inbound.push((m[1] as { data: string }).data);
+			});
+			s.bundle.start();
+			expect(inbound).toContain("hello");
+			const facts = s.outbound.filter((f) => /^(queued|rejected)/.test(f)).slice(0, 6);
+			expect(facts).toEqual(
+				six.map((m, i) => `${sendPolicy?.kind === "buffer" && i < 5 ? "queued" : "rejected"}:${m}`),
+			);
+		}
+	});
+
+	it("with its handle given, the open notice, the messages after it and the sends come in their order", () => {
+		for (const sendPolicy of policies) {
+			const order: string[] = [];
+			const s = loggedSession({
+				openAt: 2,
+				sendPolicy,
+				connecting: (connection, index) => {
+					if (index < 2) return;
+					connection.emit(TEXT("one"));
+					connection.emit(TEXT("two"));
+					order.push("handle");
+				},
+			});
+			s.watchOutbound();
+			s.bundle.inbound.subscribe((wave) => {
+				for (const m of wave) if (m[0] === "DATA") order.push((m[1] as { data: string }).data);
+			});
+			kinds(s.bundle, (kind) => {
+				if (kind !== "open") return;
+				order.push("open");
+				for (const m of six) s.bundle.send(m);
+			});
+			s.bundle.start();
+			s.connections[0]?.emit({ kind: "error", error: "boom" });
+			s.clock.advance(10);
+			expect(order).toEqual(["handle", "open", "one", "two"]);
+			expect(s.log.slice(3)).toEqual(six.map((m) => `send2:${m}`));
+			expect(s.outbound).toEqual(six.map((m) => `sending:${m}`));
+		}
+	});
+});
+
+// F2: an answer that comes after the connection ended is none, and does not stand for the cancel.
+describe("a WebSocket send answered after its connection ended inside the call (re-review 5 F2)", () => {
+	for (const [title, result] of [
+		["a success", { ok: true, value: { sent: true } }],
+		["a failure", { ok: false, error: "late" }],
+	] as const)
+		it(`${title}: the send is canceled once, and the cancel function the call returns is run`, () => {
+			const s = loggedSession({
+				sending: (connection, _index, done) => {
+					connection.emit(ABNORMAL_CLOSE);
+					done(result);
+				},
+			});
+			s.watchOutbound();
+			s.bundle.start();
+			s.bundle.send("first");
+			s.connections[0]?.emit(OPEN);
+			expect(s.outbound).toEqual(["queued:first", "sending:first", "canceled:first"]);
+			expect(s.log).toEqual(["connect1", "send1:first", "cancel1", "cancelSend1"]);
+		});
 });
 
 // Finding 5: the mapping runs only for a driver that can send.

@@ -302,42 +302,59 @@ function webSocketSessionEventNode(
 					retryOrExhaust(generation, attempt, `${name}: missing WebSocket session capability`);
 					return;
 				}
+				// Whether its connection is the session's and has not ended.
+				const current = () => live() && state.currentAttempt === attempt;
+				// One that opens inside connectSession is open for the session once the handle it sends
+				// through is held. Its open, and the messages after it, wait here until then, and a send
+				// made meanwhile is one made before the open. One that ends first was never open; its
+				// messages go out before its end does.
+				let openedEarly = false;
+				const early: WebSocketSessionInbound[] = [];
+				const emitEarly = () => {
+					while (early.length > 0 && live())
+						emitEvent({ kind: "message", message: early.shift() as WebSocketSessionInbound });
+				};
+				const opened = (session: WebSocketSessionHandle) => {
+					state.connected = true;
+					emitEvent({ kind: "open", attempt });
+					emitEarly();
+					if (sameConnection(generation, session)) flushPending(generation);
+				};
 				let session: WebSocketSessionHandle | undefined;
 				try {
 					session = connectSession.call(driver, request, (event) => {
-						if (!live() || state.currentAttempt !== attempt) return;
-						if (event.kind === "event") {
-							const ws = event.event;
-							if (ws.kind === "open") {
-								state.connected = true;
-								emitEvent({ kind: "open", attempt });
-								if (!live()) return;
-								// One that opens inside connectSession has no handle yet: its queue goes out below,
-								// once the handle is held.
-								if (state.currentSession !== undefined) flushPending(generation);
-							} else if (ws.kind === "text" || ws.kind === "binary") {
-								emitEvent({
-									kind: "message",
-									message: ws satisfies WebSocketSessionInbound,
-								});
-							} else if (ws.kind === "close") {
-								const normalClose = ws.code === 1000;
-								const canceled = cleanupWebSocketConnection(state);
-								emitOutboundCanceled(canceled, `${name}: session closed`);
-								if (!live()) return;
-								emitEvent({
-									kind: "closed",
+						if (!current()) return;
+						const held = state.currentSession;
+						const ws = event.kind === "event" ? event.event : undefined;
+						if (ws?.kind === "open") {
+							if (held === undefined) openedEarly = true;
+							else opened(held);
+							return;
+						}
+						if (ws?.kind === "text" || ws?.kind === "binary") {
+							if (early.length > 0 || (openedEarly && held === undefined)) early.push(ws);
+							else emitEvent({ kind: "message", message: ws });
+							return;
+						}
+						emitEarly();
+						if (!current()) return;
+						if (ws?.kind === "close") {
+							const normalClose = ws.code === 1000;
+							const canceled = cleanupWebSocketConnection(state);
+							emitOutboundCanceled(canceled, `${name}: session closed`);
+							if (!live()) return;
+							emitEvent({
+								kind: "closed",
+								code: ws.code,
+								reason: ws.reason,
+							});
+							if (!live()) return;
+							if (!normalClose) {
+								retryOrExhaust(generation, attempt, {
+									kind: "close",
 									code: ws.code,
 									reason: ws.reason,
 								});
-								if (!live()) return;
-								if (!normalClose) {
-									retryOrExhaust(generation, attempt, {
-										kind: "close",
-										code: ws.code,
-										reason: ws.reason,
-									});
-								}
 							}
 						} else if (event.kind === "error") {
 							retryOrExhaust(generation, attempt, event.error);
@@ -346,20 +363,22 @@ function webSocketSessionEventNode(
 						}
 					});
 				} catch (error) {
-					if (live()) retryOrExhaust(generation, attempt, error);
+					emitEarly();
+					if (current()) retryOrExhaust(generation, attempt, error);
 					return;
 				}
 				if (session === undefined) {
-					if (live())
+					emitEarly();
+					if (current())
 						retryOrExhaust(generation, attempt, `${name}: missing WebSocket session capability`);
 					return;
 				}
-				if (live() && state.currentAttempt === attempt) {
-					state.currentSession = session;
-					if (state.connected) flushPending(generation);
-				} else {
+				if (!current()) {
 					session.cancel();
+					return;
 				}
+				state.currentSession = session;
+				if (openedEarly) opened(session);
 			};
 
 			// A send belongs to the connection it was made on: a start, a close or the end of the lifetime
@@ -368,7 +387,8 @@ function webSocketSessionEventNode(
 				state.active && state.generation === generation && state.currentSession === session;
 
 			function sendNow(item: PendingWebSocketOutbound): void {
-				if (!state.connected) {
+				const session = state.currentSession;
+				if (!state.connected || session === undefined) {
 					emitOutbound({
 						kind: "rejected",
 						seq: item.seq,
@@ -381,12 +401,6 @@ function webSocketSessionEventNode(
 					});
 					return;
 				}
-				const session = state.currentSession;
-				if (session === undefined) {
-					// Opened inside connectSession, whose handle is not back yet: it waits for the handle.
-					state.pendingOutbound.push(item);
-					return;
-				}
 				const generation = state.generation;
 				const sendId = state.seq++;
 				state.liveSends.set(sendId, item);
@@ -396,11 +410,11 @@ function webSocketSessionEventNode(
 				if (!sameConnection(generation, session) || !state.liveSends.has(sendId)) return;
 				let done = false;
 				// The send ends once: with the driver's first answer, or with what its call threw, unless the
-				// connection's end has ended it already.
+				// connection's end has ended it already; an answer after that is none, and the send is still
+				// the driver's to cancel.
 				const finish = (result: DriverResult<WebSocketSendResult>) => {
-					if (done) return;
-					done = true;
 					if (!state.active || !state.liveSends.delete(sendId)) return;
+					done = true;
 					state.sendCancels.delete(sendId);
 					if (result.ok) {
 						emitOutbound({ kind: "sent", seq: item.seq, message: item.message });
