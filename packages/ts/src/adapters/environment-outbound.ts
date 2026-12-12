@@ -441,11 +441,14 @@ export function toWebSocket<T>(
 		source,
 		name,
 		(ctx, value, callback) => {
+			// A driver that cannot send is refused before the mapping runs.
+			const driver = environmentOfGraph(graph).webSocketDriver();
+			const send = driver?.send;
+			if (!send) return undefined;
 			const message = sendOf(value);
 			// The mapping may end the lifetime: then no driver is called (R-lifetime@2).
 			if (ctx.signal.aborted) return undefined;
-			const driver = environmentOfGraph(graph).webSocketDriver();
-			return driver?.send?.(request, message, callback);
+			return send.call(driver, request, message, callback);
 		},
 		opts,
 	);

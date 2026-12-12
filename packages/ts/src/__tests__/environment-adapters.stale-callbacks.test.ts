@@ -705,3 +705,71 @@ describe("a WebSocket session whose connection opens inside connectSession (re-r
 		}
 	});
 });
+
+// Finding 5: the mapping runs only for a driver that can send.
+describe("toWebSocket maps a value only for a driver that can send (re-review 4 finding 5)", () => {
+	const run = (websocket: unknown, sendOf: (value: string) => WebSocketSend) => {
+		const g = graph({
+			timers: manualClock().timers,
+			environment: new EnvironmentDrivers({ websocket } as never),
+		});
+		const source = g.node<string>([], null, { name: "source" });
+		const bundle = toWebSocket(g, source, { url: "ws://example.test" }, sendOf, { name: "egress" });
+		const seen: unknown[] = [];
+		bundle.events.subscribe((wave) => {
+			for (const m of wave)
+				if (m[0] === "ERROR") seen.push(["ERROR", m[1]]);
+				else if (m[0] === "DATA") {
+					const event = m[1] as { kind: string; error?: unknown };
+					seen.push(event.error === undefined ? event.kind : [event.kind, event.error]);
+				}
+		});
+		source.set("alpha");
+		return seen;
+	};
+	const connect = (): never => {
+		throw new Error("not used");
+	};
+	const missing = "egress: missing environment driver capability";
+
+	for (const [title, driver] of [
+		["without send", { connect }],
+		["absent", undefined],
+	] as const)
+		it(`a driver ${title}: the mapping does not run, and the reason is the missing capability`, () => {
+			let mapped = 0;
+			const seen = run(driver, () => {
+				mapped += 1;
+				throw new Error("MAPPER");
+			});
+			expect(mapped).toBe(0);
+			expect(seen).toEqual(["attempt", ["exhausted", missing], ["ERROR", missing]]);
+		});
+
+	it("a driver with send: the mapping runs once, its error ends the adapter, and send keeps its driver as this", () => {
+		let mapped = 0;
+		const sent: unknown[] = [];
+		class Driver {
+			readonly owner = "driver";
+			connect = connect;
+			send(_request: WebSocketRequest, message: WebSocketSend, done: (result: unknown) => void) {
+				sent.push([this.owner, text(message)]);
+				done({ ok: true, value: { sent: true } });
+				return () => {};
+			}
+		}
+		expect(
+			run(new Driver(), (value) => {
+				mapped += 1;
+				return { data: value } as never;
+			}),
+		).toEqual(["attempt", "sent"]);
+		expect([mapped, sent]).toEqual([1, [["driver", "alpha"]]]);
+		const failed = run(new Driver(), () => {
+			throw new Error("MAPPER");
+		});
+		expect(failed).toHaveLength(3);
+		expect(JSON.stringify(failed)).not.toContain("missing environment");
+		expect(sent).toHaveLength(1);
+	});
+});
