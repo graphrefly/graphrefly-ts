@@ -779,8 +779,6 @@ describe("local-untrusted-js-compute: an answer or an error the module has seen 
 	}
 });
 
-// Codex's second re-review of 2026-12-09, item 2: the timeout starts when the driver is called
-// (graphrefly-ts:D230 (1)), not before the attempt's digests are checked.
 // Codex's fifth re-review, 2026-12-12, F3: stopping an input may advance the graph's clock while the
 // attempt's timer is still set.
 describe("local-untrusted-js-compute: a graph timer that fires while the close stops its inputs (graphrefly-ts:D242 (2))", () => {
@@ -828,6 +826,8 @@ describe("local-untrusted-js-compute: a graph timer that fires while the close s
 	});
 });
 
+// Codex's second re-review of 2026-12-09, item 2: the timeout starts when the driver is called
+// (graphrefly-ts:D230 (1)), not before the attempt's digests are checked.
 describe("local-untrusted-js-compute: the attempt's timer starts at its driver call (graphrefly-ts:D230 (1))", () => {
 	it("no timer runs before driver.execute is called", async () => {
 		const clock = manualClock();

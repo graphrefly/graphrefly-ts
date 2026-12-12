@@ -481,10 +481,10 @@ describe("C-61: a live operator whose inner slot is a state is not restored", {
 	}
 	/** The registry with each operator's entry copied, or calling the built-in one. */
 	const standIns = [
-		Object.fromEntries(names.map((ref) => [ref, { ...(registry[ref] as object) }])),
+		Object.fromEntries(names.map((ref) => [ref, { ...(defaultRestoreRegistry[ref] as object) }])),
 		Object.fromEntries(
 			names.map((ref) => {
-				const entry = registry[ref] as GraphRecipeFactory<unknown>;
+				const entry = defaultRestoreRegistry[ref] as GraphRecipeFactory<unknown>;
 				return [
 					ref,
 					{ ...entry, build: (config: unknown, ctx: never) => entry.build(config, ctx) },

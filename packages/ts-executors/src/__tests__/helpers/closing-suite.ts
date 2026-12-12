@@ -459,15 +459,15 @@ export function closingSuite(harness: ClosingHarness): void {
 }
 
 /** The node as an input whose unsubscribe also runs onStop, as a computed node's abort listener would. */
-export function stopping<N extends Node<never>>(node: N, onStop: (() => void) | undefined): N {
+export function stopping<T>(node: Node<T>, onStop: (() => void) | undefined): Node<T> {
 	if (onStop === undefined) return node;
 	return {
-		subscribe(sink: never) {
+		subscribe(sink: Parameters<Node<T>["subscribe"]>[0]) {
 			const unsubscribe = node.subscribe(sink);
 			return () => {
 				unsubscribe();
 				onStop();
 			};
 		},
-	} as unknown as N;
+	} as unknown as Node<T>;
 }
