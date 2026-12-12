@@ -127,7 +127,7 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 	const driver: LocalUntrustedJsComputeDriver = {
 		...successfulDriver(),
 		execute(...args) {
-			const answer = held(...args).then(watched);
+			const answer = Promise.resolve(held(...args)).then(watched);
 			return {
 				// biome-ignore lint/suspicious/noThenProperty: the module's await hands its own callbacks here, so the test acts right after the error reaches it.
 				then: (resolve: (value: unknown) => void, reject: (error: unknown) => void) =>
