@@ -362,8 +362,8 @@ interface LocalUntrustedJsComputeActiveAttempt {
 	timeoutPending: boolean;
 	/** The graph's timer fired: the attempt ends as a timeout. */
 	timedOut: boolean;
-	/** The driver answered a timeout first: it is held, and takes no cancellation (D230 (3), (5)). */
-	timeoutHeld: boolean;
+	/** The driver answered or threw: what the attempt ends with is fixed, and it takes no cancellation. */
+	answered: boolean;
 	/** Releases a timeout the driver answered, held until the graph's timer fires. */
 	releaseHeldTimeout?: () => void;
 }
@@ -650,28 +650,28 @@ export function localUntrustedJsComputeRuntime(
 							record.releaseHeldTimeout?.();
 						}, record.manifest.executionTimeoutMs);
 					},
-					// The answer passed its check: what the attempt ends with is fixed now, not when this
-					// function goes on with it (graphrefly-ts:D199 (1), D230, D238). Another answer clears
-					// the timer; a timeout answered first is held and takes no cancellation.
+					// The answer passed its check, or the driver threw: what the attempt ends with is fixed
+					// now, not when this function goes on with it (graphrefly-ts:D199 (1), D230, D238,
+					// D242), and it takes no cancellation (D243). Only a timeout keeps the timer, which it
+					// is held for.
 					onAnswer: (answer) => {
 						stoppedFirst = record.cancelled;
-						if (answer.outcome === "timeout" && record.timeoutPending && !record.cancelled)
-							record.timeoutHeld = true;
-						else clearAttemptTimer(record);
+						record.answered = true;
+						if (answer?.outcome !== "timeout") clearAttemptTimer(record);
 					},
 				},
 			);
 		} catch (error: unknown) {
 			if (driverCalled) thrownErrorType = driverErrorType(error);
-			driverOutcome = record.cancelled
-				? driverCalled
-					? unansweredCancellation
-					: canceledBeforeAllocation
-				: Object.freeze({
-						outcome: "failed",
-						code: "local-untrusted-js-compute-runtime-failed",
-						cleanup: "failed",
-					});
+			driverOutcome = stoppedFirst
+				? unansweredCancellation
+				: record.cancelled && !driverCalled
+					? canceledBeforeAllocation
+					: Object.freeze({
+							outcome: "failed",
+							code: "local-untrusted-js-compute-runtime-failed",
+							cleanup: "failed",
+						});
 		}
 		// A timeout the driver answered is written when the graph's timer fires, or at once when
 		// closing has begun (graphrefly-ts:D230).
@@ -982,7 +982,7 @@ export function localUntrustedJsComputeRuntime(
 								settled: false,
 								timeoutPending: false,
 								timedOut: false,
-								timeoutHeld: false,
+								answered: false,
 							};
 							active.set(key, record);
 							emitLifecycle(record, "admitted");
@@ -1057,7 +1057,7 @@ export function localUntrustedJsComputeRuntime(
 						record.settled ||
 						record.cancelled ||
 						record.timedOut ||
-						record.timeoutHeld ||
+						record.answered ||
 						consumedCancellationAdmissions.has(admission.admissionId) ||
 						!cancellationMatchesLocalAttempt(admission, record)
 					) {
@@ -1117,13 +1117,14 @@ export async function runLocalUntrustedJsComputeAttempt(
 
 /**
  * Checks one attempt, then calls its driver. beforeDriverCall runs right before that call, onAnswer
- * as soon as the driver's answer passed its check.
+ * as soon as the driver's answer passed its check, or with none as soon as the driver threw or its
+ * answer failed the check.
  */
 async function runAttempt(
 	opts: RunLocalUntrustedJsComputeAttemptOptions,
 	hooks: {
 		readonly beforeDriverCall: () => void;
-		readonly onAnswer: (answer: LocalUntrustedJsComputeDriverOutcome) => void;
+		readonly onAnswer: (answer?: LocalUntrustedJsComputeDriverOutcome) => void;
 	},
 ): Promise<LocalUntrustedJsComputeDriverOutcome> {
 	const manifest = localUntrustedJsComputeManifest(opts.manifest);
@@ -1159,29 +1160,35 @@ async function runAttempt(
 			cleanup: "succeeded",
 		});
 	hooks.beforeDriverCall();
-	const outcome = await opts.driver.execute(
-		Object.freeze({
-			runId: args.runId,
-			attempt: args.attempt,
-			epoch: args.epoch,
-			manifestFingerprint: manifest.fingerprint,
-			hostBindingDigest: readiness.hostBindingDigest,
-			runAdmissionId: opts.runAdmission.admissionId,
-			signal: opts.signal,
-		}),
-		args,
-		Object.freeze({
-			bundle: new Uint8Array(opts.material.bundle),
-			input: cloneJson(opts.material.input, "local untrusted JS compute input"),
-		}),
-		manifest,
-	);
-	const answer = localUntrustedJsComputeDriverOutcome(
-		outcome,
-		args,
-		manifest,
-		opts.runAdmission.admissionId,
-	);
+	let answer: LocalUntrustedJsComputeDriverOutcome;
+	try {
+		const outcome = await opts.driver.execute(
+			Object.freeze({
+				runId: args.runId,
+				attempt: args.attempt,
+				epoch: args.epoch,
+				manifestFingerprint: manifest.fingerprint,
+				hostBindingDigest: readiness.hostBindingDigest,
+				runAdmissionId: opts.runAdmission.admissionId,
+				signal: opts.signal,
+			}),
+			args,
+			Object.freeze({
+				bundle: new Uint8Array(opts.material.bundle),
+				input: cloneJson(opts.material.input, "local untrusted JS compute input"),
+			}),
+			manifest,
+		);
+		answer = localUntrustedJsComputeDriverOutcome(
+			outcome,
+			args,
+			manifest,
+			opts.runAdmission.admissionId,
+		);
+	} catch (error: unknown) {
+		hooks.onAnswer();
+		throw error;
+	}
 	hooks.onAnswer(answer);
 	return answer;
 }

@@ -61,9 +61,14 @@ interface ComputeBuilt extends Built {
 	cancel(): Promise<string | undefined>;
 	/** Answers the held driver call with a failure. */
 	answerDriverFailed(): void;
+	/** Answers the held driver call with a value that fails the module's check. */
+	answerDriverInvalid(): void;
+	/** Makes the held driver call throw. */
+	throwDriver(): void;
 	/**
-	 * Resolves when the module first reads the driver's next answer, as it checks it. A test that
-	 * awaits it acts after the check and before the module goes on with the answer.
+	 * Resolves when the module first reads the driver's next answer, as it checks it, or when the
+	 * driver's error reaches the module's await. A test that awaits it acts after the module has seen
+	 * the answer or the error, and before it goes on with it.
 	 */
 	answerRead(): Promise<void>;
 }
@@ -74,18 +79,18 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 	let holdMaterial = false;
 	let answerMaterial: (() => void) | undefined;
 	let holdDriver = opts.holdDriver ?? false;
-	type How = "succeed" | "fail" | "throw" | "timeout" | "on-abort";
+	type How = "succeed" | "fail" | "invalid" | "throw" | "timeout" | "on-abort";
 	let answerDriver: ((how: How) => void) | undefined;
 	const execute = successfulDriver().execute;
 	// The driver's answer tells the test when the module first reads it (answerRead). A promise's
 	// resolution reads `then` before the module does, so that read is not counted.
 	let markAnswerRead: (() => void) | undefined;
+	const read = () => {
+		const mark = markAnswerRead;
+		markAnswerRead = undefined;
+		mark?.();
+	};
 	const watched = <T extends object>(answer: T): T => {
-		const read = () => {
-			const mark = markAnswerRead;
-			markAnswerRead = undefined;
-			mark?.();
-		};
 		return new Proxy(answer, {
 			get(target, key, receiver) {
 				if (key !== "then") read();
@@ -121,8 +126,16 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 	};
 	const driver: LocalUntrustedJsComputeDriver = {
 		...successfulDriver(),
-		async execute(...args) {
-			return watched(await held(...args));
+		execute(...args) {
+			const answer = held(...args).then(watched);
+			return {
+				// biome-ignore lint/suspicious/noThenProperty: the module's await hands its own callbacks here, so the test acts right after the error reaches it.
+				then: (resolve: (value: unknown) => void, reject: (error: unknown) => void) =>
+					answer.then(resolve, (error: unknown) => {
+						reject(error);
+						read();
+					}),
+			} as never;
 		},
 	};
 	const held: LocalUntrustedJsComputeDriver["execute"] = async (...args) => {
@@ -152,6 +165,7 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 				};
 			if (how === "throw")
 				throw Object.assign(new Error("runner lost"), { name: "RunnerLostError" });
+			if (how === "invalid") return { outcome: "unknown", cleanup: "succeeded" } as never;
 			if (how === "fail")
 				return { outcome: "failed", code: "runner-crashed", cleanup: "succeeded" } as never;
 		}
@@ -214,6 +228,8 @@ async function build(opts: ComputeOptions = {}): Promise<ComputeBuilt> {
 		answerDriverTimeout: () => answerDriver?.("timeout"),
 		answerDriverOnAbort: () => answerDriver?.("on-abort"),
 		answerDriverFailed: () => answerDriver?.("fail"),
+		answerDriverInvalid: () => answerDriver?.("invalid"),
+		throwDriver: () => answerDriver?.("throw"),
 		answerRead: () =>
 			new Promise<void>((resolve) => {
 				markAnswerRead = resolve;
@@ -636,7 +652,7 @@ describe("local-untrusted-js-compute: an answer is fixed once it is checked (gra
 	});
 });
 
-// The user's word of 2026-12-09, “转告开工”, relayed twice: after an accepted user cancellation a
+// The user's word of 2026-12-11, “转告开工”, relayed twice: after an accepted user cancellation a
 // failure the driver answers ends the attempt canceled, and a result stays a result
 // (graphrefly-ts:D240).
 describe("local-untrusted-js-compute: an answer after an accepted cancellation (graphrefly-ts:D240)", () => {
@@ -670,6 +686,91 @@ describe("local-untrusted-js-compute: an answer after an accepted cancellation (
 		expect(built.outcomes).toEqual([expect.objectContaining({ kind: "result" })]);
 		await built.dispose();
 	});
+});
+
+// The user's word of 2026-12-11, “按建议开工”, relayed once: a driver error the module has seen, an
+// answer that fails its check included, fixes the failure as a checked answer does
+// (graphrefly-ts:D242); and an attempt whose driver answered or threw takes no cancellation
+// (graphrefly-ts:D243). Codex's fourth re-review of 2026-12-11, finding 3.
+describe("local-untrusted-js-compute: an answer or an error the module has seen is fixed (graphrefly-ts:D242, D243)", () => {
+	const answers = {
+		"a result": ["answerDriver", "result"],
+		"a failure": ["answerDriverFailed", "failure"],
+		"a thrown error": ["throwDriver", "failure"],
+		"an answer that fails its check": ["answerDriverInvalid", "failure"],
+	} as const;
+	const held = async () => {
+		const clock = manualClock({ reuse: true });
+		const built = await build({ holdDriver: true, timers: clock.timers });
+		built.lateInput!();
+		await built.driverEntered();
+		return { clock, built };
+	};
+	const cleanupOf = (outcome: ExecutorOutcome | undefined) =>
+		(outcome as { metadata?: { cleanup?: string } } | undefined)?.metadata?.cleanup;
+
+	for (const [answer, [reply, kind]] of Object.entries(answers)) {
+		const unanswered = answer === "a thrown error" || answer === "an answer that fails its check";
+		for (const after of ["the graph's timer", "a close", "a cancellation"] as const)
+			it(`${answer}, then ${after}: ${kind}`, async () => {
+				const { clock, built } = await held();
+				const read = built.answerRead();
+				built[reply]();
+				await read;
+				if (after === "the graph's timer") clock.advance(1_000);
+				else if (after === "a close") await built.dispose();
+				else expect(await built.cancel()).toBe("rejected");
+				await settle();
+				expect(built.outcomes).toEqual([expect.objectContaining({ kind })]);
+				if (unanswered) expect(cleanupOf(built.outcomes[0])).toBe("failed");
+				expect(clock.running).toBe(0);
+				await built.dispose();
+				expect(built.outcomes).toHaveLength(1);
+			});
+	}
+
+	for (const [answer, reply] of [
+		["a thrown error", "throwDriver"],
+		["an answer that fails its check", "answerDriverInvalid"],
+	] as const) {
+		it(`an accepted cancellation, then ${answer}: canceled, with unverifiable cleanup and the error's kind`, async () => {
+			const { clock, built } = await held();
+			expect(await built.cancel()).toBe("accepted");
+			built[reply]();
+			await settle();
+			expect(built.outcomes).toEqual([
+				expect.objectContaining({
+					kind: "canceled",
+					metadata: expect.objectContaining({
+						cleanup: "unverifiable",
+						errorType: reply === "throwDriver" ? "RunnerLostError" : "TypeError",
+					}),
+				}),
+			]);
+			expect(clock.running).toBe(0);
+			await built.dispose();
+		});
+
+		it(`a close, then ${answer}: canceled, with unverifiable cleanup`, async () => {
+			const { built } = await held();
+			const disposing = built.dispose();
+			built[reply]();
+			await disposing;
+			expect(built.outcomes).toEqual([expect.objectContaining({ kind: "canceled" })]);
+			expect(cleanupOf(built.outcomes[0])).toBe("unverifiable");
+		});
+
+		it(`the graph's timer, then ${answer}: a timeout, and no cancellation`, async () => {
+			const { clock, built } = await held();
+			clock.advance(1_000);
+			expect(await built.cancel()).toBe("rejected");
+			built[reply]();
+			await settle();
+			expect(built.outcomes).toEqual([expect.objectContaining({ kind: "timeout" })]);
+			expect(cleanupOf(built.outcomes[0])).toBe("failed");
+			await built.dispose();
+		});
+	}
 });
 
 // Codex's second re-review of 2026-12-09, item 2: the timeout starts when the driver is called
