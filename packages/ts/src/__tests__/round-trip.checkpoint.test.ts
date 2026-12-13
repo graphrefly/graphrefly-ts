@@ -482,10 +482,22 @@ describe("every build function, captured, restored and captured again (R-checkpo
 	});
 
 	it.each([
-		["reactiveList", (g: Graph) => reactiveList(g, [1], { name: "" }), reactiveListOf],
-		["reactiveLog", (g: Graph) => reactiveLog(g, [1], { name: "" }), reactiveLogOf],
-		["reactiveIndex", (g: Graph) => reactiveIndex(g, { name: "" }), reactiveIndexOf],
-		["reactiveMap", (g: Graph) => reactiveMap(g, { name: "" }), reactiveMapOf],
+		[
+			"reactiveList",
+			(g: Graph) => reactiveList(g, [1], { name: "" }),
+			(g: Graph) => reactiveListOf(g, ""),
+		],
+		[
+			"reactiveLog",
+			(g: Graph) => reactiveLog(g, [1], { name: "" }),
+			(g: Graph) => reactiveLogOf(g, ""),
+		],
+		[
+			"reactiveIndex",
+			(g: Graph) => reactiveIndex(g, { name: "" }),
+			(g: Graph) => reactiveIndexOf(g, ""),
+		],
+		["reactiveMap", (g: Graph) => reactiveMap(g, { name: "" }), (g: Graph) => reactiveMapOf(g, "")],
 	] as const)("a %s named with nothing is named as any other (D249)", (_kind, make, of) => {
 		const g = graph();
 		const { delta, snapshot } = make(g);
@@ -494,7 +506,7 @@ describe("every build function, captured, restored and captured again (R-checkpo
 		expect(() => make(g)).toThrow(/duplicate/);
 		expect(g.describe()).toEqual(before);
 		const restored = restoreGraph(json(g.checkpoint()), { registry });
-		expect(of(restored, "").delta).toBe(restored.find("/delta"));
+		expect(of(restored).delta).toBe(restored.find("/delta"));
 	});
 
 	// Known to fail, found by these tests and left as they are.
