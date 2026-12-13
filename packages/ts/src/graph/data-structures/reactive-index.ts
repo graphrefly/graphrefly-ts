@@ -27,6 +27,7 @@ import {
 	type CollectionCoreOptions,
 	collectionCore,
 	lightReactiveView,
+	type PlaceMember,
 	type ReactiveView,
 	ViewMemoCache,
 } from "./core.js";
@@ -327,14 +328,16 @@ export function restoreReactiveIndexFromBackendState<K, V = unknown>(
 	graph: Graph,
 	initialRows: readonly IndexRow<K, V>[],
 	options: ReactiveIndexOptions = {},
+	place?: PlaceMember,
 ): ReactiveIndex<K, V> {
-	return createReactiveIndex(graph, options, initialRows);
+	return createReactiveIndex(graph, options, initialRows, place);
 }
 
 function createReactiveIndex<K, V = unknown>(
 	graph: Graph,
 	options: ReactiveIndexOptions,
 	initialRows: readonly IndexRow<K, V>[] = [],
+	place?: PlaceMember,
 ): ReactiveIndex<K, V> {
 	const { capacity } = options;
 	const name = moduleName(graph, options.name, "reactiveIndex");
@@ -357,6 +360,7 @@ function createReactiveIndex<K, V = unknown>(
 					},
 				}
 			: undefined,
+		place,
 	);
 	const binds: Array<() => void> = [];
 	const bindDeps = new WeakSet<Node<unknown>>();
@@ -507,8 +511,12 @@ function createReactiveIndex<K, V = unknown>(
 	let disposed = false;
 	const handle: ReactiveIndex<K, V> = {
 		delta: core.delta,
-		snapshot: core.snapshot,
-		request: core.request,
+		get snapshot() {
+			return core.snapshot;
+		},
+		get request() {
+			return core.request;
+		},
 
 		get size(): number {
 			return backend.size;

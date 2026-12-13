@@ -31,10 +31,11 @@ import {
 	OperatorInputsError,
 	toCheckpointJson,
 } from "./checkpoint.js";
+import type { PlaceMember } from "./data-structures/core.js";
 import type { IndexRow, ReactiveIndex } from "./data-structures/reactive-index.js";
 import { restoreReactiveIndexFromBackendState } from "./data-structures/reactive-index.js";
-import { type ReactiveList, reactiveList } from "./data-structures/reactive-list.js";
-import { type ReactiveLog, reactiveLog } from "./data-structures/reactive-log.js";
+import { createReactiveList, type ReactiveList } from "./data-structures/reactive-list.js";
+import { createReactiveLog, type ReactiveLog } from "./data-structures/reactive-log.js";
 import {
 	type ReactiveMap,
 	restoreReactiveMapFromBackendState,
@@ -58,6 +59,7 @@ import {
 	forgetRestoredCollections,
 	keptCollections,
 	markRestoredGraph,
+	restoredNode,
 } from "./restored-modules.js";
 import { timer } from "./sources.js";
 import { timeRecipes } from "./time.js";
@@ -221,10 +223,33 @@ export const timerRestoreDescriptor: GraphRecipeFactory<TimerConfig> = {
 };
 
 type RestoredCollection =
-	| { kind: "reactiveList"; collection: ReactiveList<unknown> }
-	| { kind: "reactiveIndex"; collection: ReactiveIndex<unknown, unknown> }
-	| { kind: "reactiveLog"; collection: ReactiveLog<unknown> }
-	| { kind: "reactiveMap"; collection: ReactiveMap<unknown, unknown> };
+	| { kind: "reactiveList"; collection: ReactiveList<unknown>; members: CollectionMembers }
+	| {
+			kind: "reactiveIndex";
+			collection: ReactiveIndex<unknown, unknown>;
+			members: CollectionMembers;
+	  }
+	| { kind: "reactiveLog"; collection: ReactiveLog<unknown>; members: CollectionMembers }
+	| { kind: "reactiveMap"; collection: ReactiveMap<unknown, unknown>; members: CollectionMembers };
+
+/** How to build each node of a restored collection after its first, by id. */
+type CollectionMembers = Map<string, () => Node<unknown>>;
+
+/** Each member waits for its own turn, so one replaced with another recipe is built by that alone. */
+function placeInTurn(graph: Graph): { members: CollectionMembers; place: PlaceMember } {
+	const members: CollectionMembers = new Map();
+	return {
+		members,
+		place<N>(id: string | undefined, build: () => N): () => N {
+			let node: N | undefined;
+			members.set(id as string, build as () => Node<unknown>);
+			return () => {
+				node ??= restoredNode<N>(graph, id as string);
+				return node;
+			};
+		},
+	};
+}
 
 // The collections a restore builds are kept by graph: each collection's restored entry
 // (`reactiveListOf` and the others) gives its handle (graphrefly-ts:D215).
@@ -345,8 +370,10 @@ function restoredList(ctx: GraphRestoreExtensionContext, ref: string): ReactiveL
 	if (ctx.deps.length !== 0) {
 		throw new Error(CHECKPOINT_REFUSAL.unbuiltDependencies);
 	}
-	const collection = reactiveList(ctx.graph, backendArray(ctx.checkpoint, ref), { name: base });
-	restoredCollectionMap(ctx.graph).set(base, { kind: "reactiveList", collection });
+	const { members, place } = placeInTurn(ctx.graph);
+	const state = backendArray(ctx.checkpoint, ref);
+	const collection = createReactiveList(ctx.graph, state, { name: base }, place);
+	restoredCollectionMap(ctx.graph).set(base, { kind: "reactiveList", collection, members });
 	return collection;
 }
 
@@ -356,8 +383,9 @@ function restoredIndex(ctx: GraphRestoreExtensionContext, ref: string): Reactive
 		throw new Error(CHECKPOINT_REFUSAL.unbuiltDependencies);
 	}
 	const rows = indexRows(ctx.checkpoint, ref);
-	const collection = restoreReactiveIndexFromBackendState(ctx.graph, rows, { name: base });
-	restoredCollectionMap(ctx.graph).set(base, { kind: "reactiveIndex", collection });
+	const { members, place } = placeInTurn(ctx.graph);
+	const collection = restoreReactiveIndexFromBackendState(ctx.graph, rows, { name: base }, place);
+	restoredCollectionMap(ctx.graph).set(base, { kind: "reactiveIndex", collection, members });
 	return collection;
 }
 
@@ -373,11 +401,11 @@ function restoredLog(
 	if (ctx.config.maxSize !== undefined && state.length > ctx.config.maxSize) {
 		throw new Error(`restoreGraph: '${ref}' node '${ctx.id}' backendState exceeds config.maxSize`);
 	}
-	const collection = reactiveLog(ctx.graph, state, {
-		name: base,
-		...(ctx.config.maxSize !== undefined ? { maxSize: ctx.config.maxSize } : {}),
-	});
-	restoredCollectionMap(ctx.graph).set(base, { kind: "reactiveLog", collection });
+	const { members, place } = placeInTurn(ctx.graph);
+	const { maxSize } = ctx.config;
+	const options = { name: base, ...(maxSize !== undefined ? { maxSize } : {}) };
+	const collection = createReactiveLog(ctx.graph, state, options, place);
+	restoredCollectionMap(ctx.graph).set(base, { kind: "reactiveLog", collection, members });
 	return collection;
 }
 
@@ -387,63 +415,27 @@ function restoredMapNode(ctx: GraphRestoreExtensionContext, ref: string): Node<u
 		throw new Error(CHECKPOINT_REFUSAL.unbuiltDependencies);
 	}
 	const entries = mapEntries(ctx.checkpoint, ref);
-	const collection = restoreReactiveMapFromBackendState(ctx.graph, entries, { name: base });
-	restoredCollectionMap(ctx.graph).set(base, { kind: "reactiveMap", collection });
-	const node = ctx.graph.find(ctx.id);
-	if (node === undefined) {
-		throw new Error(`restoreGraph: '${ref}' node '${ctx.id}' was not restored`);
-	}
-	return node;
+	const { members, place } = placeInTurn(ctx.graph);
+	const collection = restoreReactiveMapFromBackendState(ctx.graph, entries, { name: base }, place);
+	restoredCollectionMap(ctx.graph).set(base, { kind: "reactiveMap", collection, members });
+	return restoredNode(ctx.graph, ctx.id);
 }
 
-function existingMapNode(
+/** Build a collection's member after its first, now that its turn has come. */
+function collectionMember(
 	ctx: GraphRestoreExtensionContext,
 	ref: string,
+	kind: RestoredCollection["kind"],
 	suffix: "/apply" | "/snapshotPrep" | "/delta" | "/snapshot" | "/snapshotRequest",
 ): Node<unknown> {
 	const base = collectionBaseId(ctx.id, suffix, ref);
 	const item = restoredCollectionMap(ctx.graph).get(base);
-	if (item === undefined || item.kind !== "reactiveMap") {
-		throw new Error(`restoreGraph: '${ref}' node '${ctx.id}' is missing restored '${base}/intent'`);
-	}
-	const node = ctx.graph.find(ctx.id);
-	if (node === undefined) {
-		throw new Error(`restoreGraph: '${ref}' node '${ctx.id}' was not restored`);
-	}
-	return node;
-}
-
-function existingCollection(
-	ctx: GraphRestoreExtensionContext,
-	ref: string,
-	kind: RestoredCollection["kind"],
-): RestoredCollection {
-	const base = collectionBaseId(ctx.id, "/snapshot", ref);
-	// The snapshot declares the delta and the request state (graphrefly-ts:D172).
-	if (ctx.deps.length !== 2) {
-		throw new Error(CHECKPOINT_REFUSAL.unbuiltDependencies);
-	}
-	const item = restoredCollectionMap(ctx.graph).get(base);
-	if (item === undefined || item.kind !== kind) {
-		throw new Error(`restoreGraph: '${ref}' node '${ctx.id}' is missing restored '${base}/delta'`);
-	}
-	return item;
-}
-
-function existingCollectionRequest(
-	ctx: GraphRestoreExtensionContext,
-	ref: string,
-	kind: RestoredCollection["kind"],
-): Node<unknown> {
-	const base = collectionBaseId(ctx.id, "/snapshotRequest", ref);
-	if (ctx.deps.length !== 0) {
-		throw new Error(CHECKPOINT_REFUSAL.unbuiltDependencies);
-	}
-	const item = restoredCollectionMap(ctx.graph).get(base);
-	if (item === undefined || item.kind !== kind) {
-		throw new Error(`restoreGraph: '${ref}' node '${ctx.id}' is missing restored '${base}/delta'`);
-	}
-	return item.collection.request as Node<unknown>;
+	const first = kind === "reactiveMap" ? "intent" : "delta";
+	if (item === undefined || item.kind !== kind)
+		throw new Error(
+			`restoreGraph: '${ref}' node '${ctx.id}' is missing restored '${base}/${first}'`,
+		);
+	return (item.members.get(ctx.id) as () => Node<unknown>)();
 }
 
 function validateLogConfig(config: GraphCheckpointJson | undefined, ref: string): LogConfig {
@@ -473,7 +465,7 @@ export const reactiveListRequestRestoreDescriptor: GraphRestoreExtension<undefin
 		return noCollectionConfig(config, "reactiveList.request");
 	},
 	create(ctx) {
-		return existingCollectionRequest(ctx, "reactiveList.request", "reactiveList");
+		return collectionMember(ctx, "reactiveList.request", "reactiveList", "/snapshotRequest");
 	},
 };
 
@@ -483,8 +475,7 @@ export const reactiveListSnapshotRestoreDescriptor: GraphRestoreExtension<undefi
 		return noCollectionConfig(config, "reactiveList.snapshot");
 	},
 	create(ctx) {
-		return existingCollection(ctx, "reactiveList.snapshot", "reactiveList").collection
-			.snapshot as Node<unknown>;
+		return collectionMember(ctx, "reactiveList.snapshot", "reactiveList", "/snapshot");
 	},
 };
 
@@ -504,7 +495,7 @@ export const reactiveIndexRequestRestoreDescriptor: GraphRestoreExtension<undefi
 		return noCollectionConfig(config, "reactiveIndex.request");
 	},
 	create(ctx) {
-		return existingCollectionRequest(ctx, "reactiveIndex.request", "reactiveIndex");
+		return collectionMember(ctx, "reactiveIndex.request", "reactiveIndex", "/snapshotRequest");
 	},
 };
 
@@ -514,8 +505,7 @@ export const reactiveIndexSnapshotRestoreDescriptor: GraphRestoreExtension<undef
 		return noCollectionConfig(config, "reactiveIndex.snapshot");
 	},
 	create(ctx) {
-		return existingCollection(ctx, "reactiveIndex.snapshot", "reactiveIndex").collection
-			.snapshot as Node<unknown>;
+		return collectionMember(ctx, "reactiveIndex.snapshot", "reactiveIndex", "/snapshot");
 	},
 };
 
@@ -535,7 +525,7 @@ export const reactiveLogRequestRestoreDescriptor: GraphRestoreExtension<LogConfi
 		return validateLogConfig(config, "reactiveLog.request");
 	},
 	create(ctx) {
-		return existingCollectionRequest(ctx, "reactiveLog.request", "reactiveLog");
+		return collectionMember(ctx, "reactiveLog.request", "reactiveLog", "/snapshotRequest");
 	},
 };
 
@@ -545,8 +535,7 @@ export const reactiveLogSnapshotRestoreDescriptor: GraphRestoreExtension<LogConf
 		return validateLogConfig(config, "reactiveLog.snapshot");
 	},
 	create(ctx) {
-		return existingCollection(ctx, "reactiveLog.snapshot", "reactiveLog").collection
-			.snapshot as Node<unknown>;
+		return collectionMember(ctx, "reactiveLog.snapshot", "reactiveLog", "/snapshot");
 	},
 };
 
@@ -566,7 +555,7 @@ export const reactiveMapApplyRestoreDescriptor: GraphRestoreExtension<undefined>
 		return noCollectionConfig(config, "reactiveMap.apply");
 	},
 	create(ctx) {
-		return existingMapNode(ctx, "reactiveMap.apply", "/apply");
+		return collectionMember(ctx, "reactiveMap.apply", "reactiveMap", "/apply");
 	},
 };
 
@@ -576,7 +565,7 @@ export const reactiveMapRequestRestoreDescriptor: GraphRestoreExtension<undefine
 		return noCollectionConfig(config, "reactiveMap.request");
 	},
 	create(ctx) {
-		return existingMapNode(ctx, "reactiveMap.request", "/snapshotRequest");
+		return collectionMember(ctx, "reactiveMap.request", "reactiveMap", "/snapshotRequest");
 	},
 };
 
@@ -586,7 +575,7 @@ export const reactiveMapSnapshotPrepRestoreDescriptor: GraphRestoreExtension<und
 		return noCollectionConfig(config, "reactiveMap.snapshotPrep");
 	},
 	create(ctx) {
-		return existingMapNode(ctx, "reactiveMap.snapshotPrep", "/snapshotPrep");
+		return collectionMember(ctx, "reactiveMap.snapshotPrep", "reactiveMap", "/snapshotPrep");
 	},
 };
 
@@ -596,7 +585,7 @@ export const reactiveMapDeltaRestoreDescriptor: GraphRestoreExtension<undefined>
 		return noCollectionConfig(config, "reactiveMap.delta");
 	},
 	create(ctx) {
-		return existingMapNode(ctx, "reactiveMap.delta", "/delta");
+		return collectionMember(ctx, "reactiveMap.delta", "reactiveMap", "/delta");
 	},
 };
 
@@ -606,7 +595,7 @@ export const reactiveMapSnapshotRestoreDescriptor: GraphRestoreExtension<undefin
 		return noCollectionConfig(config, "reactiveMap.snapshot");
 	},
 	create(ctx) {
-		return existingMapNode(ctx, "reactiveMap.snapshot", "/snapshot");
+		return collectionMember(ctx, "reactiveMap.snapshot", "reactiveMap", "/snapshot");
 	},
 };
 
@@ -839,6 +828,40 @@ function validateCheckpointNodeJson(
 	}
 }
 
+/**
+ * Visit each id after what it depends on, otherwise in the order given. On an explicit stack, so
+ * the call stack does not bound a chain's length.
+ */
+function dependenciesFirst(
+	ids: Iterable<string>,
+	dependencies: (id: string) => readonly string[],
+	visit: (id: string) => void,
+): void {
+	const visited = new Set<string>();
+	const visiting = new Set<string>();
+	const stack: { id: string; rest: Iterator<string> }[] = [];
+	const open = (id: string): void => {
+		if (visiting.has(id)) throw notRestorable(id, "dependency cycle");
+		if (visited.has(id)) return;
+		visiting.add(id);
+		stack.push({ id, rest: dependencies(id)[Symbol.iterator]() });
+	};
+	for (const root of ids) {
+		open(root);
+		for (let top = stack.at(-1); top !== undefined; top = stack.at(-1)) {
+			const next = top.rest.next();
+			if (!next.done) {
+				open(next.value);
+				continue;
+			}
+			visit(top.id);
+			stack.pop();
+			visiting.delete(top.id);
+			visited.add(top.id);
+		}
+	}
+}
+
 function prepareCheckpoint(
 	checkpoint: GraphCheckpoint,
 	registry: GraphRestoreRegistry,
@@ -873,18 +896,11 @@ function prepareCheckpoint(
 		for (const dep of [...node.deps, ...(node.lifetime?.deps ?? [])])
 			if (!nodes.has(dep)) throw notRestorable(node.id, `missing dep '${dep}'`);
 	}
-	const visited = new Set<string>(),
-		visiting = new Set<string>();
-	const visit = (id: string): void => {
-		if (visited.has(id)) return;
-		if (visiting.has(id)) throw notRestorable(id, "dependency cycle");
-		visiting.add(id);
-		const node = nodes.get(id)!.checkpoint;
-		for (const dep of [...node.deps, ...(node.lifetime?.deps ?? [])]) visit(dep);
-		visiting.delete(id);
-		visited.add(id);
+	const dependencies = (id: string): string[] => {
+		const { deps, lifetime } = (nodes.get(id) as Prepared).checkpoint;
+		return [...deps, ...(lifetime?.deps ?? [])];
 	};
-	for (const id of nodes.keys()) visit(id);
+	dependenciesFirst(nodes.keys(), dependencies, () => {});
 	if (checkpoint.mounts !== undefined) assertArray(checkpoint.mounts, `${path}.mounts`);
 	const mountPaths = new Set<string>();
 	const mounts: PreparedCheckpoint["mounts"] = [];
@@ -1016,13 +1032,11 @@ function constructPrepared(
 		const built = new Map<string, Node<unknown>>();
 		// R-checkpoint: each node is built after its declared dependencies, otherwise in checkpoint
 		// order; no recipe function runs.
-		const buildNode = (id: string): Node<unknown> =>
+		const buildNode = (id: string): void =>
 			restoringNode(id, () => {
-				const existing = built.get(id);
-				if (existing) return existing;
 				const item = prepared.nodes.get(id) as Prepared;
 				const node = item.checkpoint;
-				const deps = node.deps.map(buildNode);
+				const deps = node.deps.map((dep) => built.get(dep) as Node<unknown>);
 				const config = item.entry?.validateConfig
 					? isExtension(item.entry)
 						? item.entry.validateConfig!(item.config, node)
@@ -1104,11 +1118,11 @@ function constructPrepared(
 				if (made.deps.length !== deps.length || made.deps.some((dep, i) => dep !== deps[i]))
 					throw notRestorable(id, CHECKPOINT_REFUSAL.unbuiltDependencies);
 				built.set(id, made);
-				return made;
 			});
+		const declared = (id: string) => (prepared.nodes.get(id) as Prepared).checkpoint.deps;
 		// R-checkpoint: every node gets its seed at construction (graphrefly-ts:D194).
 		const unseeded = buildWithRestoreSeeds(out, restoreSeedsOf(prepared), () => {
-			for (const id of prepared.nodes.keys()) buildNode(id);
+			dependenciesFirst(prepared.nodes.keys(), declared, buildNode);
 		});
 		if (unseeded.length > 0)
 			throw notRestorable(unseeded[0] as string, "its restore did not build it under its id");

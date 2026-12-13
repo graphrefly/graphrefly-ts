@@ -237,6 +237,8 @@ export class Kernel {
 	idOf: ((n: KNode) => string) | undefined;
 	/** The graph layer: a node's registered id, without allocating one (for the cycle checks). */
 	registeredIdOf: ((n: KNode) => string | undefined) | undefined;
+	/** Every id a seed has named: only such a node can be depended on before it is made. */
+	readonly seedNamed = new Set<string>();
 	readonly failureObservers: Array<(source: string, error: unknown) => void> = [];
 	created = 0;
 	staging: Map<KNode, Staged> | null = null;
@@ -404,8 +406,9 @@ export function makeKNode(k: Kernel, spec: MakeNodeSpec): KNode {
 	// R-request-order@7 (graphrefly:D826): nothing depends on a node that does not exist yet, except
 	// through a seed that named it.
 	if (spec.id !== undefined) {
+		const named = k.seedNamed.has(spec.id);
 		for (const d of spec.deps)
-			if (dependsOn(d, spec.id))
+			if (named && dependsOn(d, spec.id))
 				throw new KernelError(
 					`node: ${spec.id} would depend on itself through ${idOf(d)} (R-request-order)`,
 				);
@@ -414,7 +417,7 @@ export function makeKNode(k: Kernel, spec: MakeNodeSpec): KNode {
 				throw new KernelError(
 					`node: ${spec.id} would depend on itself through ${id} (R-request-order)`,
 				);
-			const d = k.resolveId?.(id);
+			const d = named ? k.resolveId?.(id) : undefined;
 			if (d !== undefined && dependsOn(d, spec.id))
 				throw new KernelError(
 					`node: ${spec.id} would depend on itself through ${id} (R-request-order)`,
@@ -431,6 +434,7 @@ export function makeKNode(k: Kernel, spec: MakeNodeSpec): KNode {
 				? [spec.initial]
 				: [];
 	const deps = [...spec.deps];
+	for (const id of seed?.deps ?? []) k.seedNamed.add(id);
 	const n: KNode = {
 		kernel: k,
 		node: spec.node,

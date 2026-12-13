@@ -23,7 +23,12 @@ import { trimHeadOverflow } from "../policies/collection.js";
 import type { ReactiveOpt } from "../policies/types.js";
 import { registerCollectionHold, restoredCollectionHandle } from "../restored-modules.js";
 import type { ListChange } from "./change.js";
-import { type CollectionCore, type CollectionCoreOptions, collectionCore } from "./core.js";
+import {
+	type CollectionCore,
+	type CollectionCoreOptions,
+	collectionCore,
+	type PlaceMember,
+} from "./core.js";
 
 export type ReactiveListOpt<T> = ReactiveOpt<T>;
 
@@ -174,6 +179,16 @@ export function reactiveList<T>(
 	initial?: readonly T[],
 	options: ReactiveListOptions = {},
 ): ReactiveList<T> {
+	return createReactiveList(graph, initial, options);
+}
+
+/** @internal {@link reactiveList}; a restore gives `place`. */
+export function createReactiveList<T>(
+	graph: Graph,
+	initial: readonly T[] | undefined,
+	options: ReactiveListOptions,
+	place?: PlaceMember,
+): ReactiveList<T> {
 	const { maxSize } = options;
 	const name = moduleName(graph, options.name, "reactiveList");
 
@@ -206,6 +221,7 @@ export function reactiveList<T>(
 					backendState: () => backend.snapshot(),
 				}
 			: undefined,
+		place,
 	);
 	const binds: Array<() => void> = [];
 	const bindDeps = new WeakSet<Node<unknown>>();
@@ -281,8 +297,12 @@ export function reactiveList<T>(
 	let disposed = false;
 	const handle: ReactiveList<T> = {
 		delta: core.delta,
-		snapshot: core.snapshot,
-		request: core.request,
+		get snapshot() {
+			return core.snapshot;
+		},
+		get request() {
+			return core.request;
+		},
 
 		get size(): number {
 			return backend.size;

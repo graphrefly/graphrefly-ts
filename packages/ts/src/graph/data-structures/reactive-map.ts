@@ -46,6 +46,8 @@ import type { MapChange } from "./change.js";
 import {
 	type CollectionCoreOptions,
 	lightReactiveView,
+	type PlaceMember,
+	placeNow,
 	type ReactiveView,
 	ViewMemoCache,
 } from "./core.js";
@@ -341,17 +343,20 @@ export function restoreReactiveMapFromBackendState<K, V>(
 	graph: Graph,
 	initialEntries: readonly (readonly [K, V])[],
 	options: ReactiveMapOptions<K, V> = {},
+	place?: PlaceMember,
 ): ReactiveMap<K, V> {
-	return createReactiveMap(graph, options, initialEntries);
+	return createReactiveMap(graph, options, initialEntries, place);
 }
 
 function createReactiveMap<K, V>(
 	graph: Graph,
 	options: ReactiveMapOptions<K, V>,
 	initialEntries: readonly (readonly [K, V])[] = [],
+	place: PlaceMember = placeNow,
 ): ReactiveMap<K, V> {
 	const { maxSize, defaultTtl, retention, viewCache, now } = options;
 	const name = moduleName(graph, options.name, "reactiveMap");
+	const idOf = (member: string) => (name ? `${name}/${member}` : undefined);
 	const backend = new MapBackend<K, V>({ now });
 	for (const [key, value] of initialEntries) backend.set(key, value);
 	const restorable =
@@ -413,7 +418,7 @@ function createReactiveMap<K, V>(
 	// The map's host input: its methods write intents here (graphrefly-ts:D175).
 	const intent = graph.node<MapIntent<K, V>>([], null, {
 		factory: "reactiveMap.intent",
-		name: name ? `${name}/intent` : undefined,
+		name: idOf("intent"),
 		meta: { kind: "collection_intent", collection: "reactiveMap" },
 		...(restorable ? { recipe: { ref: "reactiveMap.intent" } } : {}),
 	});
@@ -436,7 +441,6 @@ function createReactiveMap<K, V>(
 	let ttlTimer: Node<unknown> | null = null;
 	let ttlTimerDue: number | undefined;
 	const bindDeps = new WeakSet<Node<unknown>>();
-	let apply: Node<MapChange<K, V>>;
 	const selectMemo = new ViewMemoCache<
 		(value: V, key: K) => boolean,
 		ReactiveView<MapChange<K, V>, ReadonlyMap<K, V>>
@@ -478,7 +482,7 @@ function createReactiveMap<K, V>(
 		add: readonly Node<unknown>[],
 		remove: readonly (Node<unknown> | null)[],
 	): void {
-		rewireBy(ctx, apply as Node<unknown>, add, remove);
+		rewireBy(ctx, apply() as Node<unknown>, add, remove);
 	}
 
 	function scheduleTtl(ctx: Ctx): void {
@@ -560,7 +564,7 @@ function createReactiveMap<K, V>(
 		for (const item of ctx.deps[0].waves.flat() as readonly MapIntent<K, V>[]) {
 			applyIntent(ctx, item);
 		}
-		const deps = apply.deps;
+		const deps = apply().deps;
 		for (let i = 1; i < ctx.deps.length; i++) {
 			if (i === lruReader.index || i === ttlReader.index || i === retentionReader.index) continue;
 			const dep = deps[i];
@@ -599,19 +603,23 @@ function createReactiveMap<K, V>(
 		body: applyBody,
 		opts: { setup: folders.setup },
 	};
-	apply = graph.initNode(applyOp, policyInputs.deps as readonly Node<unknown>[], {
-		name: name ? `${name}/apply` : undefined,
-		meta: { kind: "collection_policy_apply", collection: "reactiveMap" },
-		...(restorable ? { recipe: { ref: "reactiveMap.apply" } } : {}),
-	});
+	const apply = place(idOf("apply"), () =>
+		graph.initNode(applyOp, policyInputs.deps as readonly Node<unknown>[], {
+			name: idOf("apply"),
+			meta: { kind: "collection_policy_apply", collection: "reactiveMap" },
+			...(restorable ? { recipe: { ref: "reactiveMap.apply" } } : {}),
+		}),
+	);
 
 	// REQUEST state the quiet snapshotPrep declares as a dependency (graphrefly-ts:D172).
-	const request = graph.node<true>([], null, {
-		factory: "reactiveMap.request",
-		name: name ? `${name}/snapshotRequest` : undefined,
-		meta: { kind: "collection_request", collection: "reactiveMap" },
-		...(restorable ? { recipe: { ref: "reactiveMap.request" } } : {}),
-	});
+	const request = place(idOf("snapshotRequest"), () =>
+		graph.node<true>([], null, {
+			factory: "reactiveMap.request",
+			name: idOf("snapshotRequest"),
+			meta: { kind: "collection_request", collection: "reactiveMap" },
+			...(restorable ? { recipe: { ref: "reactiveMap.request" } } : {}),
+		}),
+	);
 	const snapshotPrepOp: Operator<unknown, SnapshotPrep<K, V>> = {
 		factory: "reactiveMap.snapshotPrep",
 		body: (ctx: Ctx) => {
@@ -631,14 +639,12 @@ function createReactiveMap<K, V>(
 			setup: markRequestFirstRun,
 		},
 	};
-	const snapshotPrep = graph.initNode(
-		snapshotPrepOp,
-		[apply as Node<unknown>, request as Node<unknown>],
-		{
-			name: name ? `${name}/snapshotPrep` : undefined,
+	const snapshotPrep = place(idOf("snapshotPrep"), () =>
+		graph.initNode(snapshotPrepOp, [apply() as Node<unknown>, request() as Node<unknown>], {
+			name: idOf("snapshotPrep"),
 			meta: { kind: "collection_snapshot_prep", collection: "reactiveMap" },
 			...(restorable ? { recipe: { ref: "reactiveMap.snapshotPrep" } } : {}),
-		},
+		}),
 	);
 	const deltaOp: Operator<unknown, MapChange<K, V>> = {
 		factory: "reactiveMap.delta",
@@ -652,11 +658,13 @@ function createReactiveMap<K, V>(
 		},
 		opts: {},
 	};
-	const delta = graph.initNode(deltaOp, [apply as Node<unknown>, snapshotPrep as Node<unknown>], {
-		name: name ? `${name}/delta` : undefined,
-		meta: { kind: "collection_delta", collection: "reactiveMap" },
-		...(restorable ? { recipe: { ref: "reactiveMap.delta" } } : {}),
-	});
+	const delta = place(idOf("delta"), () =>
+		graph.initNode(deltaOp, [apply() as Node<unknown>, snapshotPrep() as Node<unknown>], {
+			name: idOf("delta"),
+			meta: { kind: "collection_delta", collection: "reactiveMap" },
+			...(restorable ? { recipe: { ref: "reactiveMap.delta" } } : {}),
+		}),
+	);
 	const snapshotOp: Operator<unknown, ReadonlyMap<K, V>> = {
 		factory: "reactiveMap.snapshot",
 		body: (ctx: Ctx) => {
@@ -665,16 +673,23 @@ function createReactiveMap<K, V>(
 		},
 		opts: {},
 	};
-	const snapshot = graph.initNode(snapshotOp, [snapshotPrep as Node<unknown>], {
-		name: name ? `${name}/snapshot` : undefined,
-		meta: { kind: "collection_snapshot", collection: "reactiveMap" },
-		...(restorable ? { recipe: { ref: "reactiveMap.snapshot" } } : {}),
-	});
+	const snapshot = place(idOf("snapshot"), () =>
+		graph.initNode(snapshotOp, [snapshotPrep() as Node<unknown>], {
+			name: idOf("snapshot"),
+			meta: { kind: "collection_snapshot", collection: "reactiveMap" },
+			...(restorable ? { recipe: { ref: "reactiveMap.snapshot" } } : {}),
+		}),
+	);
 	if (restorable) {
 		registerBackendStateContributor(intent as Node<unknown>, () => backend.checkpointEntries());
 	}
-	folders.bind(apply as Node<unknown>);
-	let releaseApply = graph.retain(apply);
+	let releaseApply = () => {};
+	const hold = () => {
+		folders.bind(apply() as Node<unknown>);
+		releaseApply = graph.retain(apply());
+	};
+	// restoreGraph's construction takes no hold; the restored entry takes it.
+	if (place === placeNow) hold();
 	const binds: Array<() => void> = [];
 
 	function doSet(key: K, value: V, ttl?: number): void {
@@ -704,7 +719,7 @@ function createReactiveMap<K, V>(
 		const cached = selectMemo.get(predicate);
 		if (cached !== undefined) return cached;
 		let view: ReactiveView<MapChange<K, V>, ReadonlyMap<K, V>>;
-		view = lightReactiveView<MapChange<K, V>, ReadonlyMap<K, V>>(graph, delta as Node<unknown>, {
+		view = lightReactiveView<MapChange<K, V>, ReadonlyMap<K, V>>(graph, delta() as Node<unknown>, {
 			factory: "reactiveMap.select",
 			name: name ? moduleName(graph, undefined, `${name}/select`) : undefined,
 			materializeSnapshot: () => selectedSnapshot(predicate),
@@ -718,9 +733,15 @@ function createReactiveMap<K, V>(
 
 	let disposed = false;
 	const handle: ReactiveMap<K, V> = {
-		delta,
-		snapshot,
-		request,
+		get delta() {
+			return delta();
+		},
+		get snapshot() {
+			return snapshot();
+		},
+		get request() {
+			return request();
+		},
 
 		get size(): number {
 			return backend.size;
@@ -797,13 +818,7 @@ function createReactiveMap<K, V>(
 			releaseApply();
 		},
 	};
-	// restoreGraph's construction takes no hold; the restored entry takes the apply hold.
-	registerCollectionHold(handle, {
-		hold: () => {
-			releaseApply = graph.retain(apply as Node<unknown>);
-		},
-		disposed: () => disposed,
-	});
+	registerCollectionHold(handle, { hold, disposed: () => disposed });
 	return handle;
 }
 

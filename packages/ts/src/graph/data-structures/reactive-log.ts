@@ -30,6 +30,7 @@ import {
 	type CollectionCoreOptions,
 	collectionCore,
 	lightReactiveView,
+	type PlaceMember,
 	type ReactiveView,
 	ViewMemoCache,
 } from "./core.js";
@@ -181,6 +182,16 @@ export function reactiveLog<T>(
 	initial?: readonly T[],
 	options: ReactiveLogOptions = {},
 ): ReactiveLog<T> {
+	return createReactiveLog(graph, initial, options);
+}
+
+/** @internal {@link reactiveLog}; a restore gives `place`. */
+export function createReactiveLog<T>(
+	graph: Graph,
+	initial: readonly T[] | undefined,
+	options: ReactiveLogOptions,
+	place?: PlaceMember,
+): ReactiveLog<T> {
 	const { maxSize, viewCache, ...coreOpts } = options;
 	const name = moduleName(graph, options.name, "reactiveLog");
 	const backend = new LogBackend<T>(initial, maxSize);
@@ -204,6 +215,7 @@ export function reactiveLog<T>(
 					backendState: () => backend.snapshot(),
 				}
 			: undefined,
+		place,
 	);
 	const binds: Array<() => void> = [];
 	const tailMemo = new Map<number, Node<readonly T[]>>();
@@ -213,8 +225,12 @@ export function reactiveLog<T>(
 	let disposed = false;
 	const handle: ReactiveLog<T> = {
 		delta: core.delta,
-		snapshot: core.snapshot,
-		request: core.request,
+		get snapshot() {
+			return core.snapshot;
+		},
+		get request() {
+			return core.request;
+		},
 
 		get size(): number {
 			return backend.size;

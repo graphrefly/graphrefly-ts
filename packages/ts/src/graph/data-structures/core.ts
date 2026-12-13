@@ -234,6 +234,18 @@ export function lightReactiveView<C, S>(
 }
 
 /**
+ * @internal How a collection builds each node after its first, and how it reads it then: at once, or,
+ * in a restore, in the node's own turn, which another definition it was replaced with takes instead.
+ */
+export type PlaceMember = <N>(id: string | undefined, build: () => N) => () => N;
+
+/** @internal What a collection built by its host does. */
+export const placeNow: PlaceMember = (_id, build) => {
+	const node = build();
+	return () => node;
+};
+
+/**
  * Build the shared core for a reactive structure (D60) in `graph` (R-graph-domain@3: every node is
  * built by a graph). `factory` names the nodes for describe (D6/D51 auto-discovery). The structure
  * passes its `backend` (any {@link CollectionBackend}) and layers a typed method surface on top.
@@ -244,51 +256,56 @@ export function collectionCore<S, C>(
 	factory: string,
 	opts: CollectionCoreOptions = {},
 	restore?: CollectionRestoreSpec,
+	place: PlaceMember = placeNow,
 ): CollectionCore<S, C> {
 	const name = moduleName(graph, opts.name, factory);
+	const idOf = (member: string) => (name ? `${name}/${member}` : undefined);
 
 	// DELTA backbone: a bare source (D60 #2a / review #2 — node([], null), no `initial`, so a late
 	// subscriber gets no fake "initial change"; state is the snapshot port's job).
 	const delta = graph.node<C>([], null, {
 		factory: `${factory}.delta`,
-		name: name ? `${name}/delta` : undefined,
+		name: idOf("delta"),
 		meta: { kind: "collection_delta", collection: factory },
 		...(restore ? { recipe: { ref: restore.deltaRef, config: restore.config } } : {}),
 	});
+	if (restore !== undefined) {
+		registerBackendStateContributor(delta as Node<unknown>, restore.backendState);
+	}
 
 	// REQUEST state: a write asks the snapshot node for one materialization (graphrefly-ts:D172).
-	const request = graph.node<true>([], null, {
-		factory: `${factory}.request`,
-		name: name ? `${name}/snapshotRequest` : undefined,
-		meta: { kind: "collection_request", collection: factory },
-		...(restore ? { recipe: { ref: restore.requestRef, config: restore.config } } : {}),
-	});
+	const request = place(idOf("snapshotRequest"), () =>
+		graph.node<true>([], null, {
+			factory: `${factory}.request`,
+			name: idOf("snapshotRequest"),
+			meta: { kind: "collection_request", collection: factory },
+			...(restore ? { recipe: { ref: restore.requestRef, config: restore.config } } : {}),
+		}),
+	);
 
 	// SNAPSHOT quiet node: deps=[delta, request]. The fn IGNORES the delta value — it reads
 	// `backend.snapshot()` when a live request arrived (D60 #3), and only if the backend changed
 	// since the last delivery; the kernel has no first-run gate (graphrefly-ts:D184).
 	let deliveredVersion = backend.version;
-	const snapshot = graph.node<S>(
-		[delta as Node<unknown>, request as Node<unknown>],
-		(ctx: Ctx): void => {
-			if (requestWrites(ctx, 1) === null) return;
-			if (backend.version === deliveredVersion) return;
-			deliveredVersion = backend.version;
-			ctx.down([["DATA", backend.snapshot()]]);
-		},
-		{
-			quiet: true,
-			setup: markRequestFirstRun,
-			factory: `${factory}.snapshot`,
-			name: name ? `${name}/snapshot` : undefined,
-			meta: { kind: "collection_snapshot", collection: factory },
-			...(restore ? { recipe: { ref: restore.snapshotRef, config: restore.config } } : {}),
-		},
+	const snapshot = place(idOf("snapshot"), () =>
+		graph.node<S>(
+			[delta as Node<unknown>, request() as Node<unknown>],
+			(ctx: Ctx): void => {
+				if (requestWrites(ctx, 1) === null) return;
+				if (backend.version === deliveredVersion) return;
+				deliveredVersion = backend.version;
+				ctx.down([["DATA", backend.snapshot()]]);
+			},
+			{
+				quiet: true,
+				setup: markRequestFirstRun,
+				factory: `${factory}.snapshot`,
+				name: idOf("snapshot"),
+				meta: { kind: "collection_snapshot", collection: factory },
+				...(restore ? { recipe: { ref: restore.snapshotRef, config: restore.config } } : {}),
+			},
+		),
 	);
-
-	if (restore !== undefined) {
-		registerBackendStateContributor(delta as Node<unknown>, restore.backendState);
-	}
 
 	function emit(change: C): void {
 		// External value emit → the kernel sends PENDING first; the quiet snapshot node absorbs it.
@@ -317,5 +334,15 @@ export function collectionCore<S, C>(
 		return graph.retain(folder);
 	}
 
-	return { delta, snapshot, request, emit, bindSource };
+	return {
+		delta,
+		get snapshot() {
+			return snapshot();
+		},
+		get request() {
+			return request();
+		},
+		emit,
+		bindSource,
+	};
 }

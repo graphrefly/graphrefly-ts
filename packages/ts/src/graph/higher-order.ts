@@ -140,7 +140,7 @@ export function placeSlot(
 
 /** @internal The operator node id of an inner slot id `<id>/inner<N>`, or undefined. */
 export function slotOwnerId(slot: string): string | undefined {
-	return /^(.+)\/inner\d*$/.exec(slot)?.[1];
+	return /^([\s\S]*)\/inner\d*$/.exec(slot)?.[1];
 }
 
 /**
