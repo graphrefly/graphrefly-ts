@@ -1,0 +1,509 @@
+/**
+ * R-checkpoint@6: what capture gives of a graph whose every recipe is how its instance was built is
+ * restored. Every public function that builds a node with a recipe has a case here, cold (nothing
+ * subscribed) and live (every node subscribed, then written to).
+ *
+ * Compared, the same in every package: the restore succeeds, and the restored graph's capture equals
+ * the first one, each node's record in full and the creation order too. Where a replace moved a
+ * dependency behind its dependent, restore builds it first (R-checkpoint), so there the records are
+ * compared by id. Not compared: a state's `factory`, the display name its builder gave it, which a
+ * restored state does not keep; a case below marks that as known to fail.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cqrs, cqrsCommandHandler, cqrsProjection, cqrsRestoreRegistry } from "../cqrs/index.js";
+import {
+	cqrsEventOutboxCommands,
+	cqrsMessageAckCommands,
+	cqrsMessagingRestoreRegistry,
+} from "../cqrs/messaging.js";
+import * as topology from "../graph/topology.js";
+import {
+	auditTime,
+	buffer,
+	bufferCount,
+	bufferTime,
+	catchError,
+	concat,
+	concatMap,
+	debounce,
+	defaultRestoreRegistry,
+	define,
+	delay,
+	distinctUntilChanged,
+	empty,
+	exhaustMap,
+	filter,
+	first,
+	fromTimer,
+	type Graph,
+	type GraphCheckpoint,
+	type GraphRestoreEntry,
+	graph,
+	interval,
+	last,
+	latestAsync,
+	map,
+	merge,
+	mergeMap,
+	type Node,
+	type NodeFn,
+	never,
+	type Operator,
+	of,
+	pairwise,
+	pausable,
+	pause,
+	race,
+	reactiveIndex,
+	reactiveList,
+	reactiveLog,
+	reactiveMap,
+	reduce,
+	repeat,
+	restoreGraph,
+	retry,
+	sample,
+	scan,
+	skip,
+	switchMap,
+	take,
+	takeUntil,
+	takeWhile,
+	tap,
+	throttle,
+	timeout,
+	timer,
+	valve,
+	withLatestFrom,
+	zip,
+} from "../index.js";
+import {
+	breakerBundle,
+	breakerRestoreRegistry,
+	processBundle,
+	processEffectRunner,
+	processRestoreRegistry,
+} from "../orchestration/index.js";
+import {
+	admissionHandoff,
+	admissionHandoffRestoreRegistry,
+} from "../patterns/admission-handoff.js";
+import {
+	keyedRateLimitAdmissionBundle,
+	keyedRateLimitRestoreRegistry,
+	localFixedWindowRateLimitBundle,
+	localFixedWindowRateLimitRestoreRegistry,
+} from "../rate-limit/index.js";
+import { asState } from "./helpers/as-state.js";
+import { constructors } from "./helpers/module-constructors.js";
+
+/** Every recipe the package exports. */
+const builtIn: Readonly<Record<string, GraphRestoreEntry>> = {
+	...defaultRestoreRegistry,
+	...cqrsRestoreRegistry,
+	...cqrsMessagingRestoreRegistry,
+	...processRestoreRegistry,
+	...breakerRestoreRegistry,
+	...keyedRateLimitRestoreRegistry,
+	...localFixedWindowRateLimitRestoreRegistry,
+	...admissionHandoffRestoreRegistry,
+};
+
+/** The graph a case is building, for a callback that gives one of its nodes. */
+let current: Graph;
+const toB = () => current.find("b") as Node<unknown>;
+const fail = () => {
+	throw new Error("no");
+};
+
+/** The host's named functions. */
+const defined = {
+	add: define("add", (acc: number, v: number) => acc + v),
+	double: define("double", (v: number) => v * 2),
+	yes: define("yes", () => true),
+	same: define("same", (p: unknown, q: unknown) => p === q),
+	nothing: define("nothing", () => {}),
+	fail: define("fail", fail),
+	toB: define("toB", toB),
+	job: define("job", async (v: number) => v),
+	clock: define("clock", () => 5),
+	handler: define("handler", () => [{ type: "done", payload: 1 }]),
+	fold: define("fold", (n: number) => n + 1),
+	step: define("step", (_command: unknown, n: number) => ({ state: n + 1 })),
+};
+const registry: Record<string, GraphRestoreEntry> = { ...builtIn };
+for (const d of Object.values(defined)) registry[d.ref] = d as GraphRestoreEntry;
+/** The functions of the graph's own sugar nodes, each behind a recipe factory. */
+const sugar = {
+	one: ((ctx) => ctx.down([["DATA", 1]])) as NodeFn,
+	plus: (v: number) => v + 1,
+	ignore: () => {},
+};
+for (const [ref, fn] of Object.entries(sugar)) registry[ref] = { ref, build: () => ({ fn }) };
+
+interface Case {
+	readonly build: (g: Graph) => void;
+	/** What a live graph does besides the writes to `a` and `b`. */
+	readonly drive?: (g: Graph) => void;
+}
+
+const a = (g: Graph) => g.find("a") as Node<never>;
+const b = (g: Graph) => g.find("b") as Node<never>;
+const write = (g: Graph, id: string, value: unknown) =>
+	asState(g.find(id) as Node<unknown>).set(value);
+const unset = (g: Graph, name: string) => g.state<never>(undefined as never, { name });
+
+/** An operator over `a`, or over `a` and `b`, named `op`. */
+const over = (op: () => Operator<any, any>, deps: 0 | 1 | 2 = 1): Case => ({
+	build: (g) => g.initNode(op(), [a(g), b(g)].slice(0, deps), { name: "op" }),
+});
+
+const { add, double, yes, same, nothing } = defined;
+const inner = defined.toB as any;
+const cases: Record<string, Case> = {
+	state: { build: (g) => g.state({ x: 1 }, { name: "s" }) },
+	"producer, derived and effect": {
+		build: (g) => {
+			g.producer(sugar.one, { name: "p", recipe: { ref: "one" } });
+			g.derived([a(g)], sugar.plus, { name: "d", recipe: { ref: "plus" } });
+			g.effect([a(g)], sugar.ignore, { name: "e", recipe: { ref: "ignore" } });
+		},
+	},
+	map: over(() => map(double)),
+	filter: over(() => filter(yes)),
+	tap: over(() => tap(nothing)),
+	scan: over(() => scan(add, 0)),
+	reduce: over(() => reduce(add, 0)),
+	distinctUntilChanged: over(() => distinctUntilChanged()),
+	"distinctUntilChanged with its own comparison": over(() => distinctUntilChanged(same)),
+	take: over(() => take(9)),
+	"take, ended": over(() => take(2)),
+	skip: over(() => skip(1)),
+	takeWhile: over(() => takeWhile(yes)),
+	first: over(() => first()),
+	last: over(() => last()),
+	merge: over(() => merge(), 2),
+	pairwise: over(() => pairwise()),
+	withLatestFrom: over(() => withLatestFrom(), 2),
+	zip: over(() => zip(), 2),
+	concat: over(() => concat(), 2),
+	"concat, at its second source": {
+		...over(() => concat(), 2),
+		drive: (g) => asState(a(g)).complete(),
+	},
+	race: over(() => race(), 2),
+	sample: over(() => sample(), 2),
+	takeUntil: {
+		build: (g) => g.initNode(takeUntil(), [a(g), unset(g, "stop")], { name: "op" }),
+	},
+	buffer: over(() => buffer(), 2),
+	bufferCount: over(() => bufferCount(3)),
+	valve: over(() => valve(), 2),
+	pause: {
+		build: (g) => g.initNode(pause(), [a(g), g.state(["l"], { name: "locks" })], { name: "op" }),
+	},
+	pausable: { build: (g) => pausable(g, a(g), { name: "op" }) },
+	switchMap: over(() => switchMap(inner)),
+	"switchMap, its name a path": {
+		build: (g) => g.initNode(switchMap(inner), [a(g)], { name: "x/inner0/y" }),
+	},
+	"switchMap, its name two lines": {
+		build: (g) => g.initNode(switchMap(inner), [a(g)], { name: "x\ny" }),
+	},
+	"switchMap, its name empty": {
+		build: (g) => g.initNode(switchMap(inner), [a(g)], { name: "" }),
+	},
+	mergeMap: over(() => mergeMap(inner)),
+	"mergeMap, bounded": over(() => mergeMap(inner, { concurrent: 1 })),
+	concatMap: over(() => concatMap(inner)),
+	exhaustMap: over(() => exhaustMap(inner)),
+	catchError: over(() => catchError(inner)),
+	"catchError, switched": {
+		build: (g) => {
+			const bad = g.initNode(map(defined.fail), [a(g)], { name: "bad" });
+			g.initNode(catchError(inner), [bad], { name: "op" });
+		},
+	},
+	latestAsync: over(() => latestAsync(defined.job)),
+	retry: {
+		build: (g) => retry(g, { of: map(double), deps: [a(g)], name: "op", maxAttempts: 2 }),
+	},
+	"retry, waiting": {
+		build: (g) =>
+			retry(g, {
+				of: map(defined.fail),
+				deps: [a(g)],
+				name: "op",
+				maxAttempts: 9,
+				initialMs: 1000,
+			}),
+	},
+	repeat: { build: (g) => repeat(g, { of: take(1), deps: [a(g)], name: "op", rounds: 2 }) },
+	debounce: over(() => debounce(5)),
+	throttle: over(() => throttle(5)),
+	auditTime: over(() => auditTime(5)),
+	delay: over(() => delay(5)),
+	bufferTime: over(() => bufferTime(5)),
+	timeout: over(() => timeout(5)),
+	interval: over(() => interval(5), 0),
+	fromTimer: over(() => fromTimer(5, { period: 5 }), 0),
+	timer: over(() => timer(5), 0),
+	of: over(() => of(1, 2), 0),
+	empty: over(() => empty(), 0),
+	never: over(() => never(), 0),
+	reactiveList: {
+		build: (g) => reactiveList(g, [1], { name: "c" }),
+	},
+	reactiveLog: {
+		build: (g) => reactiveLog(g, [1, 2, 3], { name: "c", maxSize: 2 }),
+	},
+	reactiveIndex: {
+		build: (g) => reactiveIndex<string, number>(g, { name: "c" }).upsert("k", 1, 2),
+	},
+	reactiveMap: {
+		build: (g) => reactiveMap<string, number>(g, { name: "c" }).set("k", 1),
+	},
+	breakerBundle: {
+		build: (g) =>
+			breakerBundle(g, unset(g, "events"), {
+				name: "br",
+				failureThreshold: 1,
+				resetAfterMs: 1000,
+				now: defined.clock.fn,
+				nowRef: "clock",
+			}),
+		drive: (g) => write(g, "events", { kind: "failure", attempt: 1, error: "boom" }),
+	},
+	"processBundle and processEffectRunner": {
+		build: (g) => {
+			const process = processBundle<unknown, number>(g, {
+				name: "p",
+				initialState: 0,
+				reduce: defined.step.fn,
+				reduceRef: "step",
+				now: defined.clock.fn,
+				nowRef: "clock",
+			});
+			processEffectRunner(g, process, { name: "w", outcomes: [unset(g, "outcomes")] });
+		},
+		drive: (g) => write(g, "p/dispatch", { id: "c1", type: "run", payload: 1 }),
+	},
+	"cqrs, its projection and its messaging": {
+		build: (g) => {
+			const bank = cqrs<unknown, number>(g, {
+				name: "bank",
+				handlers: [cqrsCommandHandler("deposit", defined.handler.fn, { ref: "handler" })],
+				now: defined.clock.fn,
+				nowRef: "clock",
+			});
+			cqrsProjection<number, number>(g, bank, {
+				name: "view",
+				initial: 0,
+				reducer: defined.fold.fn,
+				reducerRef: "fold",
+			});
+			cqrsEventOutboxCommands(g, bank.events, "orders", { name: "outbox" });
+			cqrsMessageAckCommands(g, {
+				commands: unset(g, "commands"),
+				status: bank.status,
+				name: "ack",
+			});
+		},
+		drive: (g) => write(g, "bank/command", { id: "c1", type: "deposit", payload: 1 }),
+	},
+	admissionHandoff: {
+		build: (g) =>
+			admissionHandoff(g, {
+				name: "h",
+				candidates: unset(g, "candidates"),
+				decisions: unset(g, "decisions"),
+				maxPending: 2,
+				maxRecent: 2,
+			}),
+		drive: (g) =>
+			write(g, "candidates", {
+				kind: "admission-handoff-candidate",
+				candidateId: "c1",
+				candidateFingerprint: "f1",
+				value: 1,
+			}),
+	},
+	keyedRateLimitAdmissionBundle: {
+		build: (g) =>
+			keyedRateLimitAdmissionBundle(g, {
+				name: "limit",
+				requests: unset(g, "requests"),
+				outcomes: unset(g, "outcomes"),
+			}),
+	},
+	localFixedWindowRateLimitBundle: {
+		build: (g) =>
+			localFixedWindowRateLimitBundle(g, a(g), {
+				name: "rl",
+				max: 1,
+				windowMs: 1000,
+				now: defined.clock.fn,
+				nowRef: "clock",
+			}),
+	},
+	"a mounted graph": {
+		build: (g) => {
+			const child = graph();
+			child.initNode(pairwise(), [child.state(1, { name: "s" })], { name: "op" });
+			topology.mount(g, child, "m");
+		},
+	},
+};
+
+/** Replace `id` by a pairwise over `deps`, as the operator builds it. */
+function replaceByPairwise(g: Graph, id: string, deps: readonly Node<unknown>[]): void {
+	const own = g.initNode(pairwise(), [a(g)], { name: "own" });
+	const { fn, recipe, setup } = g.definition(own);
+	if (fn === null) throw new Error("pairwise has no function");
+	g.replace(id, deps, fn, { recipe, ...(setup === undefined ? {} : { setup }) });
+}
+
+/** A collection whose member was replaced by another definition carrying its own recipe. */
+const replacedMembers: readonly (readonly [string, (g: Graph) => void, readonly string[]])[] = [
+	["reactiveList", (g) => reactiveList(g, [1], { name: "c" }), ["c/snapshot"]],
+	["reactiveLog", (g) => reactiveLog(g, [1], { name: "c" }), ["c/snapshot"]],
+	["reactiveIndex", (g) => reactiveIndex(g, { name: "c" }), ["c/snapshot"]],
+	[
+		"reactiveMap",
+		(g) => reactiveMap(g, { name: "c" }),
+		["c/apply", "c/snapshotPrep", "c/delta", "c/snapshot"],
+	],
+];
+for (const [kind, build, members] of replacedMembers)
+	for (const member of members)
+		cases[`${kind}, its ${member.slice(2)} replaced`] = {
+			build: (g) => {
+				build(g);
+				replaceByPairwise(g, member, [a(g)]);
+			},
+		};
+
+// The other module constructors a capture accepts (checkpoint-coverage.test.ts lists every outcome).
+for (const name of [
+	"openPersistentAgenticMemoryRecords",
+	"openPersistentReactiveIndex",
+	"openPersistentReactiveList",
+	"openPersistentReactiveLog",
+	"openPersistentReactiveMap",
+	"persistAgenticMemoryRecords",
+])
+	cases[name] = {
+		build: (g) => {
+			const construct = constructors.find(([known]) => known === name)?.[1];
+			if (construct === undefined) throw new Error(`no constructor ${name}`);
+			construct(g, (id) => g.find(`input/${id}`) ?? g.node([], null, { name: `input/${id}` }), "m");
+		},
+	};
+
+const json = (c: GraphCheckpoint) => JSON.parse(JSON.stringify(c)) as GraphCheckpoint;
+const isLive = (how: string) => how === "live";
+
+function build(name: string, how: string): Graph {
+	const g = graph();
+	current = g;
+	g.state(1, { name: "a" });
+	g.state(2, { name: "b" });
+	const { build, drive } = cases[name] as Case;
+	build(g);
+	if (isLive(how)) {
+		for (const { id } of g.describe()) g.find(id)?.subscribe(() => {});
+		write(g, "a", 3);
+		write(g, "b", 4);
+		drive?.(g);
+	}
+	return g;
+}
+
+/** Capture, restore, capture again; gives both captures. */
+function roundTrip(g: Graph): readonly [GraphCheckpoint, GraphCheckpoint] {
+	const captured = json(g.checkpoint());
+	return [captured, json(restoreGraph(captured, { registry }).checkpoint())];
+}
+
+/** What a capture is compared by: all of it, with each state's `factory` set aside. */
+const compared = (c: GraphCheckpoint) => ({
+	...c,
+	nodes: c.nodes.map((n) => (n.kind === "state" ? { ...n, factory: "" } : n)),
+});
+const byId = (c: GraphCheckpoint) => new Map(compared(c).nodes.map((n) => [n.id, n]));
+
+describe("every build function, captured, restored and captured again (R-checkpoint@6)", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it("every recipe the package exports is in a case", () => {
+		const built = new Set<string>();
+		for (const name of Object.keys(cases))
+			for (const how of ["cold", "live"])
+				for (const n of build(name, how).checkpoint().nodes) if (n.recipe) built.add(n.recipe.ref);
+		expect(Object.keys(builtIn).filter((ref) => !built.has(ref))).toEqual([]);
+	});
+
+	describe.each(["cold", "live"])("%s", (how) => {
+		it.each(Object.keys(cases))("%s", async (name) => {
+			const g = build(name, how);
+			if (isLive(how)) await vi.advanceTimersByTimeAsync(0);
+			const [first, second] = roundTrip(g);
+			expect(compared(second)).toEqual(compared(first));
+		});
+
+		it.each(["c/delta", "c/snapshot"])("a node replaced onto %s, made after it", (dep) => {
+			const g = graph();
+			current = g;
+			g.state(1, { name: "a" });
+			g.initNode(pairwise(), [a(g)], { name: "x" });
+			reactiveList(g, [1], { name: "c" });
+			replaceByPairwise(g, "x", [g.find(dep) as Node<unknown>]);
+			if (isLive(how)) g.find("x")?.subscribe(() => {});
+			const [first, second] = roundTrip(g);
+			expect(byId(second)).toEqual(byId(first));
+		});
+	});
+
+	// Known to fail, found by these tests and left as they are.
+	describe("known to fail", () => {
+		it.fails("a state built by g.node or a module keeps its factory's name", () => {
+			const g = graph();
+			g.node([], null, { name: "a" });
+			const [first, second] = roundTrip(g);
+			expect(second).toEqual(first); // "node" is captured the second time as "state"
+		});
+
+		it.fails("a node replaced onto c/snapshotRequest, made after it", () => {
+			const g = graph();
+			current = g;
+			g.state(1, { name: "a" });
+			g.initNode(pairwise(), [a(g)], { name: "x" });
+			reactiveList(g, [1], { name: "c" });
+			replaceByPairwise(g, "x", [g.find("c/snapshotRequest") as Node<unknown>]);
+			roundTrip(g); // the request is built before c/delta, which builds the list
+		});
+	});
+
+	it("a chain deeper than the call stack, each dependency made after its dependent", () => {
+		const depth = 12_000;
+		const g = graph();
+		current = g;
+		const source = g.state(1, { name: "a" });
+		const nodes = Array.from({ length: depth }, (_, i) =>
+			g.initNode(pairwise(), [source], { name: `n${i}` }),
+		);
+		const { fn, recipe, setup } = g.definition("n0");
+		if (fn === null) throw new Error("pairwise has no function");
+		const opts = { recipe, ...(setup === undefined ? {} : { setup }) };
+		for (let i = 0; i + 1 < depth; i++)
+			g.replace(nodes[i] as Node<unknown>, [nodes[i + 1] as Node<unknown>], fn, opts);
+		const [first, second] = roundTrip(g);
+		expect(second.nodes.length).toBe(depth + 1);
+		expect(byId(second)).toEqual(byId(first));
+	}, 60_000);
+});
