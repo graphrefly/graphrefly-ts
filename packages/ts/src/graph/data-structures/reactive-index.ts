@@ -428,7 +428,7 @@ function createReactiveIndex<K, V = unknown>(
 		};
 		const deps = capacityPolicy ? [capacityPolicy as Node<unknown>] : [];
 		apply = graph.initNode(op, deps, {
-			name: name ? `${name}/capacityPolicy` : undefined,
+			name: `${name}/capacityPolicy`,
 			meta: { kind: "collection_policy_apply", collection: "reactiveIndex" },
 		});
 		folders.bind(apply as Node<unknown>);
@@ -458,7 +458,7 @@ function createReactiveIndex<K, V = unknown>(
 					},
 					[],
 					{
-						name: name ? `${name}/maxSizePolicy` : undefined,
+						name: `${name}/maxSizePolicy`,
 						meta: { kind: "collection_policy", collection: "reactiveIndex", policy: "maxSize" },
 					},
 				);
@@ -498,7 +498,7 @@ function createReactiveIndex<K, V = unknown>(
 		view = lightReactiveView<IndexChange<K, V>, readonly V[]>(graph, core.delta as Node<unknown>, {
 			...options,
 			factory: "reactiveIndex.range",
-			name: name ? moduleName(graph, undefined, `${name}/range`) : undefined,
+			name: moduleName(graph, undefined, `${name}/range`),
 			materializeSnapshot: materialize,
 			onDispose: () => {
 				rangeMemo.deleteValue(view);
@@ -592,7 +592,7 @@ function createReactiveIndex<K, V = unknown>(
 				},
 			};
 			const folder = graph.initNode(op, [src], {
-				name: name ? moduleName(graph, undefined, `${name}/bind`) : undefined,
+				name: moduleName(graph, undefined, `${name}/bind`),
 				meta: { kind: "collection_bind_source", collection: "reactiveIndex" },
 			});
 			bindDeps.add(folder as Node<unknown>);

@@ -240,11 +240,11 @@ function placeInTurn(graph: Graph): { members: CollectionMembers; place: PlaceMe
 	const members: CollectionMembers = new Map();
 	return {
 		members,
-		place<N>(id: string | undefined, build: () => N): () => N {
+		place<N>(id: string, build: () => N): () => N {
 			let node: N | undefined;
-			members.set(id as string, build as () => Node<unknown>);
+			members.set(id, build as () => Node<unknown>);
 			return () => {
-				node ??= restoredNode<N>(graph, id as string);
+				node ??= restoredNode<N>(graph, id);
 				return node;
 			};
 		},
@@ -265,11 +265,7 @@ function collectionBaseId(
 	if (!id.endsWith(suffix)) {
 		throw new Error(`restoreGraph: '${ref}' node '${id}' must end with '${suffix}'`);
 	}
-	const base = id.slice(0, -suffix.length);
-	if (base.length === 0) {
-		throw new Error(`restoreGraph: '${ref}' node '${id}' has no collection name`);
-	}
-	return base;
+	return id.slice(0, -suffix.length);
 }
 
 function noCollectionConfig(config: GraphCheckpointJson | undefined, ref: string): undefined {

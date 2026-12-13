@@ -269,7 +269,7 @@ export function createReactiveList<T>(
 		};
 		const deps = capacityPolicy ? [capacityPolicy as Node<unknown>] : [];
 		apply = graph.initNode(op, deps, {
-			name: name ? `${name}/capacityPolicy` : undefined,
+			name: `${name}/capacityPolicy`,
 			meta: { kind: "collection_policy_apply", collection: "reactiveList" },
 		});
 		folders.bind(apply as Node<unknown>);
@@ -284,7 +284,7 @@ export function createReactiveList<T>(
 			opts: { initial: value },
 		};
 		return graph.initNode(op, [], {
-			name: name ? `${name}/maxSizePolicy` : undefined,
+			name: `${name}/maxSizePolicy`,
 			meta: { kind: "collection_policy", collection: "reactiveList", policy: "maxSize" },
 		});
 	}
@@ -369,7 +369,7 @@ export function createReactiveList<T>(
 				},
 			};
 			const folder = graph.initNode(op, [src], {
-				name: name ? moduleName(graph, undefined, `${name}/bind`) : undefined,
+				name: moduleName(graph, undefined, `${name}/bind`),
 				meta: { kind: "collection_bind_source", collection: "reactiveList" },
 			});
 			bindDeps.add(folder as Node<unknown>);

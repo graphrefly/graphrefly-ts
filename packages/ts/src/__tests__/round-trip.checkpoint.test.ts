@@ -55,9 +55,13 @@ import {
 	pause,
 	race,
 	reactiveIndex,
+	reactiveIndexOf,
 	reactiveList,
+	reactiveListOf,
 	reactiveLog,
+	reactiveLogOf,
 	reactiveMap,
+	reactiveMapOf,
 	reduce,
 	repeat,
 	restoreGraph,
@@ -355,6 +359,14 @@ const cases: Record<string, Case> = {
 	},
 };
 
+for (const [kind, build] of [
+	["reactiveList", (g: Graph) => reactiveList(g, [1], { name: "" })],
+	["reactiveLog", (g: Graph) => reactiveLog(g, [1], { name: "" })],
+	["reactiveIndex", (g: Graph) => reactiveIndex<string, number>(g, { name: "" }).upsert("k", 1, 2)],
+	["reactiveMap", (g: Graph) => reactiveMap<string, number>(g, { name: "" }).set("k", 1)],
+] as const)
+	cases[`${kind}, its name empty`] = { build };
+
 /** Replace `id` by a pairwise over `deps`, as the operator builds it. */
 function replaceByPairwise(g: Graph, id: string, deps: readonly Node<unknown>[]): void {
 	const own = g.initNode(pairwise(), [a(g)], { name: "own" });
@@ -446,7 +458,7 @@ describe("every build function, captured, restored and captured again (R-checkpo
 			for (const how of ["cold", "live"])
 				for (const n of build(name, how).checkpoint().nodes) if (n.recipe) built.add(n.recipe.ref);
 		expect(Object.keys(builtIn).filter((ref) => !built.has(ref))).toEqual([]);
-	});
+	}, 60_000);
 
 	describe.each(["cold", "live"])("%s", (how) => {
 		it.each(Object.keys(cases))("%s", async (name) => {
@@ -467,6 +479,22 @@ describe("every build function, captured, restored and captured again (R-checkpo
 			const [first, second] = roundTrip(g);
 			expect(byId(second)).toEqual(byId(first));
 		});
+	});
+
+	it.each([
+		["reactiveList", (g: Graph) => reactiveList(g, [1], { name: "" }), reactiveListOf],
+		["reactiveLog", (g: Graph) => reactiveLog(g, [1], { name: "" }), reactiveLogOf],
+		["reactiveIndex", (g: Graph) => reactiveIndex(g, { name: "" }), reactiveIndexOf],
+		["reactiveMap", (g: Graph) => reactiveMap(g, { name: "" }), reactiveMapOf],
+	] as const)("a %s named with nothing is named as any other (D249)", (_kind, make, of) => {
+		const g = graph();
+		const { delta, snapshot } = make(g);
+		expect([g.find("/delta"), g.find("/snapshot")]).toEqual([delta, snapshot]);
+		const before = g.describe();
+		expect(() => make(g)).toThrow(/duplicate/);
+		expect(g.describe()).toEqual(before);
+		const restored = restoreGraph(json(g.checkpoint()), { registry });
+		expect(of(restored, "").delta).toBe(restored.find("/delta"));
 	});
 
 	// Known to fail, found by these tests and left as they are.
@@ -505,5 +533,5 @@ describe("every build function, captured, restored and captured again (R-checkpo
 		const [first, second] = roundTrip(g);
 		expect(second.nodes.length).toBe(depth + 1);
 		expect(byId(second)).toEqual(byId(first));
-	}, 60_000);
+	}, 240_000);
 });

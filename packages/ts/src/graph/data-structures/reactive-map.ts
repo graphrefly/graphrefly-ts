@@ -356,7 +356,7 @@ function createReactiveMap<K, V>(
 ): ReactiveMap<K, V> {
 	const { maxSize, defaultTtl, retention, viewCache, now } = options;
 	const name = moduleName(graph, options.name, "reactiveMap");
-	const idOf = (member: string) => (name ? `${name}/${member}` : undefined);
+	const idOf = (member: string) => `${name}/${member}`;
 	const backend = new MapBackend<K, V>({ now });
 	for (const [key, value] of initialEntries) backend.set(key, value);
 	const restorable =
@@ -401,7 +401,7 @@ function createReactiveMap<K, V>(
 			opts: { initial: value },
 		};
 		return graph.initNode(op, [], {
-			name: name ? `${name}/${label}` : undefined,
+			name: `${name}/${label}`,
 			meta: { kind: "collection_policy", collection: "reactiveMap", policy: label },
 		});
 	}
@@ -721,7 +721,7 @@ function createReactiveMap<K, V>(
 		let view: ReactiveView<MapChange<K, V>, ReadonlyMap<K, V>>;
 		view = lightReactiveView<MapChange<K, V>, ReadonlyMap<K, V>>(graph, delta() as Node<unknown>, {
 			factory: "reactiveMap.select",
-			name: name ? moduleName(graph, undefined, `${name}/select`) : undefined,
+			name: moduleName(graph, undefined, `${name}/select`),
 			materializeSnapshot: () => selectedSnapshot(predicate),
 			onDispose: () => {
 				selectMemo.deleteValue(view);
@@ -796,7 +796,7 @@ function createReactiveMap<K, V>(
 				},
 			};
 			const folder = graph.initNode(op, [src], {
-				name: name ? moduleName(graph, undefined, `${name}/bind`) : undefined,
+				name: moduleName(graph, undefined, `${name}/bind`),
 				meta: { kind: "collection_bind_source", collection: "reactiveMap" },
 			});
 			bindDeps.add(folder as Node<unknown>);

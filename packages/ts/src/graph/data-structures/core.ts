@@ -180,7 +180,7 @@ export function lightReactiveView<C, S>(
 ): ReactiveView<C, S> {
 	const { factory, materializeSnapshot, onDispose } = opts;
 	const name = moduleName(graph, opts.name, factory.replaceAll(".", "/"));
-	const group = topology.group(graph, { name: name ?? factory });
+	const group = topology.group(graph, { name });
 	const delta = group.node<C>(
 		[parentDelta],
 		(ctx: Ctx): void => {
@@ -189,13 +189,13 @@ export function lightReactiveView<C, S>(
 		},
 		{
 			factory: `${factory}.delta`,
-			name: name ? `${name}/delta` : undefined,
+			name: `${name}/delta`,
 			meta: { kind: "collection_view_delta", factory },
 		},
 	);
 	const request = group.node<true>([], null, {
 		factory: `${factory}.request`,
-		name: name ? `${name}/snapshotRequest` : undefined,
+		name: `${name}/snapshotRequest`,
 		meta: { kind: "collection_view_request", factory },
 	});
 	const snapshot = group.node<S>(
@@ -210,7 +210,7 @@ export function lightReactiveView<C, S>(
 		},
 		{
 			factory: `${factory}.snapshot`,
-			name: name ? `${name}/snapshot` : undefined,
+			name: `${name}/snapshot`,
 			meta: { kind: "collection_view_snapshot", factory },
 			quiet: true,
 			setup: markRequestFirstRun,
@@ -237,7 +237,7 @@ export function lightReactiveView<C, S>(
  * @internal How a collection builds each node after its first, and how it reads it then: at once, or,
  * in a restore, in the node's own turn, which another definition it was replaced with takes instead.
  */
-export type PlaceMember = <N>(id: string | undefined, build: () => N) => () => N;
+export type PlaceMember = <N>(id: string, build: () => N) => () => N;
 
 /** @internal What a collection built by its host does. */
 export const placeNow: PlaceMember = (_id, build) => {
@@ -259,7 +259,7 @@ export function collectionCore<S, C>(
 	place: PlaceMember = placeNow,
 ): CollectionCore<S, C> {
 	const name = moduleName(graph, opts.name, factory);
-	const idOf = (member: string) => (name ? `${name}/${member}` : undefined);
+	const idOf = (member: string) => `${name}/${member}`;
 
 	// DELTA backbone: a bare source (D60 #2a / review #2 — node([], null), no `initial`, so a late
 	// subscriber gets no fake "initial change"; state is the snapshot port's job).
@@ -328,7 +328,7 @@ export function collectionCore<S, C>(
 			},
 		};
 		const folder = graph.initNode(op, [src], {
-			name: name ? moduleName(graph, undefined, `${name}/bind`) : undefined,
+			name: moduleName(graph, undefined, `${name}/bind`),
 			meta: { kind: "collection_bind_source", collection: factory },
 		});
 		return graph.retain(folder);

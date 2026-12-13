@@ -321,7 +321,7 @@ export function createReactiveLog<T>(
 			view = lightReactiveView<LogChange<T>, readonly T[]>(graph, core.delta as Node<unknown>, {
 				...coreOpts,
 				factory: "reactiveLog.page",
-				name: name ? moduleName(graph, undefined, `${name}/page`) : undefined,
+				name: moduleName(graph, undefined, `${name}/page`),
 				materializeSnapshot: materialize,
 				onDispose: () => {
 					pageMemo.deleteValue(view);
