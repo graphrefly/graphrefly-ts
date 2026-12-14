@@ -50,6 +50,7 @@ import {
 	restoreStateNodeInGraph,
 	sugarNodeParts,
 } from "./graph.js";
+import { isNonAuthoritativeCollectionHelper } from "./graph-support.js";
 import { operatorRestoreRegistry } from "./operator-restore.js";
 import { admitsLifetime, checkOperatorInputs, operatorNodeFn, operatorSetup } from "./operators.js";
 import { pausableRestoreDescriptor } from "./pause.js";
@@ -431,7 +432,8 @@ function collectionMember(
 		throw new Error(
 			`restoreGraph: '${ref}' node '${ctx.id}' is missing restored '${base}/${first}'`,
 		);
-	return (item.members.get(ctx.id) as () => Node<unknown>)();
+	// The lookup builds it, unless it is recorded with another collection's recipe.
+	return ctx.graph.find(ctx.id) ?? (item.members.get(ctx.id) as () => Node<unknown>)();
 }
 
 function validateLogConfig(config: GraphCheckpointJson | undefined, ref: string): LogConfig {
@@ -1116,8 +1118,18 @@ function constructPrepared(
 				built.set(id, made);
 			});
 		const declared = (id: string) => (prepared.nodes.get(id) as Prepared).checkpoint.deps;
+		// A host's recipe may look a collection's node up: built then, over its built dependencies,
+		// unless the checkpoint records it with another recipe, which then builds it.
+		const member = (id: string): Node<unknown> | undefined => {
+			const collection = restoredCollectionMap(out).get(id.slice(0, id.lastIndexOf("/")));
+			const build = collection?.members.get(id);
+			const node = prepared.nodes.get(id)?.checkpoint;
+			if (build === undefined || node === undefined) return undefined;
+			if (!isNonAuthoritativeCollectionHelper(node.meta, node.recipe)) return undefined;
+			return node.deps.every((dep) => out.find(dep) !== undefined) ? build() : undefined;
+		};
 		// R-checkpoint: every node gets its seed at construction (graphrefly-ts:D194).
-		const unseeded = buildWithRestoreSeeds(out, restoreSeedsOf(prepared), () => {
+		const unseeded = buildWithRestoreSeeds(out, restoreSeedsOf(prepared), member, () => {
 			dependenciesFirst(prepared.nodes.keys(), declared, buildNode);
 		});
 		if (unseeded.length > 0)

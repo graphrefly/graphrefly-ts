@@ -354,7 +354,7 @@ export class Graph {
 
 	/** Look up a registered node by its id. */
 	find(id: string): Node<unknown> | undefined {
-		const local = this._byId.get(id);
+		const local = this._byId.get(id) ?? restoreMembers.get(this)?.(id);
 		if (local !== undefined) return local;
 		const separator = id.indexOf("::");
 		if (separator < 0)
@@ -1327,6 +1327,10 @@ interface RestoreSeed {
 /** The seeds of a graph being restored, by node id, until each node is built. */
 const restoreSeeds = new WeakMap<Graph, Map<string, RestoreSeed>>();
 
+/** Builds a collection's node when a graph being restored looks it up before its turn. */
+type RestoreMember = (id: string) => Node<unknown> | undefined;
+const restoreMembers = new WeakMap<Graph, RestoreMember>();
+
 /**
  * @internal R-checkpoint: build `graph`'s restored nodes in `build`, each given its seed at
  * construction; a module's hold is not taken meanwhile. Returns the ids whose seed no node took.
@@ -1334,14 +1338,17 @@ const restoreSeeds = new WeakMap<Graph, Map<string, RestoreSeed>>();
 export function buildWithRestoreSeeds(
 	graph: Graph,
 	seeds: ReadonlyMap<string, RestoreSeed>,
+	member: RestoreMember,
 	build: () => void,
 ): string[] {
 	const pending = new Map(seeds);
 	restoreSeeds.set(graph, pending);
+	restoreMembers.set(graph, member);
 	try {
 		build();
 	} finally {
 		restoreSeeds.delete(graph);
+		restoreMembers.delete(graph);
 	}
 	return [...pending.keys()];
 }

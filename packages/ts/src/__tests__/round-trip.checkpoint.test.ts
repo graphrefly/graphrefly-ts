@@ -39,6 +39,7 @@ import {
 	type Graph,
 	type GraphCheckpoint,
 	type GraphRestoreEntry,
+	type GraphRestoreExtensionContext,
 	graph,
 	interval,
 	last,
@@ -542,6 +543,63 @@ describe("every build function, captured, restored and captured again (R-checkpo
 		expect(g.describe()).toEqual(before);
 		const restored = restoreGraph(json(g.checkpoint()), { registry });
 		expect(of(restored).delta).toBe(restored.find("/delta"));
+	});
+
+	// A host's own recipe that looks the node up, beside the package's for the rest.
+	const lookUp = (ref: string, before: (g: Graph) => void = () => {}) => ({
+		[ref]: {
+			ref,
+			create: ({ graph: g, id }: GraphRestoreExtensionContext) => {
+				before(g);
+				const node = g.find(id);
+				if (node === undefined) throw new Error(`the host has no ${id}`);
+				return node;
+			},
+		},
+	});
+	const again = (c: GraphCheckpoint, own: Record<string, GraphRestoreEntry>) =>
+		json(restoreGraph(c, { registry: { ...defaultRestoreRegistry, ...own } }).checkpoint());
+
+	it.each([
+		["reactiveList", (g: Graph) => reactiveList(g, [1], { name: "c" }), ["request", "snapshot"]],
+		[
+			"reactiveLog",
+			(g: Graph) => reactiveLog(g, [1], { name: "c", maxSize: 3 }),
+			["request", "snapshot"],
+		],
+		[
+			"reactiveIndex",
+			(g: Graph) => reactiveIndex<string, number>(g, { name: "c" }).upsert("k", 1, 2),
+			["request", "snapshot"],
+		],
+		[
+			"reactiveMap",
+			(g: Graph) => reactiveMap<string, number>(g, { name: "c" }).set("k", 1),
+			["apply", "request", "snapshotPrep", "delta", "snapshot"],
+		],
+	])("a host's recipe finds a %s's node by its id", (kind, build, members) => {
+		const g = graph();
+		build(g);
+		const first = json(g.checkpoint());
+		const each = members.map((member) => lookUp(`${kind}.${member}`));
+		for (const own of [...each, Object.assign({}, ...each)])
+			expect(again(first, own)).toEqual(first);
+	});
+
+	it("a host's lookup before a node's turn does not build one replaced, or one over it", () => {
+		const g = graph();
+		current = g;
+		g.state(1, { name: "a" });
+		reactiveMap(g, { name: "c" });
+		replaceByPairwise(g, "c/snapshotPrep", [a(g)]);
+		const first = json(g.checkpoint());
+		const members = ["c/snapshotPrep", "c/snapshot", "c/snapshotRequest"];
+		let found: boolean[] = [];
+		const early = lookUp("reactiveMap.apply", (on) => {
+			found = members.map((id) => on.find(id) !== undefined);
+		});
+		expect(unlike(again(first, early), first)).toEqual([]);
+		expect(found).toEqual([false, false, true]);
 	});
 
 	// Known to fail, found by these tests and left as they are.
