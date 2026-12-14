@@ -7,7 +7,7 @@
  * the first one, each node's record in full and the creation order too. Where a replace moved a
  * dependency behind its dependent, restore builds it first (R-checkpoint), so there the records are
  * compared by id. Not compared: a state's `factory`, the display name its builder gave it, which a
- * restored state does not keep; a case below marks that as known to fail.
+ * restored state does not keep.
  */
 import { isDeepStrictEqual } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -571,6 +571,36 @@ describe("every build function, captured, restored and captured again (R-checkpo
 		expect(g.describe()).toEqual(before);
 		const restored = restoreGraph(json(g.checkpoint()), { registry });
 		expect(of(restored).delta).toBe(restored.find("/delta"));
+	});
+
+	const named = { name: "c" };
+	it.each<[string, string, (g: Graph) => void, unknown]>([
+		["reactiveList", "as built", (g) => reactiveList(g, [1], named), [1]],
+		["reactiveList", "changed", (g) => reactiveList(g, [1], named).append(2), [1, 2]],
+		["reactiveLog", "as built", (g) => reactiveLog(g, [1], named), [1]],
+		["reactiveLog", "changed", (g) => reactiveLog(g, [1], named).append(2), [1, 2]],
+		["reactiveIndex", "as built", (g) => reactiveIndex(g, named), []],
+		[
+			"reactiveIndex",
+			"changed",
+			(g) => reactiveIndex<string, number>(g, named).upsert("k", 1, 2),
+			[{ primary: "k", secondary: 1, value: 2 }],
+		],
+		["reactiveMap", "as built", (g) => reactiveMap(g, named), new Map()],
+		["reactiveMap", "changed", (g) => reactiveMap(g, named).set("k", 1), new Map([["k", 1]])],
+	])("a %s, %s, gives its rows at the first snapshot request, as after a restore", (_, __, make, rows) => {
+		const g = graph();
+		make(g);
+		const restored = restoreGraph(json(g.checkpoint()), { registry });
+		for (const on of [g, restored]) {
+			const got: unknown[] = [];
+			on.find("c/snapshot")?.subscribe((msgs) => {
+				for (const m of msgs) if (m[0] === "DATA") got.push(m[1]);
+			});
+			expect(got).toEqual([]);
+			write(on, "c/snapshotRequest", true);
+			expect(got).toEqual([rows]);
+		}
 	});
 
 	// A host's own recipe that looks the node up, beside the package's for the rest.

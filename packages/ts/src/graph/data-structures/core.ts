@@ -308,8 +308,9 @@ export function collectionCore<S, C>(
 
 	// SNAPSHOT quiet node: deps=[delta, request]. The fn IGNORES the delta value — it reads
 	// `backend.snapshot()` when a live request arrived (D60 #3), and only if the backend changed
-	// since the last delivery; the kernel has no first-run gate (graphrefly-ts:D184).
-	let deliveredVersion = backend.version;
+	// since the last delivery, so the first request once built or restored always delivers; the
+	// kernel has no first-run gate (graphrefly-ts:D184).
+	let deliveredVersion: number | undefined;
 	const snapshot = place(idOf("snapshot"), () =>
 		graph.node<S>(
 			[delta as Node<unknown>, request() as Node<unknown>],
