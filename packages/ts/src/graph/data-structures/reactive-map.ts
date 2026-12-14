@@ -49,6 +49,7 @@ import {
 	type PlaceMember,
 	placeNow,
 	type ReactiveView,
+	snapshotRequest,
 	ViewMemoCache,
 } from "./core.js";
 
@@ -613,12 +614,12 @@ function createReactiveMap<K, V>(
 
 	// REQUEST state the quiet snapshotPrep declares as a dependency (graphrefly-ts:D172).
 	const request = place(idOf("snapshotRequest"), () =>
-		graph.node<true>([], null, {
-			factory: "reactiveMap.request",
-			name: idOf("snapshotRequest"),
-			meta: { kind: "collection_request", collection: "reactiveMap" },
-			...(restorable ? { recipe: { ref: "reactiveMap.request" } } : {}),
-		}),
+		snapshotRequest(
+			graph,
+			name,
+			"reactiveMap",
+			restorable ? { ref: "reactiveMap.request" } : undefined,
+		),
 	);
 	const snapshotPrepOp: Operator<unknown, SnapshotPrep<K, V>> = {
 		factory: "reactiveMap.snapshotPrep",

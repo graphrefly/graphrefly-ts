@@ -36,7 +36,11 @@ import * as topology from "../topology.js";
 import { type Ctx, markRequestFirstRun, requestWrites } from "../../ctx/types.js";
 import type { Node } from "../../node/node.js";
 import { errorPayload } from "../../protocol/messages.js";
-import { type GraphCheckpointJson, registerBackendStateContributor } from "../checkpoint.js";
+import {
+	type GraphCheckpointJson,
+	type GraphCheckpointRecipe,
+	registerBackendStateContributor,
+} from "../checkpoint.js";
 import type { Graph } from "../graph.js";
 import type { Operator } from "../operators.js";
 import type { ViewCachePolicy } from "../policies/types.js";
@@ -246,6 +250,24 @@ export const placeNow: PlaceMember = (_id, build) => {
 };
 
 /**
+ * @internal The request state of the `collection` named `name`. It holds nothing of the collection's
+ * backend, so a restore may build it before the collection.
+ */
+export function snapshotRequest(
+	graph: Graph,
+	name: string,
+	collection: string,
+	recipe: GraphCheckpointRecipe | undefined,
+): Node<true> {
+	return graph.node<true>([], null, {
+		factory: `${collection}.request`,
+		name: `${name}/snapshotRequest`,
+		meta: { kind: "collection_request", collection },
+		...(recipe === undefined ? {} : { recipe }),
+	});
+}
+
+/**
  * Build the shared core for a reactive structure (D60) in `graph` (R-graph-domain@3: every node is
  * built by a graph). `factory` names the nodes for describe (D6/D51 auto-discovery). The structure
  * passes its `backend` (any {@link CollectionBackend}) and layers a typed method surface on top.
@@ -275,12 +297,12 @@ export function collectionCore<S, C>(
 
 	// REQUEST state: a write asks the snapshot node for one materialization (graphrefly-ts:D172).
 	const request = place(idOf("snapshotRequest"), () =>
-		graph.node<true>([], null, {
-			factory: `${factory}.request`,
-			name: idOf("snapshotRequest"),
-			meta: { kind: "collection_request", collection: factory },
-			...(restore ? { recipe: { ref: restore.requestRef, config: restore.config } } : {}),
-		}),
+		snapshotRequest(
+			graph,
+			name,
+			factory,
+			restore && { ref: restore.requestRef, config: restore.config },
+		),
 	);
 
 	// SNAPSHOT quiet node: deps=[delta, request]. The fn IGNORES the delta value — it reads

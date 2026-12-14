@@ -31,7 +31,7 @@ import {
 	OperatorInputsError,
 	toCheckpointJson,
 } from "./checkpoint.js";
-import type { PlaceMember } from "./data-structures/core.js";
+import { type PlaceMember, snapshotRequest } from "./data-structures/core.js";
 import type { IndexRow, ReactiveIndex } from "./data-structures/reactive-index.js";
 import { restoreReactiveIndexFromBackendState } from "./data-structures/reactive-index.js";
 import { createReactiveList, type ReactiveList } from "./data-structures/reactive-list.js";
@@ -233,6 +233,14 @@ type RestoredCollection =
 	| { kind: "reactiveLog"; collection: ReactiveLog<unknown>; members: CollectionMembers }
 	| { kind: "reactiveMap"; collection: ReactiveMap<unknown, unknown>; members: CollectionMembers };
 
+/** The node whose turn builds each collection, from its saved backend. */
+const FIRST_MEMBER = {
+	reactiveList: "delta",
+	reactiveIndex: "delta",
+	reactiveLog: "delta",
+	reactiveMap: "intent",
+} as const satisfies Record<RestoredCollection["kind"], string>;
+
 /** How to build each node of a restored collection after its first, by id. */
 type CollectionMembers = Map<string, () => Node<unknown>>;
 
@@ -426,14 +434,37 @@ function collectionMember(
 	suffix: "/apply" | "/snapshotPrep" | "/delta" | "/snapshot" | "/snapshotRequest",
 ): Node<unknown> {
 	const base = collectionBaseId(ctx.id, suffix, ref);
+	// The lookup builds it, unless it is recorded with another collection's recipe.
+	const found = ctx.graph.find(ctx.id);
 	const item = restoredCollectionMap(ctx.graph).get(base);
-	const first = kind === "reactiveMap" ? "intent" : "delta";
+	// A request built before its collection, whose turn is later.
+	if (item === undefined && suffix === "/snapshotRequest" && found !== undefined) return found;
 	if (item === undefined || item.kind !== kind)
 		throw new Error(
-			`restoreGraph: '${ref}' node '${ctx.id}' is missing restored '${base}/${first}'`,
+			`restoreGraph: '${ref}' node '${ctx.id}' is missing restored '${base}/${FIRST_MEMBER[kind]}'`,
 		);
-	// The lookup builds it, unless it is recorded with another collection's recipe.
-	return ctx.graph.find(ctx.id) ?? (item.members.get(ctx.id) as () => Node<unknown>)();
+	return found ?? (item.members.get(ctx.id) as () => Node<unknown>)();
+}
+
+/**
+ * How to build the request `id` before its collection, which a later turn builds; none when the
+ * checkpoint has no such collection.
+ */
+function requestAlone(
+	graph: Graph,
+	id: string,
+	recordOf: (id: string) => GraphCheckpointNode | undefined,
+): (() => Node<unknown>) | undefined {
+	const base = id.slice(0, id.lastIndexOf("/"));
+	const recipe = recordOf(id)?.recipe;
+	for (const [collection, first] of Object.entries(FIRST_MEMBER))
+		if (
+			id === `${base}/snapshotRequest` &&
+			recipe?.ref === `${collection}.request` &&
+			recordOf(`${base}/${first}`)?.recipe?.ref === `${collection}.${first}`
+		)
+			return () => snapshotRequest(graph, base, collection, recipe);
+	return undefined;
 }
 
 function validateLogConfig(config: GraphCheckpointJson | undefined, ref: string): LogConfig {
@@ -1122,8 +1153,9 @@ function constructPrepared(
 		// unless the checkpoint records it with another recipe, which then builds it.
 		const member = (id: string): Node<unknown> | undefined => {
 			const collection = restoredCollectionMap(out).get(id.slice(0, id.lastIndexOf("/")));
-			const build = collection?.members.get(id);
-			const node = prepared.nodes.get(id)?.checkpoint;
+			const record = (of: string) => prepared.nodes.get(of)?.checkpoint;
+			const build = collection?.members.get(id) ?? requestAlone(out, id, record);
+			const node = record(id);
 			if (build === undefined || node === undefined) return undefined;
 			if (!isNonAuthoritativeCollectionHelper(node.meta, node.recipe)) return undefined;
 			return node.deps.every((dep) => out.find(dep) !== undefined) ? build() : undefined;

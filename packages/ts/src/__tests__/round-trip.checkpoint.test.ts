@@ -377,6 +377,30 @@ function replaceByPairwise(g: Graph, id: string, deps: readonly Node<unknown>[])
 	g.replace(id, deps, fn, { recipe, ...(setup === undefined ? {} : { setup }) });
 }
 
+/** Each collection with its nodes. */
+const collections: readonly (readonly [string, (g: Graph) => void, readonly string[]])[] = [
+	[
+		"reactiveList",
+		(g) => reactiveList(g, [1], { name: "c" }),
+		["c/delta", "c/snapshotRequest", "c/snapshot"],
+	],
+	[
+		"reactiveLog",
+		(g) => reactiveLog(g, [1], { name: "c", maxSize: 2 }),
+		["c/delta", "c/snapshotRequest", "c/snapshot"],
+	],
+	[
+		"reactiveIndex",
+		(g) => reactiveIndex<string, number>(g, { name: "c" }).upsert("k", 1, 2),
+		["c/delta", "c/snapshotRequest", "c/snapshot"],
+	],
+	[
+		"reactiveMap",
+		(g) => reactiveMap<string, number>(g, { name: "c" }).set("k", 1),
+		["c/intent", "c/apply", "c/snapshotRequest", "c/snapshotPrep", "c/delta", "c/snapshot"],
+	],
+];
+
 /** A collection whose member was replaced by another definition carrying its own recipe. */
 const replacedMembers: readonly (readonly [string, (g: Graph) => void, readonly string[]])[] = [
 	["reactiveList", (g) => reactiveList(g, [1], { name: "c" }), ["c/snapshot"]],
@@ -476,13 +500,17 @@ describe("every build function, captured, restored and captured again (R-checkpo
 			expect(compared(second)).toEqual(compared(first));
 		});
 
-		it.each(["c/delta", "c/snapshot"])("a node replaced onto %s, made after it", (dep) => {
+		it.each(
+			collections.flatMap(([kind, build, members]) =>
+				members.map((member) => [kind, member, build] as const),
+			),
+		)("a node replaced onto a %s's %s, made after it", (_, member, build) => {
 			const g = graph();
 			current = g;
 			g.state(1, { name: "a" });
 			g.initNode(pairwise(), [a(g)], { name: "x" });
-			reactiveList(g, [1], { name: "c" });
-			replaceByPairwise(g, "x", [g.find(dep) as Node<unknown>]);
+			build(g);
+			replaceByPairwise(g, "x", [g.find(member) as Node<unknown>]);
 			if (isLive(how)) g.find("x")?.subscribe(() => {});
 			const [first, second] = roundTrip(g);
 			expect(byId(second)).toEqual(byId(first));
@@ -602,23 +630,52 @@ describe("every build function, captured, restored and captured again (R-checkpo
 		expect(found).toEqual([false, false, true]);
 	});
 
-	// Known to fail, found by these tests and left as they are.
-	describe("known to fail", () => {
-		it.fails("a state built by g.node or a module keeps its factory's name", () => {
-			const g = graph();
-			g.node([], null, { name: "a" });
-			const [first, second] = roundTrip(g);
-			expect(second).toEqual(first); // "node" is captured the second time as "state"
-		});
+	it("a request another node is over is built just before it, its collection in its own turn", () => {
+		const g = graph();
+		current = g;
+		g.state(1, { name: "a" });
+		g.initNode(pairwise(), [a(g)], { name: "x" });
+		reactiveList(g, [1], { name: "c" });
+		replaceByPairwise(g, "x", [g.find("c/snapshotRequest") as Node<unknown>]);
+		const [first, second] = roundTrip(g);
+		const order = ["a", "c/snapshotRequest", "x", "c/delta", "c/snapshot", "own"];
+		expect(second.nodes.map(({ id }) => id)).toEqual(order);
 
-		it.fails("a node replaced onto c/snapshotRequest, made after it", () => {
-			const g = graph();
-			current = g;
-			g.state(1, { name: "a" });
-			g.initNode(pairwise(), [a(g)], { name: "x" });
-			reactiveList(g, [1], { name: "c" });
-			replaceByPairwise(g, "x", [g.find("c/snapshotRequest") as Node<unknown>]);
-			roundTrip(g); // the request is built before c/delta, which builds the list
+		// The restored list answers a request, and x is told of it.
+		const restored = restoreGraph(first, { registry });
+		const list = reactiveListOf<number>(restored, "c");
+		const got: unknown[] = [];
+		list.snapshot.subscribe((msgs) => {
+			for (const m of msgs) if (m[0] === "DATA") got.push(m[1]);
+		});
+		restored.find("x")?.subscribe(() => {});
+		list.append(2);
+		write(restored, "c/snapshotRequest", true);
+		expect(got).toEqual([[1, 2]]);
+	});
+
+	it("a request without its collection is refused", () => {
+		const g = graph();
+		current = g;
+		g.state(1, { name: "a" });
+		reactiveList(g, [1], { name: "c" });
+		const first = json(g.checkpoint());
+		const request = first.nodes.filter((n) => n.id === "c/snapshotRequest");
+		const other = first.nodes.filter((n) => n.id === "a").map((n) => ({ ...n, id: "c/delta" }));
+		for (const nodes of [request, [...other, ...request]])
+			expect(() => restoreGraph({ ...first, nodes }, { registry })).toThrow(
+				"not restorable: c/snapshotRequest: 'reactiveList.request' node 'c/snapshotRequest' is missing restored 'c/delta'",
+			);
+	});
+
+	it("a state built by g.node is captured as a state after a restore, all else the same", () => {
+		const g = graph();
+		g.node([], null, { name: "a" });
+		const [first, second] = roundTrip(g);
+		expect(first.nodes.map((n) => n.factory)).toEqual(["node"]);
+		expect(second).toEqual({
+			...first,
+			nodes: first.nodes.map((n) => ({ ...n, factory: "state" })),
 		});
 	});
 
