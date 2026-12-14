@@ -343,11 +343,16 @@ function webSocketSessionEventNode(
 							const canceled = cleanupWebSocketConnection(state);
 							emitOutboundCanceled(canceled, `${name}: session closed`);
 							if (!live()) return;
+							// No reconnect follows a normal close, so the queue ends with it. It is taken before
+							// the notice: what is sent in that stays the next session's.
+							const pending = normalClose ? state.pendingOutbound : [];
+							if (normalClose) state.pendingOutbound = [];
 							emitEvent({
 								kind: "closed",
 								code: ws.code,
 								reason: ws.reason,
 							});
+							emitOutboundCanceled(pending, `${name}: session closed`);
 							if (!live()) return;
 							if (!normalClose) {
 								retryOrExhaust(generation, attempt, {

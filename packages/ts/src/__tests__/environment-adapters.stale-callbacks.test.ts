@@ -917,3 +917,56 @@ describe("toWebSocket maps a value only for a driver that can send (re-review 4 
 		expect(sent).toHaveLength(1);
 	});
 });
+
+// No reconnect follows a normal close, so what waits for an open is canceled with it, as in Rust.
+describe("a WebSocket session's queue ends with a normal close by the peer", () => {
+	const NORMAL_CLOSE = {
+		kind: "event",
+		event: { kind: "close", code: 1000, reason: "" },
+	} as const;
+	/** Runs react inside the first closed notice, which is logged with the outbound facts. */
+	const closing = (react: (bundle: ReturnType<typeof loggedSession>["bundle"]) => void) => {
+		const s = loggedSession();
+		let once = false;
+		s.watchOutbound();
+		s.bundle.lifecycle.subscribe((wave) => {
+			for (const m of wave) {
+				if (m[0] !== "DATA" || (m[1] as { kind: string }).kind !== "closed" || once) continue;
+				once = true;
+				s.outbound.push("closed");
+				react(s.bundle);
+			}
+		});
+		s.bundle.send("first");
+		s.bundle.start();
+		s.connections[0]?.emit(NORMAL_CLOSE);
+		return s;
+	};
+	const sends = (s: ReturnType<typeof loggedSession>) =>
+		s.log.filter((entry) => entry.startsWith("send"));
+
+	it("what was queued is canceled after the closed notice, and no later connection sends it", () => {
+		const s = closing(() => {});
+		expect(s.outbound).toEqual(["queued:first", "closed", "canceled:first"]);
+		s.bundle.start();
+		s.connections[1]?.emit(OPEN);
+		expect(sends(s)).toEqual([]);
+		expect(s.outbound).toHaveLength(3);
+	});
+
+	it("what is sent in the closed notice waits for the next start, made in it or later", () => {
+		for (const startsInIt of [true, false]) {
+			const s = closing((bundle) => {
+				if (startsInIt) bundle.start();
+				bundle.send("second");
+			});
+			const facts = ["queued:first", "closed", "queued:second", "canceled:first"];
+			expect(s.outbound).toEqual(facts);
+			if (!startsInIt) s.bundle.start();
+			expect(s.connections).toHaveLength(2);
+			s.connections[1]?.emit(OPEN);
+			expect(sends(s)).toEqual(["send2:second"]);
+			expect(s.outbound).toEqual([...facts, "sending:second"]);
+		}
+	});
+});
