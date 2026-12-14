@@ -417,11 +417,16 @@ function createReactiveMap<K, V>(
 	}
 
 	// The map's host input: its methods write intents here (graphrefly-ts:D175).
-	const intent = graph.node<MapIntent<K, V>>([], null, {
-		factory: "reactiveMap.intent",
-		name: idOf("intent"),
-		meta: { kind: "collection_intent", collection: "reactiveMap" },
-		...(restorable ? { recipe: { ref: "reactiveMap.intent" } } : {}),
+	const intent = place(idOf("intent"), () => {
+		const node = graph.node<MapIntent<K, V>>([], null, {
+			factory: "reactiveMap.intent",
+			name: idOf("intent"),
+			meta: { kind: "collection_intent", collection: "reactiveMap" },
+			...(restorable ? { recipe: { ref: "reactiveMap.intent" } } : {}),
+		});
+		if (restorable)
+			registerBackendStateContributor(node as Node<unknown>, () => backend.checkpointEntries());
+		return node;
 	});
 	const lruPolicy = policyNode("lruPolicy", maxSize, validateMaxSize);
 	const ttlPolicy = policyNode("ttlPolicy", defaultTtl, validateTtl);
@@ -447,7 +452,7 @@ function createReactiveMap<K, V>(
 		ReactiveView<MapChange<K, V>, ReadonlyMap<K, V>>
 	>(viewCache);
 
-	const policyInputs = new PolicyInputs([intent as Node<unknown>]);
+	const policyInputs = new PolicyInputs(1);
 	const lruReader = policyInputs.add(lruPolicy);
 	const ttlReader = policyInputs.add(ttlPolicy);
 	const retentionReader = policyInputs.add(retentionPolicy);
@@ -605,7 +610,7 @@ function createReactiveMap<K, V>(
 		opts: { setup: folders.setup },
 	};
 	const apply = place(idOf("apply"), () =>
-		graph.initNode(applyOp, policyInputs.deps as readonly Node<unknown>[], {
+		graph.initNode(applyOp, [intent() as Node<unknown>, ...policyInputs.deps], {
 			name: idOf("apply"),
 			meta: { kind: "collection_policy_apply", collection: "reactiveMap" },
 			...(restorable ? { recipe: { ref: "reactiveMap.apply" } } : {}),
@@ -681,9 +686,6 @@ function createReactiveMap<K, V>(
 			...(restorable ? { recipe: { ref: "reactiveMap.snapshot" } } : {}),
 		}),
 	);
-	if (restorable) {
-		registerBackendStateContributor(intent as Node<unknown>, () => backend.checkpointEntries());
-	}
 	let releaseApply = () => {};
 	const hold = () => {
 		folders.bind(apply() as Node<unknown>);
@@ -695,12 +697,14 @@ function createReactiveMap<K, V>(
 
 	function doSet(key: K, value: V, ttl?: number): void {
 		if (ttl !== undefined) validateTtl(ttl);
-		intent.set(ttl === undefined ? { kind: "set", key, value } : { kind: "set", key, value, ttl });
+		intent().set(
+			ttl === undefined ? { kind: "set", key, value } : { kind: "set", key, value, ttl },
+		);
 	}
 
 	function read(key: K): Lookup<V> {
 		const r = backend.lookup(key);
-		if (!r.found && r.expired) intent.set({ kind: "pruneKey", key });
+		if (!r.found && r.expired) intent().set({ kind: "pruneKey", key });
 		return r;
 	}
 
@@ -755,7 +759,7 @@ function createReactiveMap<K, V>(
 			return read(key).found;
 		},
 		toMap(): ReadonlyMap<K, V> {
-			intent.set({ kind: "pruneExpired" });
+			intent().set({ kind: "pruneExpired" });
 			return backend.snapshot();
 		},
 		select,
@@ -767,18 +771,18 @@ function createReactiveMap<K, V>(
 			for (const [k, v] of entries) doSet(k, v, opts?.ttl);
 		},
 		delete(key: K): void {
-			intent.set({ kind: "delete", key });
+			intent().set({ kind: "delete", key });
 		},
 		deleteMany(keys: Iterable<K>): void {
 			for (const k of keys) {
-				intent.set({ kind: "delete", key: k });
+				intent().set({ kind: "delete", key: k });
 			}
 		},
 		clear(): void {
-			intent.set({ kind: "clear" });
+			intent().set({ kind: "clear" });
 		},
 		pruneExpired(): void {
-			intent.set({ kind: "pruneExpired" });
+			intent().set({ kind: "pruneExpired" });
 		},
 
 		setFrom(src: Node<readonly [K, V]>): () => void {

@@ -17,15 +17,14 @@ export interface PolicyReader<T> {
 }
 
 export class PolicyInputs {
-	readonly deps: Node<unknown>[];
+	readonly deps: Node<unknown>[] = [];
 
-	constructor(initial: readonly Node<unknown>[] = []) {
-		this.deps = [...initial];
-	}
+	/** `before` inputs of the node stand before the policies. */
+	constructor(private readonly before = 0) {}
 
 	add<T>(node: Node<T> | undefined): PolicyReader<T> {
 		if (node === undefined) return missingPolicyReader<T>();
-		const index = this.deps.push(node as Node<unknown>) - 1;
+		const index = this.before + this.deps.push(node as Node<unknown>) - 1;
 		return policyReader<T>(index);
 	}
 }

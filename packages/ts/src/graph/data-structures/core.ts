@@ -238,8 +238,9 @@ export function lightReactiveView<C, S>(
 }
 
 /**
- * @internal How a collection builds each node after its first, and how it reads it then: at once, or,
- * in a restore, in the node's own turn, which another definition it was replaced with takes instead.
+ * @internal How a collection builds each node after its first, and a map its first too, and how it
+ * reads it then: at once, or, in a restore, in the node's own turn, which another definition it was
+ * replaced with takes instead.
  */
 export type PlaceMember = <N>(id: string, build: () => N) => () => N;
 

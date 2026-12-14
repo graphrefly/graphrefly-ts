@@ -630,6 +630,71 @@ describe("every build function, captured, restored and captured again (R-checkpo
 		expect(found).toEqual([false, false, true]);
 	});
 
+	/** A map `c`, its nodes in `replaced` replaced, and `x`, made before it, over its `member`. */
+	function overMap(member: string, replaced: readonly string[]): Graph {
+		const g = graph();
+		current = g;
+		g.state(1, { name: "a" });
+		g.initNode(pairwise(), [a(g)], { name: "x" });
+		reactiveMap<string, number>(g, { name: "c" }).set("k", 1);
+		for (const id of replaced) {
+			const { fn, recipe, setup } = g.definition("x");
+			if (fn === null) throw new Error("pairwise has no function");
+			g.replace(id, [a(g)], fn, { recipe, ...(setup === undefined ? {} : { setup }) });
+		}
+		replaceByPairwise(g, "x", [g.find(member) as Node<unknown>]);
+		return g;
+	}
+
+	it("a node replaced onto a map's node made after it, others of the map's replaced too", () => {
+		const [, , members] = collections[3] as (typeof collections)[number];
+		const [, , replaceable] = replacedMembers[3] as (typeof replacedMembers)[number];
+		for (const member of members)
+			for (let chosen = 0; chosen < 2 ** replaceable.length; chosen++) {
+				const replaced = replaceable.filter((_, i) => chosen & (2 ** i));
+				const [first, second] = roundTrip(overMap(member, replaced));
+				expect(unlike(second, first), `${member}, replaced ${replaced}`).toEqual([]);
+			}
+	});
+
+	it("a map's nodes built before its intent are of the one map", () => {
+		const first = json(overMap("c/snapshotPrep", ["c/apply"]).checkpoint());
+		const restored = restoreGraph(first, { registry });
+		expect(restored.describe().map(({ id }) => id)).toEqual(
+			["a", "c/apply", "c/snapshotRequest", "c/snapshotPrep", "x", "c/intent", "c/delta"].concat([
+				"c/snapshot",
+				"own",
+			]),
+		);
+		const map = reactiveMapOf<string, number>(restored, "c");
+		const got: unknown[] = [];
+		map.snapshot.subscribe((msgs) => {
+			for (const m of msgs) if (m[0] === "DATA") got.push([...(m[1] as Map<string, number>)]);
+		});
+		write(restored, "c/snapshotRequest", true);
+		expect([map.size, got]).toEqual([1, [[["k", 1]]]]);
+	});
+
+	it("a map whose intent a host's own recipe builds is not read before it", () => {
+		const create = vi.fn(() => {
+			throw new Error("not reached");
+		});
+		const own = { "reactiveMap.intent": { ref: "reactiveMap.intent", create } };
+		const first = json(overMap("c/snapshot", ["c/snapshotPrep"]).checkpoint());
+		expect(() => restoreGraph(first, { registry: { ...defaultRestoreRegistry, ...own } })).toThrow(
+			"not restorable: c/snapshot: 'reactiveMap.snapshot' node 'c/snapshot' is missing restored 'c/intent'",
+		);
+		expect(create).not.toHaveBeenCalled();
+	});
+
+	it("a map's saved entries refused before its intent's turn name the intent", () => {
+		const first = json(overMap("c/snapshot", ["c/snapshotPrep"]).checkpoint());
+		const nodes = first.nodes.map((n) => (n.id === "c/intent" ? { ...n, backendState: [1] } : n));
+		expect(() => restoreGraph({ ...first, nodes }, { registry })).toThrow(
+			"not restorable: c/intent: c/intent.backendState[0] must be a [key, value] map entry",
+		);
+	});
+
 	it("a request another node is over is built just before it, its collection in its own turn", () => {
 		const g = graph();
 		current = g;

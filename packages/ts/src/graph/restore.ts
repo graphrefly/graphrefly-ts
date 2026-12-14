@@ -231,7 +231,15 @@ type RestoredCollection =
 			members: CollectionMembers;
 	  }
 	| { kind: "reactiveLog"; collection: ReactiveLog<unknown>; members: CollectionMembers }
-	| { kind: "reactiveMap"; collection: ReactiveMap<unknown, unknown>; members: CollectionMembers };
+	| RestoredMap;
+
+/** A map's backend, and how to build its first node, which may come after nodes that read it. */
+type RestoredMap = {
+	kind: "reactiveMap";
+	collection: ReactiveMap<unknown, unknown>;
+	members: CollectionMembers;
+	intent: () => Node<unknown>;
+};
 
 /** The node whose turn builds each collection, from its saved backend. */
 const FIRST_MEMBER = {
@@ -414,16 +422,21 @@ function restoredLog(
 	return collection;
 }
 
-function restoredMapNode(ctx: GraphRestoreExtensionContext, ref: string): Node<unknown> {
-	const base = collectionBaseId(ctx.id, "/intent", ref);
-	if (ctx.deps.length !== 0) {
+/** Read the map whose intent `checkpoint` records, building none of its nodes yet. */
+function restoredMap(graph: Graph, checkpoint: GraphCheckpointNode): RestoredMap {
+	const ref = "reactiveMap.intent";
+	const base = collectionBaseId(checkpoint.id, "/intent", ref);
+	if (checkpoint.deps.length !== 0) {
 		throw new Error(CHECKPOINT_REFUSAL.unbuiltDependencies);
 	}
-	const entries = mapEntries(ctx.checkpoint, ref);
-	const { members, place } = placeInTurn(ctx.graph);
-	const collection = restoreReactiveMapFromBackendState(ctx.graph, entries, { name: base }, place);
-	restoredCollectionMap(ctx.graph).set(base, { kind: "reactiveMap", collection, members });
-	return restoredNode(ctx.graph, ctx.id);
+	const entries = mapEntries(checkpoint, ref);
+	const { members, place } = placeInTurn(graph);
+	const collection = restoreReactiveMapFromBackendState(graph, entries, { name: base }, place);
+	const intent = members.get(checkpoint.id) as () => Node<unknown>;
+	members.delete(checkpoint.id);
+	const map: RestoredMap = { kind: "reactiveMap", collection, members, intent };
+	restoredCollectionMap(graph).set(base, map);
+	return map;
 }
 
 /** Build a collection's member after its first, now that its turn has come. */
@@ -574,7 +587,10 @@ export const reactiveMapIntentRestoreDescriptor: GraphRestoreExtension<undefined
 		return noCollectionConfig(config, "reactiveMap.intent");
 	},
 	create(ctx) {
-		return restoredMapNode(ctx, "reactiveMap.intent");
+		const base = collectionBaseId(ctx.id, "/intent", "reactiveMap.intent");
+		const read = restoredCollectionMap(ctx.graph).get(base);
+		const map = read?.kind === "reactiveMap" ? read : restoredMap(ctx.graph, ctx.checkpoint);
+		return map.intent();
 	},
 };
 
@@ -1148,16 +1164,25 @@ function constructPrepared(
 					throw notRestorable(id, CHECKPOINT_REFUSAL.unbuiltDependencies);
 				built.set(id, made);
 			});
+		// A map's nodes may come before its intent; a host's own intent recipe is not read early.
+		const collectionOf = (id: string): RestoredCollection | undefined => {
+			const base = id.slice(0, id.lastIndexOf("/"));
+			const collection = restoredCollectionMap(out).get(base);
+			const intent = prepared.nodes.get(`${base}/intent`);
+			if (collection !== undefined || intent?.entry !== reactiveMapIntentRestoreDescriptor)
+				return collection;
+			return restoringNode(intent.checkpoint.id, () => restoredMap(out, intent.checkpoint));
+		};
 		const declared = (id: string) => (prepared.nodes.get(id) as Prepared).checkpoint.deps;
 		// A host's recipe may look a collection's node up: built then, over its built dependencies,
 		// unless the checkpoint records it with another recipe, which then builds it.
 		const member = (id: string): Node<unknown> | undefined => {
-			const collection = restoredCollectionMap(out).get(id.slice(0, id.lastIndexOf("/")));
 			const record = (of: string) => prepared.nodes.get(of)?.checkpoint;
-			const build = collection?.members.get(id) ?? requestAlone(out, id, record);
 			const node = record(id);
-			if (build === undefined || node === undefined) return undefined;
+			if (node === undefined) return undefined;
 			if (!isNonAuthoritativeCollectionHelper(node.meta, node.recipe)) return undefined;
+			const build = collectionOf(id)?.members.get(id) ?? requestAlone(out, id, record);
+			if (build === undefined) return undefined;
 			return node.deps.every((dep) => out.find(dep) !== undefined) ? build() : undefined;
 		};
 		// R-checkpoint: every node gets its seed at construction (graphrefly-ts:D194).
