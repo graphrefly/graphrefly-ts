@@ -1,17 +1,25 @@
 import type { RenderSnapshot } from "./describe.js";
 import type { TopologyEvent } from "./inspect.js";
 
-export function isNonAuthoritativeCollectionHelperMeta(
+/** A collection's nodes whose value and state its backend holds: their recipe, by their meta's kind. */
+const COLLECTION_HELPERS = new Map<unknown, string>([
+	["collection_delta", "delta"],
+	["collection_intent", "intent"],
+	["collection_policy_apply", "apply"],
+	["collection_request", "request"],
+	["collection_snapshot", "snapshot"],
+	["collection_snapshot_prep", "snapshotPrep"],
+]);
+
+/** Whether a node is such a one; one replaced with another recipe keeps its meta and is not. */
+export function isNonAuthoritativeCollectionHelper(
 	meta: Record<string, unknown> | undefined,
+	recipe: unknown,
 ): boolean {
-	return (
-		meta?.kind === "collection_delta" ||
-		meta?.kind === "collection_intent" ||
-		meta?.kind === "collection_policy_apply" ||
-		meta?.kind === "collection_request" ||
-		meta?.kind === "collection_snapshot" ||
-		meta?.kind === "collection_snapshot_prep"
-	);
+	const helper = COLLECTION_HELPERS.get(meta?.kind);
+	if (helper === undefined) return false;
+	const ref = (recipe as { ref?: unknown } | null | undefined)?.ref;
+	return typeof ref !== "string" || ref === `${meta?.collection}.${helper}`;
 }
 
 export function assertCheckpointQuiescentStatus(

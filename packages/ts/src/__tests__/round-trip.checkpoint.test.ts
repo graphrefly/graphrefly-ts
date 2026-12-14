@@ -9,6 +9,7 @@
  * compared by id. Not compared: a state's `factory`, the display name its builder gave it, which a
  * restored state does not keep; a case below marks that as known to fail.
  */
+import { isDeepStrictEqual } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cqrs, cqrsCommandHandler, cqrsProjection, cqrsRestoreRegistry } from "../cqrs/index.js";
 import {
@@ -443,6 +444,12 @@ const compared = (c: GraphCheckpoint) => ({
 	nodes: c.nodes.map((n) => (n.kind === "state" ? { ...n, factory: "" } : n)),
 });
 const byId = (c: GraphCheckpoint) => new Map(compared(c).nodes.map((n) => [n.id, n]));
+/** The ids whose records differ, for a capture too large for `toEqual`. */
+function unlike(one: GraphCheckpoint, other: GraphCheckpoint): string[] {
+	const [a, b] = [byId(one), byId(other)];
+	const ids = [...new Set([...a.keys(), ...b.keys()])];
+	return ids.filter((id) => !isDeepStrictEqual(a.get(id), b.get(id)));
+}
 
 describe("every build function, captured, restored and captured again (R-checkpoint@6)", () => {
 	beforeEach(() => {
@@ -479,6 +486,34 @@ describe("every build function, captured, restored and captured again (R-checkpo
 			const [first, second] = roundTrip(g);
 			expect(byId(second)).toEqual(byId(first));
 		});
+	});
+
+	it.each(
+		replacedMembers.flatMap(([kind, build, members]) =>
+			members.map((member) => [kind, member, build] as const),
+		),
+	)("a %s's %s, replaced, goes on from its value and state as it would have", (_, member, build) => {
+		const g = graph();
+		current = g;
+		g.state(1, { name: "a" });
+		build(g);
+		replaceByPairwise(g, member, [a(g)]);
+		g.find(member)?.subscribe(() => {});
+		write(g, "a", 3);
+		const restored = restoreGraph(json(g.checkpoint()), { registry });
+		const [went, goesOn] = [g, restored].map((on) => {
+			const got: unknown[] = [];
+			on.find(member)?.subscribe((msgs) => {
+				for (const m of msgs) if (m[0] === "DATA") got.push(m[1]);
+			});
+			write(on, "a", 5);
+			return got;
+		});
+		expect(went).toEqual([
+			[1, 3],
+			[3, 5],
+		]);
+		expect(goesOn).toEqual(went);
 	});
 
 	it.each([
@@ -544,6 +579,6 @@ describe("every build function, captured, restored and captured again (R-checkpo
 			g.replace(nodes[i] as Node<unknown>, [nodes[i + 1] as Node<unknown>], fn, opts);
 		const [first, second] = roundTrip(g);
 		expect(second.nodes.length).toBe(depth + 1);
-		expect(JSON.stringify(byId(second)) === JSON.stringify(byId(first))).toBe(true);
+		expect(unlike(second, first)).toEqual([]);
 	}, 60_000);
 });

@@ -71,7 +71,7 @@ import { type GraphLifecycleRegistrar, graphRegistrations } from "./graph-lifecy
 import {
 	assertCheckpointQuiescentStatus,
 	cloneTopologyEvent,
-	isNonAuthoritativeCollectionHelperMeta,
+	isNonAuthoritativeCollectionHelper,
 	prefixTopologyPath,
 	topologyPathMatches,
 } from "./graph-support.js";
@@ -926,7 +926,7 @@ export class Graph {
 		assertCheckpointQuiescentStatus(node.status, id, "checkpoint");
 		const slot = slotOf(node);
 		const isState = slot.fn === null && slot.declaredDeps.length === 0;
-		const helper = isNonAuthoritativeCollectionHelperMeta(opts.meta);
+		const helper = isNonAuthoritativeCollectionHelper(opts.meta, slot.recipe);
 		// R-checkpoint@1: a value the capture cannot save as JSON refuses the node here, by cause.
 		checkpointJsonOf(id, "its id is not JSON", id);
 		if (opts.name !== undefined) checkpointJsonOf(id, "its name is not JSON", opts.name);
